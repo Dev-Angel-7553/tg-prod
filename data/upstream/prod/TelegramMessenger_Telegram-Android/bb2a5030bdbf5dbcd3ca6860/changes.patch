@@ -1,0 +1,2067 @@
+diff --git a/TMessagesProj/jni/prebuild/include/tinyasr/tinyasr.h b/TMessagesProj/jni/prebuild/include/tinyasr/tinyasr.h
+@@ -17,7 +17,8 @@ typedef struct tinyasr_models tinyasr_models;
+ typedef struct tinyasr_session tinyasr_session;
+ typedef struct tinyasr_file tinyasr_file;
+ 
+-/* Version of the library (its API and the model files it reads): 2. */
++/* Version of the library (its API and the model files it reads): 3. Reads TZF3 model files, which name their
++ * languages, and the TZF1 / TZF2 files of version 2. */
+ uint32_t tinyasr_version(void);
+ 
+ /* Model files from memory (copied): the recognizer (.tzf, int4, uncompressed; with its end-of-turn head, else a
+@@ -26,6 +27,10 @@ tinyasr_models *tinyasr_load(const uint8_t *asr, size_t asr_len, const uint8_t *
+                              size_t err_len);
+ void tinyasr_free(tinyasr_models *m);
+ uint32_t tinyasr_chunk_ms(const tinyasr_models *m); /* 0 for NULL */
++/* The model's languages: codes its file names ("en", "uz_cyrillic", ...), in its order; the library knows none of its
++ * own. Strings valid while the models are loaded; 0 / NULL for NULL or i out of range. */
++uint32_t tinyasr_lang_count(const tinyasr_models *m);
++const char *tinyasr_lang(const tinyasr_models *m, uint32_t i);
+ 
+ /* Threads. By default every call runs on the thread that makes it. The bigger steps of a pass (matrix products,
+  * attention heads, row blocks of a layer) can be split over more threads instead, with the same results to the bit for
+@@ -34,8 +39,11 @@ uint32_t tinyasr_chunk_ms(const tinyasr_models *m); /* 0 for NULL */
+  *
+  * tinyasr_set_threads(m, n): the library's own n - 1 extra threads (n = 0, 1: none). They start on the first parallel
+  *   step, from the thread that makes that call, and inherit its CPU affinity (Linux, Android): pin that thread to the
+- *   cores you want and the extra threads follow. Between steps they spin briefly (~0.1 ms), then sleep; tinyasr_free
+- *   ends them.
++ *   cores you want and the extra threads follow. Between steps they spin briefly, then sleep: about as long as waking
++ *   takes, measured, on x86-64 and wherever all the cores they may run on share one clock (Linux, Android: e.g.
++ *   pinned to a phone's big cores, below); elsewhere ~tens of us (a phone core that sleeps lets its clock drop).
++ *   Live sessions run the beam search of their re-decodes on the calling thread (its steps are too small to share);
++ *   tinyasr_free ends them.
+  * tinyasr_set_parallel_for(m, parallel_for, user, n): your own pool runs the tasks; the library starts no thread.
+  *   parallel_for(user, count, task, ctx) must call task(ctx, i) for every i in [0, count) - from any threads, in any
+  *   order, possibly at the same time - and return when all have finished. It may be called from any thread, also from
+@@ -92,22 +100,24 @@ typedef void (*tinyasr_parallel_for)(void *user, size_t n, tinyasr_task task, vo
+ void tinyasr_set_threads(tinyasr_models *m, uint32_t threads);
+ void tinyasr_set_parallel_for(tinyasr_models *m, tinyasr_parallel_for parallel_for, void *user, uint32_t threads);
+ 
+-/* Live audio. langs: the languages to recognize in, comma-separated ("en", "en,ru"; NULL or "": all), e.g. from a
+- * language ID the host runs. One fixes the language; with several every full-context pass runs in each of them and
+- * the surest wins (that many times the cost). Starts from start_lang (may be NULL).
++/* Live audio. langs: the codes of the languages to recognize in, comma-separated ("en", "en,ru"; NULL or "": all of
++ * the model's; codes the model lacks are ignored), e.g. from a language ID the host runs. One fixes the language; with several every full-context pass runs in each of them and
++ * the surest wins (that many times the cost). Starts from start_lang (may be NULL: the first).
+  * clock: monotonic seconds, or NULL. beam: beam width of the full-context passes (0: the default, 4; 1: greedy,
+  * fastest; streaming text is always greedy). push / finish return a JSON array of events:
+  *   {"type":"commit","words":[{"text":"Hello,","start":0.52,"end":0.9}, ...]}   final words, appended
+- *   {"type":"partial","open":[...],"tail":[...]}   words not final yet (replace the previous partial)
++ *   {"type":"partial","open":[...],"tail":[...]}   words not final yet (replace the previous partial); in a pause the
++ *                                                  end-of-turn head says the speaker goes on after, the last ends "..."
+  *   {"type":"language","lang":"uk"}      several languages: the recognizer switched to this one
+- *   {"type":"eou","at":3.1,"p":0.93}   the end-of-turn head at a pause (> 0.5: the sentence ends)
++ *   {"type":"eou","at":3.1,"p":0.93}   the end-of-turn head at a pause (> 0.5: the sentence ends); also at finish when
++ *                                      the last sentence is open: <= 0.5, its last word ends "..." (cut off mid-thought)
+  */
+ /* NULL if m is NULL. */
+ tinyasr_session *tinyasr_session_new(const tinyasr_models *m, const char *langs, const char *start_lang,
+                                      double (*clock)(void), uint32_t beam);
+ const char *tinyasr_session_push(tinyasr_session *s, const float *pcm, size_t n);
+ const char *tinyasr_session_finish(tinyasr_session *s);
+-const char *tinyasr_session_lang(const tinyasr_session *s);
++const char *tinyasr_session_lang(const tinyasr_session *s); /* the current language's code (valid while the models are loaded) */
+ void tinyasr_session_free(tinyasr_session *s);
+ 
+ /* A recorded file (copied; langs and beam as for sessions): only the full-context pass, piece by piece. next returns the next piece's final
+diff --git a/TMessagesProj/jni/tinyasr_jni.c b/TMessagesProj/jni/tinyasr_jni.c
+@@ -116,6 +116,22 @@ JNIEXPORT jint Java_org_telegram_ui_Dictation_DictationAsr_nativeVersion(JNIEnv
+     return (jint) tinyasr_version();
+ }
+ 
++/** The models' language codes, in the file's order (tinyasr 3: the file names them, "uz-Latn", "uz-Cyrl"…). */
++JNIEXPORT jobjectArray Java_org_telegram_ui_Dictation_DictationAsr_nativeLangs(JNIEnv *env, jclass clazz, jlong models) {
++    const tinyasr_models *m = (const tinyasr_models *) (intptr_t) models;
++    const uint32_t n = tinyasr_lang_count(m);
++    jobjectArray out = (*env)->NewObjectArray(env, (jsize) n, (*env)->FindClass(env, "java/lang/String"), NULL);
++    if (out == NULL) return NULL;
++    for (uint32_t i = 0; i < n; i++) {
++        const char *code = tinyasr_lang(m, i);
++        if (code == NULL) continue;
++        jstring s = (*env)->NewStringUTF(env, code);
++        (*env)->SetObjectArrayElement(env, out, (jsize) i, s);
++        (*env)->DeleteLocalRef(env, s);
++    }
++    return out;
++}
++
+ JNIEXPORT jlong Java_org_telegram_ui_Dictation_DictationAsr_nativeSessionNew(JNIEnv *env, jclass clazz, jlong models, jstring langs, jstring startLang, jint beam) {
+     const char *l = langs != NULL ? (*env)->GetStringUTFChars(env, langs, NULL) : NULL;
+     const char *sl = startLang != NULL ? (*env)->GetStringUTFChars(env, startLang, NULL) : NULL;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FileRefController.java b/TMessagesProj/src/main/java/org/telegram/messenger/FileRefController.java
+@@ -456,6 +456,8 @@ public void requestReference(Object parentObject, Object... args) {
+                 cacheKey = "fav";
+             } else if ("update".equals(string)) {
+                 cacheKey = "update";
++            } else if ("speech_model".equals(string)) { // [DICTATION] the speech models' list
++                cacheKey = "speech_model";
+             }
+         }
+ 
+@@ -657,6 +659,11 @@ private void requestReferenceFromServer(Object parentObject, String locationKey,
+                     req.source = "";
+                 }
+                 getConnectionsManager().sendRequest(req, (response, error) -> onRequestComplete(locationKey, parentKey, response, error, true, false));
++            } else if ("speech_model".equals(string)) {
++                // [DICTATION] a speech model (or the VAD) from messages.getTranscriptionModels: the list again, fresh references
++                TLRPC.TL_messages_getTranscriptionModels req = new TLRPC.TL_messages_getTranscriptionModels();
++                req.version = org.telegram.ui.Dictation.DictationAsr.version();
++                getConnectionsManager().sendRequest(req, (response, error) -> onRequestComplete(locationKey, parentKey, response, error, true, false));
+             } else if (string.startsWith("avatar_")) {
+                 long id = Utilities.parseLong(string);
+                 if (id > 0) {
+@@ -1336,7 +1343,9 @@ private boolean onRequestComplete(String locationKey, String parentKey, TLObject
+                 if (!vector.objects.isEmpty()) {
+                     for (int i = 0, size10 = vector.objects.size(); i < size10; i++) {
+                         Object object = vector.objects.get(i);
+-                        if (object instanceof TLRPC.User) {
++                        if (object instanceof TLRPC.TL_transcriptionModel) { // [DICTATION]
++                            result = getFileReference(((TLRPC.TL_transcriptionModel) object).document, null, requester.location, needReplacement, locationReplacement);
++                        } else if (object instanceof TLRPC.User) {
+                             TLRPC.User user = (TLRPC.User) object;
+                             result = getFileReference(user, requester.location, needReplacement, locationReplacement);
+                             if (cache && result != null) {
+@@ -1684,7 +1693,9 @@ private Pair<byte[], TLRPC.InputFileLocation> getFileReferenceFromResponse(TLRPC
+             if (!vector.objects.isEmpty()) {
+                 for (int i = 0, size10 = vector.objects.size(); i < size10; i++) {
+                     Object object = vector.objects.get(i);
+-                    if (object instanceof TLRPC.User) {
++                    if (object instanceof TLRPC.TL_transcriptionModel) { // [DICTATION]
++                        result = getFileReference(((TLRPC.TL_transcriptionModel) object).document, null, location, needReplacement, locationReplacement);
++                    } else if (object instanceof TLRPC.User) {
+                         TLRPC.User user = (TLRPC.User) object;
+                         result = getFileReference(user, location, needReplacement, locationReplacement);
+                     } else if (object instanceof TLRPC.Chat) {
+@@ -2060,6 +2071,8 @@ public boolean applyCachedFileReference(Object parentObject, Object... args) {
+                 cacheKey = "fav";
+             } else if ("update".equals(string)) {
+                 cacheKey = "update";
++            } else if ("speech_model".equals(string)) { // [DICTATION] the speech models' list
++                cacheKey = "speech_model";
+             }
+         }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
+@@ -631,6 +631,15 @@ public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo i
+     // button (its own icon) running the voice recording flow (hold, lock, pause / resume, slide to cancel) with the live
+     // text in the pill instead of the timer / waveform; what gets sent is the text, never the voice
+     private boolean dictVoiceForbidden, dictHoldMode, dictModelsListening;
++    /** [DICT-HOLD] voice and round videos both forbidden here (the button's state before the dictation takes the voice slot) */
++    private boolean dictAvForbidden;
++    /** [DICT-HOLD] round videos are allowed here though voices aren't: the button switches between them and dictation */
++    private boolean dictVideoAllowed;
++
++    /** [DICT-HOLD] the button dictates now: the voice slot is the dictation's, and it's in that mode (not round video) */
++    private boolean dictHold() {
++        return dictHoldMode && !(hasRecordVideo && isInVideoMode());
++    }
+     private Drawable dictHoldIcon;
+     private final Runnable dictModelsChanged = () -> {
+         final ChatActivityEnterView v = ChatActivityEnterView.this;
+@@ -1796,8 +1805,11 @@ protected void onDraw(Canvas canvas) {
+                 exitProgress2 = CubicBezierInterpolator.EASE_BOTH.getInterpolation(exitProgress2);
+             }
+ 
++            if (dictHoldMode) post(ChatActivityEnterView.this::dictUpdateControlsShift); // [DICT-VOICE] follows the ⚙ row
+             canvas.save();
+-            canvas.clipRect(0, 0, getMeasuredWidth(), getMeasuredHeight() - textFieldContainer.getMeasuredHeight() + (isNewVoicePreview() ? Math.max(0, messageEditTextContainer.getMeasuredHeight() - dp(DEFAULT_HEIGHT)) : 0));
++            // [DICT-VOICE] lifted with the growing field (dictControlsShift): the clip, above the field, moves with the view
++            // already — it mustn't rise with the field's height a second time
++            canvas.clipRect(0, 0, getMeasuredWidth(), getMeasuredHeight() - textFieldContainer.getMeasuredHeight() + (isNewVoicePreview() ? Math.max(0, messageEditTextContainer.getMeasuredHeight() - dp(DEFAULT_HEIGHT)) : 0) - dictControlsShift);
+             float translation = 0;
+             if (1f - controlsScale != 0) {
+                 translation = 1f - controlsScale;
+@@ -1975,7 +1987,7 @@ protected void onDraw(Canvas canvas) {
+ 
+             final float cy = lerp(lockY, getMeasuredHeight() - dp(118), Math.max(exitTransition, Math.min(progressToSeekbarStep1, slideToCancelLockProgress))) + dy + dp(38) * hidePause;
+             rectF.set(cx - dpf2(18), cy, cx + dpf2(18), cy + lockSize);
+-            onceVisible = delegate != null && delegate.onceVoiceAvailable() && !dictHoldMode; // [DICT-VOICE] text has no view-once
++            onceVisible = delegate != null && delegate.onceVoiceAvailable() && !dictHold(); // [DICT-VOICE] text has no view-once
+             if (onceVisible) {
+                 final float onceOffset = dpf2(12);
+                 rectF.set(
+@@ -3104,7 +3116,7 @@ protected void onDraw(Canvas canvas) {
+                 }
+             }
+ 
+-            if (dictHoldMode && dictPausedT > 0 && exitTransition == 0) {
++            if (dictHold() && dictPausedT > 0 && exitTransition == 0) {
+                 // [DICT-VOICE] ⏸: nothing is listening, so the big circle settles to the composer's own send button size
+                 float restR = dp(19);
+                 if (getSendRestInWindow(restTmp)) restR = restTmp[2];
+@@ -3176,7 +3188,7 @@ protected void onDraw(Canvas canvas) {
+ 
+             // [DICTATION] on the dictation hand-off the waves shrink away with the circle instead of vanishing in a frame
+             final float dictWaveK = (dictExit && exitTransition > 0 ? 1f - CubicBezierInterpolator.EASE_OUT.getInterpolation(Math.min(1f, exitTransition)) : 1f)
+-                * (dictHoldMode ? 1f - dictPausedT : 1f); // [DICT-VOICE] ⏸: nothing listens, the waves shrink away
++                * (dictHold() ? 1f - dictPausedT : 1f); // [DICT-VOICE] ⏸: nothing listens, the waves shrink away
+             if (LiteMode.isEnabled(LiteMode.FLAGS_CHAT) && progressToSeekbarStep2 != 1 && (exitProgress2 < 0.4f || dictExit && dictWaveK > 0.01f) && slideToCancelProgress1 > 0 && !canceledByGesture) {
+                 if (showWaves && wavesEnterAnimation != 1f) {
+                     wavesEnterAnimation += 0.04f;
+@@ -3740,6 +3752,7 @@ public ChatActivityEnterView(Activity context, SizeNotifierFrameLayout parent, C
+         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.updateBotMenuButton);
+         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.didUpdatePremiumGiftFieldIcon);
+         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.currentUserPremiumStatusChanged);
++        NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.appConfigUpdated); // [DICT-HOLD] speech_to_text
+         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.emojiLoaded);
+ 
+         parentActivity = context;
+@@ -4252,6 +4265,7 @@ public boolean onTouchEvent(MotionEvent motionEvent) {
+                         return true;
+                     }
+ 
++                    dictRefreshHoldMode(); // [DICT-HOLD] the press decides with today's config / Premium, not the chat-open one
+                     TLRPC.Chat chat = parentFragment == null ? null : parentFragment.getCurrentChat();
+                     TLRPC.UserFull userFull = parentFragment == null ? userInfo : parentFragment.getCurrentUserInfo();
+                     if (!dictHoldMode && (chat != null && !(ChatObject.canSendVoice(chat) || (ChatObject.canSendRoundVideo(chat) && hasRecordVideo)) || userFull != null && userFull.voice_messages_forbidden)) {
+@@ -4336,9 +4350,9 @@ public boolean onTouchEvent(MotionEvent motionEvent) {
+                     } else {
+                         if (recordAudioVideoRunnableStarted) {
+                             AndroidUtilities.cancelRunOnUIThread(recordAudioVideoRunnable);
+-                            if (dictHoldMode) {
++                            if (dictHoldMode && !dictVideoAllowed) {
+                                 // [DICT-VOICE] a tap: no video mode to switch to (it's forbidden too), nothing to say
+-                            } else if (sendVoiceEnabled && sendRoundEnabled) {
++                            } else if ((sendVoiceEnabled || dictHoldMode) && sendRoundEnabled) { // [DICT-HOLD] dictation ⇄ round video
+                                 delegate.onSwitchRecordMode(!isInVideoMode());
+                                 setRecordVideoButtonVisible(!isInVideoMode(), true);
+                             } else {
+@@ -4670,7 +4684,7 @@ protected void dispatchDraw(@NonNull Canvas canvas) {
+             private final Rect tmpRectF = new Rect();
+             @Override
+             public void draw(@NonNull Canvas canvas) {
+-                if (dictHoldMode) { // [DICT-HOLD] the dictation button's own glyph (whatever the voice / video state)
++                if (dictHold()) { // [DICT-HOLD] the dictation button's own glyph (round video, where allowed: the camera)
+                     if (dictHoldIcon == null) {
+                         dictHoldIcon = getResources().getDrawable(R.drawable.input_dictation).mutate();
+                         dictHoldIcon.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
+@@ -6244,7 +6258,7 @@ private void setVoiceFieldMicLine(float cy, float k) {
+         vfMicAlphaSet = alpha < 1f || vfMicAlphaSet && Float.isNaN(cy);
+         if (Math.abs(shift - vfMicShift) >= .5f || shift == 0 && vfMicShift != 0) {
+             vfMicShift = shift;
+-            controlsView.setTranslationY(vfMicBase + vfMicShift);
++            controlsView.setTranslationY(vfMicBase + vfMicShift + dictControlsShift);
+         }
+         if (Math.abs(scale - vfMicScale) > .001f || Math.abs(alpha - vfMicAlpha) > .001f) {
+             vfMicScale = scale;
+@@ -6265,7 +6279,7 @@ private void onNewVoiceIslandHeight(float factor) {
+         }
+         if (controlsView != null) {
+             vfMicBase = isNewVoicePreview() ? -Math.max(0, factor - dp(DEFAULT_HEIGHT)) : 0;
+-            controlsView.setTranslationY(vfMicBase + vfMicShift);
++            controlsView.setTranslationY(vfMicBase + vfMicShift + dictControlsShift);
+         }
+     }
+ 
+@@ -6295,7 +6309,7 @@ private void resetNewVoice() {
+         }
+         if (controlsView != null) {
+             vfMicBase = 0;
+-            controlsView.setTranslationY(vfMicShift);
++            controlsView.setTranslationY(vfMicShift + dictControlsShift);
+         }
+         if (sendButton != null) {
+             sendButton.setIconDimmed(false);
+@@ -8452,7 +8466,9 @@ private void setRecordVideoButtonVisible(boolean visible, boolean animated) {
+         }
+         audioVideoSendButton.setState(isInVideoMode() ? ChatActivityEnterViewAnimatedIconView.State.VIDEO : ChatActivityEnterViewAnimatedIconView.State.VOICE, animated);
+         audioVideoSendButton.setContentDescription(getString(isInVideoMode() ? R.string.AccDescrVideoMessage : R.string.AccDescrVoiceMessage));
+-        audioVideoButtonContainer.setContentDescription(dictHoldMode ? "Hold to dictate" : getString(isInVideoMode() ? R.string.AccDescrVideoMessage : R.string.AccDescrVoiceMessage)); // [DICT-HOLD]
++        audioVideoButtonContainer.setContentDescription(dictHold() ? getString(R.string.AccDescrHoldToDictate) : getString(isInVideoMode() ? R.string.AccDescrVideoMessage : R.string.AccDescrVoiceMessage)); // [DICT-HOLD]
++        dictPinRecordPanel(); // [DICT-HOLD] dictation ⇄ round video
++        if (recordDot != null) recordDot.setDictBin(dictHold());
+         audioVideoSendButton.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_FOCUSED);
+     }
+ 
+@@ -9135,7 +9151,7 @@ private org.telegram.ui.VoiceLive.VoiceLiveController ensureVoiceLive() {
+                         menu.show();
+                     });
+                 }
+-                @Override public void showLanguageMenu(org.telegram.ui.VoiceLive.VoiceLiveOverlay ov, java.util.List<CharSequence> names, int checked, org.telegram.messenger.Utilities.Callback<Integer> onPick) { // [VOICE-LIVE-LANG]
++                @Override public void showLanguageMenu(org.telegram.ui.VoiceLive.VoiceLiveOverlay ov, java.util.List<CharSequence> names, int checked, java.util.List<org.telegram.ui.VoiceLive.VoiceLiveController.LangVariants> variants, org.telegram.messenger.Utilities.Callback<Integer> onPick) { // [VOICE-LIVE-LANG]
+                     if (!(parentFragment instanceof ChatActivity)) return;
+                     final android.graphics.RectF r = new android.graphics.RectF();
+                     ov.getLanguagePillRect(r);
+@@ -9161,7 +9177,24 @@ private org.telegram.ui.VoiceLive.VoiceLiveController ensureVoiceLive() {
+                         final int textColor = getThemedColor(Theme.key_actionBarDefaultSubmenuItem);
+                         for (int i = 0; i < names.size(); i++) {
+                             final int index = i;
+-                            menu.addRow(org.telegram.ui.Dictation.DictationController.makeCheckRow(getContext(), names.get(i), textColor, i == checked), 44, () -> onPick.run(index));
++                            final org.telegram.ui.VoiceLive.VoiceLiveController.LangVariants v = variants != null && i < variants.size() ? variants.get(i) : null;
++                            if (v == null) {
++                                menu.addRow(org.telegram.ui.Dictation.DictationController.makeCheckRow(getContext(), names.get(i), textColor, i == checked), 44, () -> onPick.run(index));
++                                continue;
++                            }
++                            // [ASR-VARIANTS] "Uzbek (Latin) ›": its variants on a second page
++                            final View row = org.telegram.ui.Dictation.DictationController.makeCheckRow(getContext(), names.get(i), v.subtitle, textColor, i == checked);
++                            menu.addRow(row, org.telegram.ui.Dictation.DictationController.SUBTITLE_ROW_DP, null);
++                            row.setOnClickListener(x -> {
++                                final java.util.ArrayList<View> rows = new java.util.ArrayList<>();
++                                final java.util.ArrayList<Runnable> actions = new java.util.ArrayList<>();
++                                for (int j = 0; j < v.names.size(); j++) {
++                                    final int vj = j;
++                                    rows.add(org.telegram.ui.Dictation.DictationController.makeCheckRow(getContext(), v.names.get(j), textColor, j == v.checked));
++                                    actions.add(() -> v.onPick.run(vj));
++                                }
++                                menu.openPage(rows, actions, 44);
++                            });
+                         }
+                         menu.setOnClosed(() -> AndroidUtilities.removeFromParent(content));
+                         final int[] cl = new int[2];
+@@ -9171,7 +9204,7 @@ private org.telegram.ui.VoiceLive.VoiceLiveController ensureVoiceLive() {
+                         menu.show();
+                     });
+                 }
+-                @Override public void showFieldLanguageMenu(org.telegram.ui.VoiceLive.VoiceFieldOverlay f, java.util.List<CharSequence> names, int checked, org.telegram.messenger.Utilities.Callback<Integer> onPick, Runnable onSettings) { // [VOICE-FIELD-LANG]
++                @Override public void showFieldLanguageMenu(org.telegram.ui.VoiceLive.VoiceFieldOverlay f, java.util.List<CharSequence> names, int checked, java.util.List<org.telegram.ui.VoiceLive.VoiceLiveController.LangVariants> variants, org.telegram.messenger.Utilities.Callback<Integer> onPick, Runnable onSettings) { // [VOICE-FIELD-LANG]
+                     final android.graphics.RectF r = new android.graphics.RectF();
+                     f.getLanguagePillRect(r);
+                     if (r.isEmpty() || sizeNotifierLayout == null) return;
+@@ -9205,13 +9238,16 @@ private org.telegram.ui.VoiceLive.VoiceLiveController ensureVoiceLive() {
+                             });
+                             menu.setGrowUp(true).setMinWidth(220).setAnchorFill(0);
+                             final int textColor = getThemedColor(Theme.key_windowBackgroundWhiteBlackText);
+-                            // the languages scroll within the room above the pill (11 of them didn't fit: Settings was cut off);
+-                            // Settings stays pinned below them
++                            // the languages scroll within the room above the pill (11 of them didn't fit)
+                             // the room in the menu's own frame: from its top (8 dp margin) to the pill (8 dp gap), less the
+-                            // column's padding (6 + 6) and the pinned Settings row
+-                            final int room = lp.topMargin - dp(8 + 8 + 12 + 44 + 8 + 12);
++                            // column's padding (6 + 6)
++                            final int room = lp.topMargin - dp(8 + 8 + 12);
+                             // user 11-14: at most 6.5 languages tall — the half row shows the list scrolls
+-                            final int listH = Math.min(Math.min(names.size() * dp(44), dp(44 * 6.5f)), Math.max(dp(44) * 3, room));
++                            int rowsH = 0; // [ASR-VARIANTS] a language with variants is a taller row (its variant under the name)
++                            for (int i = 0; i < names.size(); i++) {
++                                rowsH += dp(variants != null && i < variants.size() && variants.get(i) != null ? org.telegram.ui.Dictation.DictationController.SUBTITLE_ROW_DP : 44);
++                            }
++                            final int listH = Math.min(Math.min(rowsH, dp(44 * 6.5f)), Math.max(dp(44) * 3, room));
+                             final android.widget.ScrollView sv = new android.widget.ScrollView(getContext());
+                             sv.setVerticalScrollBarEnabled(false);
+                             sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+@@ -9225,24 +9261,33 @@ private org.telegram.ui.VoiceLive.VoiceLiveController ensureVoiceLive() {
+                             col.setOrientation(android.widget.LinearLayout.VERTICAL);
+                             for (int i = 0; i < names.size(); i++) {
+                                 final int index = i;
+-                                final View row = org.telegram.ui.Dictation.DictationController.makeCheckRow(getContext(), names.get(i), textColor, i == checked);
++                                final org.telegram.ui.VoiceLive.VoiceLiveController.LangVariants vr = variants != null && i < variants.size() ? variants.get(i) : null;
++                                final View row = org.telegram.ui.Dictation.DictationController.makeCheckRow(getContext(), names.get(i), vr != null ? vr.subtitle : null, textColor, i == checked);
+                                 row.setBackground(Theme.createSelectorDrawable(Theme.multAlpha(textColor, .08f), Theme.RIPPLE_MASK_ALL));
+-                                row.setOnClickListener(v -> menu.close(() -> onPick.run(index)));
+-                                col.addView(row, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
++                                if (vr == null) {
++                                    row.setOnClickListener(v -> menu.close(() -> onPick.run(index)));
++                                } else { // [ASR-VARIANTS] "Uzbek (Latin) ›": its variants on a second page
++                                    row.setOnClickListener(v -> {
++                                        final java.util.ArrayList<View> rows = new java.util.ArrayList<>();
++                                        final java.util.ArrayList<Runnable> actions = new java.util.ArrayList<>();
++                                        for (int j = 0; j < vr.names.size(); j++) {
++                                            final int vj = j;
++                                            rows.add(org.telegram.ui.Dictation.DictationController.makeCheckRow(getContext(), vr.names.get(j), textColor, j == vr.checked));
++                                            actions.add(() -> vr.onPick.run(vj));
++                                        }
++                                        menu.openPage(rows, actions, 44);
++                                    });
++                                }
++                                col.addView(row, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(vr != null ? org.telegram.ui.Dictation.DictationController.SUBTITLE_ROW_DP : 44)));
+                             }
+                             sv.addView(col);
+-                            // user 11-14: the languages scroll; Settings stays put below a solid gap band (as the chat's ⋮ menu)
++                            // user 11-14: the languages scroll
+                             final FrameLayout listBox = new FrameLayout(getContext());
+                             listBox.addView(sv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                             menu.addRow(listBox, Math.round(listH / AndroidUtilities.density), null);
+                             listBox.setBackground(null);
+-                            menu.addGap();
+                             if (checked > 0) sv.post(() -> sv.scrollTo(0, Math.max(0, checked * dp(44) - listH / 2)));
+-                            // user 11-14: Settings pinned at the bottom, a line apart from the languages
+-                            final org.telegram.ui.ActionBar.ActionBarMenuSubItem settings = new org.telegram.ui.ActionBar.ActionBarMenuSubItem(getContext(), false, false, resourcesProvider);
+-                            settings.setTextAndIcon(LocaleController.getString(R.string.SpeechToTextSettings), R.drawable.msg_settings);
+-                            settings.setColors(textColor, textColor); // a white icon, as the text
+-                            menu.addRow(settings, 44, onSettings);
++                            // user 11-19: no Settings row here any more (the ⚙ beside the pill opens them)
+                             menu.setOnClosed(() -> AndroidUtilities.removeFromParent(box));
+                             box.addView(menu, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                             menu.open();
+@@ -9392,6 +9437,16 @@ private org.telegram.ui.VoiceLive.VoiceLiveController ensureVoiceLive() {
+ 
+     // ---------------------------------------------------------------- [DICT-VOICE]
+ 
++    /** [DICT-HOLD] Voice forbidden here: the hold-to-dictate button only while {@link org.telegram.ui.Dictation.Dictation#canReplaceVoice}
++     *  holds (the speech_to_text app config — Premium for "premium" — and a server model for a keyboard language), else
++     *  the disabled mic and its hint. Asked again when Premium or the app config changes and on each press; never in the
++     *  middle of a dictation (the next press asks). */
++    private void dictRefreshHoldMode() {
++        if (!dictVoiceForbidden || destroyed || recordingAudioVideo || dictation != null && dictation.isActive()) return;
++        final boolean hold = sendPlainEnabled && !isLiveComment && org.telegram.ui.Dictation.Dictation.canReplaceVoice(getContext());
++        if (hold != dictHoldMode) dictModelsChanged.run();
++    }
++
+     /** press on the dictation button: the recording UI (circle, lock, pause, slide to cancel) without recording any
+      *  voice; the dictation listens itself and writes into the field, which stays visible */
+     private void startDictRecording() {
+@@ -9428,13 +9483,27 @@ private void dictRecordingEndUi() {
+     private void dictPinRecordPanel() {
+         if (recordPanel == null || !(recordPanel.getLayoutParams() instanceof FrameLayout.LayoutParams)) return;
+         final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) recordPanel.getLayoutParams();
+-        final int g = dictHoldMode ? Gravity.BOTTOM : Gravity.NO_GRAVITY;
++        final int g = dictHold() ? Gravity.BOTTOM : Gravity.NO_GRAVITY;
+         if (lp.gravity != g) {
+             lp.gravity = g;
+             recordPanel.setLayoutParams(lp);
+         }
+     }
+ 
++    /** [DICT-VOICE] dictating: the field's right margin that ends the text a little before the record circle (41 dp around the
++     *  mic button, and its waves) — the right buttons are hidden then, but the circle is wider than the send button */
++    private int dictCircleMargin() {
++        final View parent = messageEditText == null ? null : (View) messageEditText.getParent();
++        if (parent == null || parent.getWidth() == 0 || audioVideoButtonContainer == null || audioVideoButtonContainer.getWidth() == 0) {
++            return dp(28);
++        }
++        final int[] p = new int[2], b = new int[2];
++        parent.getLocationInWindow(p);
++        audioVideoButtonContainer.getLocationInWindow(b);
++        final float circleLeft = b[0] - audioVideoButtonContainer.getTranslationX() + audioVideoButtonContainer.getWidth() / 2f - dpf2(41) - dp(8);
++        return Math.max(dp(2), Math.round(p[0] + parent.getWidth() - circleLeft));
++    }
++
+     /** [DICT-VOICE] the embedded dictation writes into the field during the recording UI */
+     private boolean dictTypingIntoField() {
+         return dictHoldMode && dictation != null && dictation.isEmbedded();
+@@ -9679,6 +9748,7 @@ private org.telegram.ui.Dictation.DictationController ensureDictation() {
+                 }
+                 @Override public void onActiveChanged() {
+                     if (emojiButton != null) emojiButton.invalidate(); // [DICT-VOICE] the bin ↔ smiley
++                    updateFieldRight(lastAttachVisible); // [DICT-VOICE] dictating into the field: its full width
+                     updateRichForDictation();
+                     if (parentFragment != null) parentFragment.onDictationListeningChanged();
+                 }
+@@ -10056,6 +10126,7 @@ public void onDestroy() {
+         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.updateBotMenuButton);
+         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.didUpdatePremiumGiftFieldIcon);
+         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.currentUserPremiumStatusChanged);
++        NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.appConfigUpdated); // [DICT-HOLD] speech_to_text
+         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.emojiLoaded);
+         if (emojiView != null) {
+             emojiView.onDestroy();
+@@ -10118,10 +10189,15 @@ public void updateRecordButton(TLRPC.Chat chat, TLRPC.UserFull userFull) {
+             audioVideoButtonContainerForbidden = userFull.voice_messages_forbidden;
+             userInfo = userFull;
+         }
+-        // [DICT-HOLD] forbidden voice → the dictation button where a model for the keyboard's languages exists
+-        if (chat != null || userFull != null) dictVoiceForbidden = audioVideoButtonContainerForbidden;
++        // [DICT-HOLD] forbidden voice → the dictation button where a model for the keyboard's languages exists; round
++        // videos, where allowed (a group may forbid voices only), stay the button's other mode
++        if (chat != null || userFull != null) {
++            dictAvForbidden = audioVideoButtonContainerForbidden;
++            dictVoiceForbidden = chat != null ? !ChatObject.canSendVoice(chat) : userFull.voice_messages_forbidden; // a user's forbids both
++            dictVideoAllowed = chat != null && ChatObject.canSendRoundVideo(chat) && hasRecordVideo;
++        }
+         dictHoldMode = dictVoiceForbidden && sendPlainEnabled && !isLiveComment && org.telegram.ui.Dictation.Dictation.canReplaceVoice(getContext());
+-        audioVideoButtonContainerForbidden = dictVoiceForbidden && !dictHoldMode;
++        audioVideoButtonContainerForbidden = dictAvForbidden && !dictHoldMode;
+         dictPinRecordPanel();
+         if (dictVoiceForbidden && !dictModelsListening) { // the server's model list may come later: asked again then
+             dictModelsListening = true;
+@@ -10139,16 +10215,21 @@ public void updateRecordButton(TLRPC.Chat chat, TLRPC.UserFull userFull) {
+         if (!sendRoundEnabled && currentModeVideo) {
+             currentModeVideo = false;
+         }
+-        if (!sendVoiceEnabled && !currentModeVideo) {
++        if (dictHoldMode && dictVideoAllowed) {
++            // [DICT-HOLD] dictation ⇄ round video: the mode last picked (the dialog's setup forced video, voices being forbidden)
++            currentModeVideo = MessagesController.getGlobalMainSettings().getBoolean("currentModeVideo", false);
++        }
++        if (!sendVoiceEnabled && !currentModeVideo && !dictHoldMode) { // [DICT-HOLD] the voice slot dictates: it stays
+             if (hasRecordVideo) {
+                 currentModeVideo = true;
+             } else {
+                 currentModeVideo = false;
+             }
+         }
+-        if (dictHoldMode) currentModeVideo = false; // [DICT-VOICE] video messages are forbidden too: always the voice flow
++        if (dictHoldMode && !dictVideoAllowed) currentModeVideo = false; // [DICT-VOICE] video messages are forbidden too: always the voice flow
+         setRecordVideoButtonVisible(currentModeVideo, false);
+-        if (recordDot != null) recordDot.setDictBin(dictHoldMode);
++        if (recordDot != null) recordDot.setDictBin(dictHold());
++        if (audioVideoSendButton != null) audioVideoSendButton.invalidate(); // the dictation / camera glyph
+     }
+ 
+     public void onBeginHide() {
+@@ -10172,7 +10253,7 @@ protected void onConfigurationChanged(Configuration newConfig) {
+     public void onPause() {
+         isPaused = true;
+         if (voiceLive != null) voiceLive.dispose("chat paused"); // [VOICE-LIVE]
+-        if (dictHoldMode && recordingAudioVideo) dictRecordingStop(); // [DICT-VOICE] nothing records: the text stays
++        if (dictHold() && recordingAudioVideo) dictRecordingStop(); // [DICT-VOICE] nothing records: the text stays
+         if (senderSelectPopupWindow != null) {
+             senderSelectPopupWindow.setPauseNotifications(false);
+             senderSelectPopupWindow.dismiss();
+@@ -10271,6 +10352,7 @@ public void setDialogId(long id, int account) {
+             NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.updateBotMenuButton);
+             NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.didUpdatePremiumGiftFieldIcon);
+             NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.currentUserPremiumStatusChanged);
++            NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.appConfigUpdated); // [DICT-HOLD] speech_to_text
+             currentAccount = account;
+             accountInstance = AccountInstance.getInstance(currentAccount);
+             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.recordStarted);
+@@ -10291,6 +10373,7 @@ public void setDialogId(long id, int account) {
+             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.updateBotMenuButton);
+             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.didUpdatePremiumGiftFieldIcon);
+             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.currentUserPremiumStatusChanged);
++            NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.appConfigUpdated); // [DICT-HOLD] speech_to_text
+         }
+ 
+         sendPlainEnabled = true;
+@@ -12396,7 +12479,8 @@ private void updateFieldRight(int attachVisible) {
+         int oldRightMargin = layoutParams.rightMargin;
+         if (isStories && isLiveComment) {
+             layoutParams.rightMargin = dp(suggestButtonVisible ? 50 : 2) + Math.max(0, sendButton.width() - dp(DEFAULT_HEIGHT));
+-        } else if (attachVisible == 1 || attachVisible == 2/* && layoutParams.rightMargin != dp(2)*/) {
++        } else if ((attachVisible == 1 || attachVisible == 2/* && layoutParams.rightMargin != dp(2)*/) && !dictTypingIntoField()) {
++            // [DICT-VOICE] (not while dictating into the field: the right buttons are hidden then, and go once it has text)
+             if (botButton != null && botButton.getVisibility() == VISIBLE && scheduledButton != null && scheduledButton.getVisibility() == VISIBLE && attachButton != null && attachButton.getVisibility() == VISIBLE) {
+                 layoutParams.rightMargin = dp(146);
+             } else if (botButton != null && botButton.getVisibility() == VISIBLE || notifyButton != null && notifyButton.getVisibility() == VISIBLE || scheduledButton != null && scheduledButton.getTag() != null) {
+@@ -12414,6 +12498,9 @@ private void updateFieldRight(int attachVisible) {
+                 layoutParams.rightMargin = dp(2);
+             }
+         }
++        if (dictTypingIntoField() || dictHold() && recordingAudioVideo) {
++            layoutParams.rightMargin = dictCircleMargin(); // [DICT-VOICE] the text stops before the send circle (paused too)
++        }
+         layoutParams.rightMargin = Math.max(layoutParams.rightMargin, Math.max(0, sendButton.width() - dp(DEFAULT_HEIGHT)));
+         if (doneButton != null && doneButton.getVisibility() == VISIBLE) {
+             layoutParams.rightMargin = Math.max(layoutParams.rightMargin, Math.max(0, doneButton.width() - dp(DEFAULT_HEIGHT)));
+@@ -12523,9 +12610,9 @@ protected void updateRecordInterface(int recordState, boolean animated) {
+             runningAnimationAudio = new AnimatorSet();
+ 
+             // [DICT-VOICE] the live text takes the timer's and "slide to cancel"'s place (the gesture itself stays)
+-            recordTimerView.setVisibility(dictHoldMode ? INVISIBLE : VISIBLE);
+-            if (slideText != null) slideText.setVisibility(dictHoldMode ? INVISIBLE : VISIBLE);
+-            if (recordDot != null) recordDot.setDictBin(dictHoldMode);
++            recordTimerView.setVisibility(dictHold() ? INVISIBLE : VISIBLE);
++            if (slideText != null) slideText.setVisibility(dictHold() ? INVISIBLE : VISIBLE);
++            if (recordDot != null) recordDot.setDictBin(dictHold());
+             recordTimerView.setTranslationX(dp(20));
+             recordTimerView.setAlpha(0);
+             if (lastRecordState != RECORD_STATE_PREPARING) {
+@@ -12573,10 +12660,14 @@ protected void updateRecordInterface(int recordState, boolean animated) {
+ 
+             AnimatorSet viewTransition = new AnimatorSet();
+             viewTransition.playTogether(
+-                    ObjectAnimator.ofFloat(messageEditText, MESSAGE_TEXT_TRANSLATION_X, dictHoldMode ? 0 : dp(20)), // [DICT-VOICE] the text is dictated into it
+-                    ObjectAnimator.ofFloat(messageEditText, View.ALPHA, dictHoldMode ? 1 : 0),
++                    ObjectAnimator.ofFloat(messageEditText, View.ALPHA, dictHold() ? 1 : 0), // [DICT-VOICE] the text is dictated into it
+                     ObjectAnimator.ofFloat(recordedAudioPanel, View.ALPHA, 1f)
+             );
++            if (!dictHold()) {
++                // [DICT-VOICE] dictating, the field stays seen: its left is left to dictHideSenderSelect (animating it here too,
++                // both wrote it at once — the text slid past its place and jumped back)
++                viewTransition.playTogether(ObjectAnimator.ofFloat(messageEditText, MESSAGE_TEXT_TRANSLATION_X, dp(20)));
++            }
+             if (fromPause) {
+                 viewTransition.playTogether(ObjectAnimator.ofFloat(audioTimelineView, View.ALPHA, 0.0f));
+ //                viewTransition.playTogether(ObjectAnimator.ofFloat(recordedAudioSeekBar, View.ALPHA, 0.0f));
+@@ -12638,7 +12729,7 @@ public void onAnimationEnd(Animator animator) {
+                         controlsView.showTooltipIfNeed();
+                     }
+                     if (messageEditText != null) {
+-                        messageEditText.setAlpha(dictHoldMode ? 1f : 0f); // [DICT-VOICE] the dictated text stays seen
++                        messageEditText.setAlpha(dictHold() ? 1f : 0f); // [DICT-VOICE] the dictated text stays seen
+                     }
+                     if (fromPause) {
+                         if (audioTimelineView != null) {
+@@ -13387,6 +13478,8 @@ public void onAnimationEnd(Animator animator) {
+         delegate.onAudioVideoInterfaceUpdated();
+         updateSendAsButton();
+         lastRecordState = recordState;
++        dictUpdateControlsShift(); // [DICT-VOICE] the recording's start / end
++        if (dictHoldMode) updateFieldRight(lastAttachVisible); // [DICT-VOICE] the circle's margin comes / goes with its UI
+     }
+ 
+     private void cancelRecordInterfaceInternal() {
+@@ -13440,9 +13533,9 @@ public boolean onTouchEvent(MotionEvent event) {
+         recordTimeContainer.setFocusable(false);
+ 
+         recordTimeContainer.addView(recordDot = new RecordDot(getContext()), LayoutHelper.createLinear(28, 28, Gravity.CENTER_VERTICAL, 0, 0, 0, 0));
+-        recordDot.setDictBin(dictHoldMode);
++        recordDot.setDictBin(dictHold());
+         recordDot.setOnClickListener(v -> { // [DICT-VOICE] the bin: discards the locked dictation (held, the finger is busy)
+-            if (dictHoldMode && recordingAudioVideo && recordCircle != null && recordCircle.isSendButtonVisible()) dictVoiceDiscard();
++            if (dictHold() && recordingAudioVideo && recordCircle != null && recordCircle.isSendButtonVisible()) dictVoiceDiscard();
+         });
+         recordTimeContainer.addView(recordTimerView = new TimerView(getContext()), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER_VERTICAL, 6, 0, 0, 0));
+ 
+@@ -14892,6 +14985,50 @@ public void updateSendAsButton() {
+         updateSendAsButton(true);
+     }
+ 
++    /**
++     * [DICT-VOICE] The send-as avatar goes for the recording UI while the field stays seen (the text is dictated into it).
++     * The stock hide slides the text and the smiley by the avatar's width and lays them out without it only at its end,
++     * which, with the recording's own animations, put the text past its place and back. Here the avatar goes at once,
++     * and once laid out without it, the text and the smiley glide from where they were to their new left.
++     */
++    private void dictHideSenderSelect() {
++        final float textFrom = messageEditText.getLeft() + messageEditText.getTranslationX();
++        final float emojiFrom = emojiButton.getLeft() + emojiButton.getTranslationX();
++        senderSelectView.setVisibility(GONE);
++        senderSelectView.setTranslationX(0);
++        senderSelectView.setAlpha(0f);
++        final View text = messageEditText;
++        text.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
++            @Override
++            public boolean onPreDraw() {
++                text.getViewTreeObserver().removeOnPreDrawListener(this);
++                if (messageEditText != text || senderSelectView == null || senderSelectView.getVisibility() == VISIBLE) return true;
++                final float textDx = textFrom - text.getLeft() - messageTextPaddingTranslationX; // where it was, in its new place
++                final float emojiDx = emojiFrom - emojiButton.getLeft();
++                final ValueAnimator glide = ValueAnimator.ofFloat(1f, 0f).setDuration(150);
++                glide.setInterpolator(CubicBezierInterpolator.DEFAULT);
++                glide.addUpdateListener(a -> {
++                    final float v = (float) a.getAnimatedValue();
++                    messageTextTranslationX = textDx * v;
++                    updateMessageTextParams();
++                    emojiButton.setTranslationX(emojiDx * v);
++                });
++                glide.addListener(new AnimatorListenerAdapter() {
++                    @Override
++                    public void onAnimationEnd(Animator animation) {
++                        if (senderSelectView != null && senderSelectView.getTag() == glide) senderSelectView.setTag(null);
++                    }
++                });
++                senderSelectView.setTag(glide); // a later show cancels it, as it does the stock animation
++                messageTextTranslationX = textDx;
++                updateMessageTextParams();
++                emojiButton.setTranslationX(emojiDx);
++                glide.start();
++                return true;
++            }
++        });
++    }
++
+     public void updateSendAsButton(boolean animated) {
+         updateSendAsButton(false, animated);
+     }
+@@ -14961,6 +15098,11 @@ public void updateSendAsButton(boolean forceHide, boolean animated) {
+             senderSelectView.setTag(null);
+         }
+ 
++        if (!isVisible && senderSelectView != null && dictHold() && recordingAudioVideo && messageEditText != null && animated) {
++            dictHideSenderSelect();
++            return;
++        }
++
+         if ((isLiveComment || parentFragment != null && parentFragment.getOtherSameChatsDiff() == 0 && parentFragment.fragmentOpened) && animated) {
+             ValueAnimator anim = ValueAnimator.ofFloat(0, 1).setDuration(150);
+             if (senderSelectView != null) {
+@@ -17404,6 +17546,9 @@ public void didReceivedNotification(int id, int account, Object... args) {
+             if (richDraftActive && sendButton != null) {
+                 sendButton.setLocked(!UserConfig.getInstance(currentAccount).isPremium());
+             }
++            dictRefreshHoldMode(); // [DICT-HOLD] speech_to_text "premium": Premium bought or lost
++        } else if (id == NotificationCenter.appConfigUpdated) {
++            dictRefreshHoldMode(); // [DICT-HOLD] speech_to_text changed (or arrived after the default "enabled")
+         }
+     }
+ 
+@@ -19560,8 +19705,34 @@ private float calculateIslandTotalHeight(boolean target) {
+     private float currentIslandTotalHeight;
+     private float currentIslandTotalHeightTarget;
+ 
++    /** [DICT-VOICE] dictating, the field grows with the text: the ⏸ / 🎤 above the send circle stays where the voice
++     *  recording has it until the ⚙ / language row (8 dp above the field) reaches it, then rides level with that row —
++     *  as the voice-to-text field's mic does (setVoiceFieldMicLine); never over the text */
++    private float dictControlsShift;
++    private final int[] dictCtrlLoc = new int[2], dictBubbleLoc = new int[2];
++
++    private void dictUpdateControlsShift() {
++        if (controlsView == null) return;
++        float shift = 0;
++        if (dictHold() && recordingAudioVideo && !pauseRect.isEmpty() && controlsView.getHeight() > 0) {
++            final org.telegram.ui.Components.chat.ChatInputViewsContainer c = findInputViewsContainer();
++            if (c != null) {
++                controlsView.getLocationInWindow(dictCtrlLoc);
++                c.getLocationInWindow(dictBubbleLoc);
++                // the ⏸'s centre without this lift, and the row's centre (DictationOverlay: 36 dp islands 8 dp over the field)
++                final float pauseY = dictCtrlLoc[1] - controlsView.getTranslationY() + vfMicBase + vfMicShift + pauseRect.centerY();
++                final float rowY = dictBubbleLoc[1] + c.getInputBubbleTop() - dp(8) - dp(18);
++                shift = Math.min(0, rowY - pauseY);
++            }
++        }
++        if (Math.abs(shift - dictControlsShift) < .5f && (shift != 0 || dictControlsShift == 0)) return;
++        dictControlsShift = shift;
++        controlsView.setTranslationY(vfMicBase + vfMicShift + dictControlsShift);
++    }
++
+     private void checkUi_IslandTotalHeight() {
+         currentIslandTotalHeightTarget = calculateIslandTotalHeight(true);
++        dictUpdateControlsShift(); // [DICT-VOICE]
+ 
+         final float newIslandTotalHeight = calculateIslandTotalHeight(false);
+         if (currentIslandTotalHeight != newIslandTotalHeight) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java
+@@ -684,7 +684,15 @@ private static void transcribePressed(MessageObject messageObject, boolean open,
+                     NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) true);
+                 });
+             } else if (useLocal(messageObject)) {
+-                transcribeLocally(messageObject);
++                // [DICTATION] the model isn't here and won't download by itself (auto-download off for this network):
++                // nothing would transcribe — the speech settings instead, where it's downloaded by hand
++                final org.telegram.ui.Dictation.DictationAsr.Route route = org.telegram.ui.Dictation.DictationAsr.route(
++                    org.telegram.ui.Dictation.DictationLanguages.collectForFile(messageObject.getDialogId()), false);
++                if (route == null || org.telegram.ui.Dictation.DictationAsr.needsManualDownload(route.model)) {
++                    localNeedsModel(messageObject);
++                } else {
++                    transcribeLocally(messageObject);
++                }
+             } else {
+                 if (BuildVars.LOGS_ENABLED) {
+                     FileLog.d("sending Transcription request, msg_id=" + messageId + " dialog_id=" + dialogId);
+@@ -902,42 +910,52 @@ private static void transcribeLocally(MessageObject messageObject, String path)
+             FileLog.d("local transcription of msg_id=" + messageObject.getId() + " with " + route);
+         }
+         final Integer key = reqInfoHash(messageObject);
+-        localCancels.put(key, org.telegram.ui.Dictation.DictationAsr.transcribeFile(path, route, (text, words, done) -> {
+-            if (done) {
++        localCancels.put(key, org.telegram.ui.Dictation.DictationAsr.transcribeFile(path, route, new org.telegram.ui.Dictation.DictationAsr.FileListener() {
++            @Override
++            public void onModelMissing() {
+                 localCancels.remove(key);
+                 localTranscriptions.remove(key);
++                localNeedsModel(messageObject);
+             }
+-            if (text == null) {
+-                localFailed(messageObject);
+-                return;
+-            }
+-            final TLRPC.Message owner = messageObject.messageOwner;
+-            if (!done) {
+-                if (TextUtils.isEmpty(text)) return;
+-                // the pieces so far: shown with the loading dots (not final), stored only at the end
+-                owner.voiceTranscription = text;
+-                owner.voiceTranscriptionWords = words;
+-                owner.voiceTranscriptionLocal = true;
+-                owner.voiceTranscriptionFinal = false;
+-                owner.voiceTranscriptionOpen = true;
+-                openVideoTranscription(messageObject);
+-                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) false);
+-                return;
+-            }
+-            AndroidUtilities.runOnUIThread(() -> {
+-                if (transcribeOperationsByDialogPosition != null) {
+-                    transcribeOperationsByDialogPosition.remove((Integer) reqInfoHash(messageObject));
++
++            @Override
++            public void onText(String text, int[] words, boolean done) {
++                if (done) {
++                    localCancels.remove(key);
++                    localTranscriptions.remove(key);
++                }
++                if (text == null) {
++                    localFailed(messageObject);
++                    return;
+                 }
+-                owner.voiceTranscription = text;
+-                owner.voiceTranscriptionWords = words.length > 0 ? words : null;
+-                owner.voiceTranscriptionLocal = true;
+-                owner.voiceTranscriptionFinal = true;
+-                owner.voiceTranscriptionOpen = true;
+-                owner.voiceTranscriptionId = 0;
+-                openVideoTranscription(messageObject);
+-                MessagesStorage.getInstance(account).updateMessageVoiceTranscription(dialogId, messageObject.getId(), text, owner);
+-                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) true);
+-            }, Math.max(0, 350 - (SystemClock.elapsedRealtime() - start)));
++                final TLRPC.Message owner = messageObject.messageOwner;
++                if (!done) {
++                    if (TextUtils.isEmpty(text)) return;
++                    // the pieces so far: shown with the loading dots (not final), stored only at the end
++                    owner.voiceTranscription = text;
++                    owner.voiceTranscriptionWords = words;
++                    owner.voiceTranscriptionLocal = true;
++                    owner.voiceTranscriptionFinal = false;
++                    owner.voiceTranscriptionOpen = true;
++                    openVideoTranscription(messageObject);
++                    NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) false);
++                    return;
++                }
++                AndroidUtilities.runOnUIThread(() -> {
++                    if (transcribeOperationsByDialogPosition != null) {
++                        transcribeOperationsByDialogPosition.remove((Integer) reqInfoHash(messageObject));
++                    }
++                    owner.voiceTranscription = text;
++                    owner.voiceTranscriptionWords = words.length > 0 ? words : null;
++                    owner.voiceTranscriptionLocal = true;
++                    owner.voiceTranscriptionFinal = true;
++                    owner.voiceTranscriptionOpen = true;
++                    owner.voiceTranscriptionId = 0;
++                    openVideoTranscription(messageObject);
++                    MessagesStorage.getInstance(account).updateMessageVoiceTranscription(dialogId, messageObject.getId(), text, owner);
++                    NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) true);
++                }, Math.max(0, 350 - (SystemClock.elapsedRealtime() - start)));
++            }
+         }));
+     }
+ 
+@@ -977,6 +995,17 @@ private static void stopLocal(MessageObject messageObject) {
+         NotificationCenter.getInstance(running.currentAccount).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, running);
+     }
+ 
++    /** [DICTATION] The on-device model can't be had now (not here, auto-download off): the tap ends and the speech
++     *  settings open — the language pack is downloaded there, or transcription on the device turned off. */
++    private static void localNeedsModel(MessageObject messageObject) {
++        localFailed(messageObject);
++        if (BuildVars.LOGS_ENABLED) {
++            FileLog.d("local transcription of msg_id=" + messageObject.getId() + ": no model and no auto-download, opening speech settings");
++        }
++        final org.telegram.ui.ActionBar.BaseFragment fragment = org.telegram.ui.LaunchActivity.getSafeLastFragment();
++        if (fragment != null) fragment.presentFragment(new org.telegram.ui.Dictation.SpeechSettingsActivity());
++    }
++
+     private static void localFailed(MessageObject messageObject) {
+         localTranscriptions.remove(reqInfoHash(messageObject));
+         localCancels.remove(reqInfoHash(messageObject));
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java
+@@ -37,10 +37,13 @@ public final class DictationAsr {
+     private static final long VAD_BYTES = 2_300_000L; // until the server says (gzipped: less)
+     private static final long UPDATE_CHECK_PERIOD = 24 * 60 * 60 * 1000L;
+ 
+-    /** One recognizer file and the languages it knows (in the native library's codes). */
++    /** One recognizer file and the languages it knows: base languages ("uz", as tinylid and the settings know them), and
++     *  the file's own codes ("uz-Latn", "uz-Latin-Russian", "uz-Cyrl": a language's variants, tinyasr 3 on). */
+     public static final class Model {
+-        public final String name; // its languages, "en-ru-uk": the file's name
++        public final String name; // its base languages, "en-ru-uk": the file's name
+         public final String[] langs;
++        volatile String[] tags; // the server's codes for it (its list entry); a downloaded file it no longer lists: langs
++        private volatile String[] fileTags; // the loaded file's own codes (tinyasr_lang), over `tags`
+         public volatile long bytes; // as downloaded (gzipped)
+ 
+         private volatile long handle;
+@@ -50,12 +53,39 @@ public static final class Model {
+         private volatile float progress;
+         private final ArrayList<Ready> waiting = new ArrayList<>();
+ 
+-        Model(String name, String[] langs, long bytes) {
++        Model(String name, String[] langs, String[] tags, long bytes) {
+             this.name = name;
+             this.langs = langs;
++            this.tags = tags;
+             this.bytes = bytes;
+         }
+ 
++        /** The codes of base language {@code lang} (its variants): the one in the language's usual script first
++         *  ({@link #usual}), then the model's order; empty: none. */
++        public String[] variants(String lang) {
++            final String[] all = fileTags != null ? fileTags : tags;
++            final ArrayList<String> out = new ArrayList<>();
++            for (String t : all) {
++                if (base(t).equals(lang)) out.add(t);
++            }
++            final String u = usual(out);
++            if (u != null) {
++                out.remove(u);
++                out.add(0, u);
++            }
++            return out.toArray(new String[0]);
++        }
++
++        /** {@code langs} ("uz,en") in the file's codes: each language as its chosen variant ({@link #variant}). */
++        String codes(String langs) {
++            final StringBuilder b = new StringBuilder();
++            for (String l : langs.split(",")) {
++                if (b.length() > 0) b.append(',');
++                b.append(variant(this, l));
++            }
++            return b.toString();
++        }
++
+         /** Shown in the settings. */
+         public String size() {
+             return AndroidUtilities.formatFileSize(bytes);
+@@ -95,54 +125,156 @@ static synchronized void rebuildModels() {
+         modelsBuilt = true;
+         final Model[] old = modelArray;
+         final ArrayList<Model> out = new ArrayList<>();
+-        final ArrayList<String[]> local = new ArrayList<>(); // downloaded files' languages, by their names
++        final ArrayList<String[]> local = new ArrayList<>(); // downloaded files' codes, by their names
+         final File[] files = dir().listFiles();
+         if (files != null) {
+             for (File f : files) {
+                 final String n = f.getName();
+-                if (n.endsWith(".tzf")) local.add(n.substring(0, n.length() - 4).split("-"));
++                if (n.endsWith(".tzf")) local.add(codesOfName(n.substring(0, n.length() - 4)));
+             }
+         }
+         final ArrayList<TLRPC.TL_transcriptionModel> list = DictationModels.cachedList();
+         if (list != null) {
+             for (TLRPC.TL_transcriptionModel e : list) {
+                 if (e.languages.isEmpty() || e.languages.contains(DictationModels.LID) || e.languages.contains(DictationModels.VAD)) continue;
+-                final String[] langs = e.languages.toArray(new String[0]);
+-                String[] name = langs; // a downloaded file with these languages keeps its name (order)
++                final String[] tags = e.languages.toArray(new String[0]);
++                String[] name = tags; // a downloaded file with these codes keeps its name (order)
+                 for (String[] l : local) {
+-                    if (sameLangs(l, langs)) name = l;
++                    if (sameLangs(l, tags)) name = l;
+                 }
+-                addModel(out, old, name, e.document.size);
++                addModel(out, old, name, tags, e.document.size);
+             }
+         }
+         for (String[] l : local) {
+             boolean listed = false;
+-            for (Model m : out) listed |= sameLangs(m.langs, l);
+-            if (!listed) addModel(out, old, l, new File(dir(), TextUtils.join("-", l) + ".tzf").length());
++            for (Model m : out) listed |= sameLangs(m.tags, l);
++            if (!listed) addModel(out, old, l, l, new File(dir(), nameOf(l) + ".tzf").length());
++        }
++        // [ASR-VARIANTS] a model none of whose languages is its own best is skipped: another model has each of them, and
++        // one in more or more concrete variants (version 2's en-ru-uz "uz", still listed, next to the Uzbek model's
++        // "uz-Latn" / "uz-Latin-Russian" / "uz-Cyrl"; its en and ru are en-ru-uk's)
++        for (boolean changed = true; changed; ) {
++            changed = false;
++            for (Model m : out) {
++                boolean covered = true, worse = false;
++                for (String l : m.langs) {
++                    final int q = quality(m, l);
++                    int best = 0;
++                    for (Model o : out) {
++                        if (o != m) best = Math.max(best, quality(o, l));
++                    }
++                    if (best < q || best == 0) {
++                        covered = false;
++                        break;
++                    }
++                    worse |= best > q;
++                }
++                if (covered && worse) {
++                    out.remove(m);
++                    changed = true;
++                    break;
++                }
++            }
+         }
+         final java.util.LinkedHashSet<String> langs = new java.util.LinkedHashSet<>();
+         for (Model m : out) java.util.Collections.addAll(langs, m.langs);
+         modelArray = out.toArray(new Model[0]);
+         languageArray = langs.toArray(new String[0]);
+     }
+ 
+-    private static void addModel(ArrayList<Model> out, Model[] old, String[] langs, long bytes) {
+-        final String name = TextUtils.join("-", langs);
++    private static void addModel(ArrayList<Model> out, Model[] old, String[] nameCodes, String[] tags, long bytes) {
++        final String name = nameOf(nameCodes);
++        final String[] langs = bases(java.util.Arrays.asList(tags));
+         for (Model m : out) {
+             if (m.name.equals(name)) return;
+         }
+         for (Model m : old) {
+             if (m.name.equals(name)) {
+                 if (bytes > 0) m.bytes = bytes;
++                m.tags = tags;
+                 out.add(m);
+                 return;
+             }
+         }
+-        out.add(new Model(name, langs, bytes));
++        out.add(new Model(name, langs, tags, bytes));
++    }
++
++    /** How well {@code m} offers base language {@code lang}: 0 not at all; more variants better, and a concrete one
++     *  ("uz-Cyrl") better than the bare code ("uz"). */
++    private static int quality(Model m, String lang) {
++        final String[] v = m.variants(lang);
++        boolean concrete = false;
++        for (String t : v) concrete |= t.indexOf('-') >= 0;
++        return v.length * 2 + (concrete ? 1 : 0);
++    }
++
++    /** A model's name (its file's, without .tzf) from its codes: plain codes joined by "-" as before ("en-ru-uk", "uz");
++     *  with variants, the codes joined by "+" ("uz-Latn+uz-Latin-Russian+uz-Cyrl"), so it never takes an older model's
++     *  name for the same language. */
++    private static String nameOf(String[] codes) {
++        for (String c : codes) {
++            if (c.indexOf('-') >= 0) return TextUtils.join("+", codes);
++        }
++        return TextUtils.join("-", codes);
++    }
++
++    /** The codes a model's name stands for ({@link #nameOf} back). */
++    private static String[] codesOfName(String name) {
++        if (name.indexOf('+') >= 0) return name.split("\\+");
++        final String[] parts = name.split("-");
++        for (String p : parts) {
++            if (!p.matches("[a-z]{2,3}")) return new String[]{name}; // one code with variants ("uz-Cyrl")
++        }
++        return parts;
++    }
++
++    /** A code's base language: "uz-Latin-Russian" → "uz". */
++    public static String base(String tag) {
++        final int i = tag.indexOf('-');
++        return (i < 0 ? tag : tag.substring(0, i)).toLowerCase(Locale.ROOT);
++    }
++
++    /** The distinct base languages of {@code tags}, in order. */
++    private static String[] bases(java.util.Collection<String> tags) {
++        final java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
++        for (String t : tags) out.add(base(t));
++        return out.toArray(new String[0]);
++    }
++
++    /** The variant of {@code lang} recognition uses with {@code m}: the one picked ({@link #setVariant}) if the model has
++     *  it, else the model's first; {@code lang} itself for a model without variants of it. */
++    public static String variant(Model m, String lang) {
++        final String[] v = m.variants(lang);
++        if (v.length == 0) return lang;
++        final String picked = prefs().getString("asr_variant_" + lang, null);
++        for (String t : v) {
++            if (t.equalsIgnoreCase(picked)) return t; // BCP 47 codes: any case (the server may lower them)
++        }
++        return v[0];
++    }
++
++    /** Of one language's codes, the one in its usual script with nothing more ("uz": Latin, CLDR's likely subtags →
++     *  "uz-Latn", not "uz-Latin-Russian"); null: none, or no way to tell. */
++    private static String usual(List<String> codes) {
++        if (codes.size() < 2 || android.os.Build.VERSION.SDK_INT < 24) return null;
++        final String script = android.icu.util.ULocale.addLikelySubtags(new android.icu.util.ULocale(base(codes.get(0)))).getScript();
++        if (TextUtils.isEmpty(script)) return null;
++        for (String c : codes) {
++            final String[] p = c.split("-");
++            if (p.length == 2 && p[1].equalsIgnoreCase(script)) return c;
++        }
++        return null;
++    }
++
++    /** The variant picked for base language {@code lang} (e.g. "uz-Cyrl"); null: the model's first. */
++    public static void setVariant(String lang, String tag) {
++        prefs().edit().putString("asr_variant_" + lang, tag).apply();
+     }
+ 
+     private static boolean sameLangs(String[] a, String[] b) {
+-        final String[] x = a.clone(), y = b.clone();
++        final String[] x = new String[a.length], y = new String[b.length]; // codes: any case
++        for (int i = 0; i < a.length; i++) x[i] = a[i].toLowerCase(Locale.ROOT);
++        for (int i = 0; i < b.length; i++) y[i] = b[i].toLowerCase(Locale.ROOT);
+         java.util.Arrays.sort(x);
+         java.util.Arrays.sort(y);
+         return java.util.Arrays.equals(x, y);
+@@ -290,10 +422,11 @@ private static void changed() {
+ 
+     /** The model a language row belongs to. */
+     public static Model modelOf(String lang) {
++        Model best = null; // the one with the most / most concrete variants of it; the first of equals
+         for (Model m : models()) {
+-            if (m.has(lang)) return m;
++            if (m.has(lang) && (best == null || quality(m, lang) > quality(best, lang))) best = m;
+         }
+-        return null;
++        return best;
+     }
+ 
+     private static File dir() {
+@@ -388,7 +521,7 @@ public static void download(Model m) {
+     public static boolean hasUpdate(Model m) {
+         if (m == null || !isDownloaded(m)) return false;
+         final ArrayList<TLRPC.TL_transcriptionModel> list = DictationModels.cachedList();
+-        return DictationModels.hasUpdate(DictationModels.find(list, m.langs), new File(dir(), m.file()))
++        return DictationModels.hasUpdate(DictationModels.find(list, m.tags), new File(dir(), m.file()))
+             || DictationModels.hasUpdate(DictationModels.find(list, DictationModels.VAD), new File(dir(), VAD_FILE));
+     }
+ 
+@@ -524,7 +657,7 @@ private static Route route(String first, List<String> others, List<String> candi
+             int best = -1;
+             for (Model c : models()) {
+                 if (!c.has(first)) continue;
+-                int score = isDownloaded(c) ? 1 : 0;
++                int score = quality(c, first) * 1000 + (isDownloaded(c) ? 1 : 0); // [ASR-VARIANTS] more variants first
+                 for (String o : others) {
+                     if (!first.equals(o) && c.has(o)) score += 10;
+                 }
+@@ -690,6 +823,8 @@ private static void load(Model m) {
+                 changed();
+                 return;
+             }
++            final String[] fileTags = nativeLangs(h);
++            if (fileTags != null && fileTags.length > 0) m.fileTags = fileTags; // the file's own codes win
+             synchronized (m) {
+                 final long old = m.handle;
+                 m.handle = h;
+@@ -726,7 +861,7 @@ private static void download(Model m, boolean update) {
+             // user 11-14: the VAD and the model at the same time (one after the other, the small VAD alone took ~2.3 s —
+             // mostly the server's first-reply wait); model downloads stay one at a time, so the VAD is never fetched twice
+             final java.util.concurrent.Future<Integer> vadF = vadDownloader.submit(() -> downloadFile(VAD_FILE, DictationModels.find(list, DictationModels.VAD), null, update));
+-            final int rm = downloadFile(m.file(), DictationModels.find(list, m.langs), m, update);
++            final int rm = downloadFile(m.file(), DictationModels.find(list, m.tags), m, update);
+             int rv;
+             try {
+                 rv = vadF.get();
+@@ -864,9 +999,10 @@ private void run(int from) {
+                 runFile(m, from);
+                 return;
+             }
+-            final String start = langs.split(",")[0];
+-            final long s = nativeSessionNew(m, langs, start, beam());
+-            Log.d(TAG, "tinyasr: session " + model.name + " in " + langs + " (from " + start + "), audio from " + (from / BYTES_PER_MS) + " ms");
++            final String codes = model.codes(langs); // the file's own codes: "uz" → the variant picked ("uz-Cyrl")
++            final String start = codes.split(",")[0];
++            final long s = nativeSessionNew(m, codes, start, beam());
++            Log.d(TAG, "tinyasr: session " + model.name + " in " + codes + " (from " + start + "), audio from " + (from / BYTES_PER_MS) + " ms");
+             int pos = from;
+             long busy = 0;
+             final long t0 = SystemClock.elapsedRealtime();
+@@ -906,7 +1042,7 @@ private void runFile(long m, int from) {
+             readPos = from + pcm16.length;
+             final float[] pcm = new float[pcm16.length / 2];
+             for (int i = 0; i < pcm.length; i++) pcm[i] = (short) ((pcm16[2 * i] & 0xff) | (pcm16[2 * i + 1] << 8)) / 32768f;
+-            final long f = nativeFileNew(m, pcm, langs, beam());
++            final long f = nativeFileNew(m, pcm, model.codes(langs), beam());
+             try {
+                 if (f == 0) return;
+                 String piece;
+@@ -968,7 +1104,7 @@ private void handle(String json) {
+                         case "language": {
+                             final String lang = e.optString("lang");
+                             Log.d(TAG, "tinyasr: language → " + lang);
+-                            if (!TextUtils.isEmpty(lang)) heardLanguage = lang;
++                            if (!TextUtils.isEmpty(lang)) heardLanguage = base(lang); // the file's code → the language
+                             break;
+                         }
+                     }
+@@ -1008,7 +1144,8 @@ public static Stream open(Route route, Listener listener) {
+             final long m = acquire(route.model);
+             if (m == 0) return null;
+             final Stream s = new Stream(route, listener);
+-            s.session = nativeSessionNew(m, route.langs, route.langs.split(",")[0], beam());
++            final String codes = route.model.codes(route.langs);
++            s.session = nativeSessionNew(m, codes, codes.split(",")[0], beam());
+             if (s.session == 0) {
+                 release(route.model);
+                 return null;
+@@ -1121,6 +1258,18 @@ private static void appendWords(StringBuilder out, JSONArray words, ArrayList<In
+     public interface FileListener {
+         /** On the main thread: the text so far with its word timings (4 ints a word, see appendWords); null text = failed. */
+         void onText(String text, int[] words, boolean done);
++
++        /** On the main thread: failed because the model isn't on the device and can't download by itself (see
++         *  {@link #needsManualDownload}). */
++        default void onModelMissing() {
++            onText(null, null, true);
++        }
++    }
++
++    /** {@code m} can't be had now: not loaded, not on the device, and auto-download is off for this network —
++     *  {@link #whenReady} gives up at once; only the speech settings can download it. */
++    public static boolean needsManualDownload(Model m) {
++        return m != null && m.handle == 0 && !isDownloaded(m) && !DictationModels.canAutoDownload();
+     }
+ 
+     /**
+@@ -1157,7 +1306,8 @@ public static Runnable transcribeFile(String path, Route route, FileListener lis
+                 whenReady(r.model, ok -> {
+                     if (cancelled[0]) return;
+                     if (!ok) {
+-                        listener.onText(null, null, true);
++                        if (needsManualDownload(r.model)) listener.onModelMissing(); // tinylid may have picked a model that isn't here
++                        else listener.onText(null, null, true);
+                         return;
+                     }
+                     new Thread(() -> {
+@@ -1209,7 +1359,7 @@ private static void transcribe(float[] pcm, Route route, FileListener listener,
+         final Model model = route.model;
+         final long m = acquire(model);
+         final long t0 = SystemClock.elapsedRealtime();
+-        final long f = m == 0 ? 0 : nativeFileNew(m, pcm, route.langs, beam());
++        final long f = m == 0 ? 0 : nativeFileNew(m, pcm, model.codes(route.langs), beam());
+         if (f == 0) {
+             if (m != 0) release(model);
+             Log.d(TAG, "tinyasr: can't transcribe");
+@@ -1254,8 +1404,9 @@ static int beam() {
+ 
+     private static int version;
+ 
+-    /** The speech library's version (its API and the model files it reads), 1 without the native part. */
+-    static int version() {
++    /** The speech library's version (its API and the model files it reads), 1 without the native part (also asked by
++     *  FileRefController: an expired model reference is refreshed with the same getTranscriptionModels request). */
++    public static int version() {
+         if (version == 0) {
+             try {
+                 version = nativeVersion();
+@@ -1277,6 +1428,8 @@ static void pinToFastCores() {
+     private static native long nativeLoad(String asrPath, String vadPath);
+     private static native void nativeFree(long models);
+     private static native int nativeVersion();
++    /** The loaded models' language codes (tinyasr 3: the file names them), in its order. */
++    private static native String[] nativeLangs(long models);
+     private static native long nativeSessionNew(long models, String langs, String startLang, int beam);
+     private static native String nativeSessionPush(long session, byte[] pcm, int offset, int length);
+     private static native String nativeSessionFinish(long session);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationController.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationController.java
+@@ -503,7 +503,7 @@ private void start(boolean embedded) {
+         // the round ■ island flies out of the record circle to its place above the blue button
+         if (!embedded) controls.setStopIsland(true);
+         final String single = DictationAsr.singleLanguage(); // one language picked: shown right away, no "Detecting…"
+-        overlay.setLanguage(single != null ? languageName(single) : null);
++        overlay.setLanguage(single != null ? shownName(single) : null);
+         overlay.setSettings(true);
+         lastLoudTime = lastTextTime = modeSince = SystemClock.uptimeMillis();
+         loudSince = 0;
+@@ -1000,13 +1000,36 @@ public void onIslandLanguage(View anchor) {
+         final boolean auto = DictationAsr.isAutoDetect();
+         menu.addRow(new CheckRow(context, LocaleController.getString(R.string.SpeechToTextAutoDetect), textColor, auto), 44, () -> DictationAsr.setAutoDetect(true));
+         for (String lang : DictationAsr.languages()) {
+-            menu.addRow(new CheckRow(context, languageName(lang), textColor, !auto && DictationAsr.isLanguageEnabled(lang)), 44, () -> selectLanguage(lang));
++            final boolean on = !auto && DictationAsr.isLanguageEnabled(lang);
++            final DictationAsr.Model m = DictationAsr.modelOf(lang);
++            final String[] variants = m != null ? m.variants(lang) : new String[0];
++            if (variants.length < 2) {
++                menu.addRow(new CheckRow(context, languageName(lang), textColor, on), 44, () -> selectLanguage(lang));
++                continue;
++            }
++            // a language with variants (Uzbek: Latin / Latin, Russian / Cyrillic): the one in use under its name, ›; the row
++            // opens them on a second page
++            final CheckRow row = new CheckRow(context, languageName(lang), variantName(DictationAsr.variant(m, lang)), textColor, on);
++            menu.addRow(row, SUBTITLE_ROW_DP, null);
++            row.setOnClickListener(v -> {
++                final java.util.ArrayList<View> rows = new java.util.ArrayList<>();
++                final java.util.ArrayList<Runnable> actions = new java.util.ArrayList<>();
++                final String current = DictationAsr.variant(m, lang);
++                for (String tag : variants) {
++                    rows.add(new CheckRow(context, variantFullName(tag), textColor, on && tag.equals(current)));
++                    actions.add(() -> {
++                        DictationAsr.setVariant(lang, tag);
++                        selectLanguage(lang);
++                    });
++                }
++                menu.openPage(rows, actions, 44);
++            });
+         }
+         overlay.addMenu(menu);
+         menu.setFocusableInTouchMode(true);
+         menu.setOnKeyListener((v, keyCode, event) -> {
+             if (keyCode != android.view.KeyEvent.KEYCODE_BACK) return false;
+-            if (event.getAction() == android.view.KeyEvent.ACTION_UP) menu.close(null);
++            if (event.getAction() == android.view.KeyEvent.ACTION_UP && !menu.closePage()) menu.close(null);
+             return true;
+         });
+         menu.requestFocus();
+@@ -1022,19 +1045,76 @@ public void onIslandLanguage(View anchor) {
+     private void selectLanguage(String lang) {
+         DictationAsr.selectLanguage(lang);
+         DictationAsr.download(DictationAsr.modelOf(lang));
+-        overlay.setLanguage(languageName(lang));
++        overlay.setLanguage(shownName(lang));
+         if (state == LISTENING && recognizer != null) recognizer.setLanguage(lang);
+     }
+ 
+     public static String languageName(String tag) {
+         final String lang = java.util.Locale.forLanguageTag(tag.replace('_', '-')).getLanguage();
++        // in the app's language (as the variant's label), not the system's: TranslateAlert2 names it in the system locale
++        final java.util.Locale ui = LocaleController.getInstance().getCurrentLocale();
++        final String own = ui != null ? new java.util.Locale(lang).getDisplayLanguage(ui) : null;
++        if (own != null && !own.isEmpty() && !own.equalsIgnoreCase(lang)) return own.substring(0, 1).toUpperCase(ui) + own.substring(1);
+         final String name = org.telegram.ui.Components.TranslateAlert2.languageNameCapital(lang);
+         return name != null ? name : lang;
+     }
+ 
++    /** A model code's variant label ("uz-Latin-Russian": "Latin, Russian"): the server string Language + its subtags
++     *  (LanguageUzLatinRussian); else the system's script / region names when it knows each one ("uz-Cyrl": "Cyrillic");
++     *  else the subtags as written, capitalized, joined by ", ". Null for a code without subtags ("en"). */
++    public static String variantName(String tag) {
++        final String[] p = tag.split("-");
++        if (p.length < 2) return null;
++        final StringBuilder key = new StringBuilder("Language");
++        for (String s : p) key.append(capital(s));
++        final String server = LocaleController.getServerString(key.toString());
++        if (!android.text.TextUtils.isEmpty(server)) return server;
++        final java.util.Locale ui = LocaleController.getInstance().getCurrentLocale();
++        final StringBuilder system = new StringBuilder(), raw = new StringBuilder();
++        boolean known = true;
++        for (int i = 1; i < p.length; i++) {
++            String name = null;
++            try {
++                if (p[i].matches("[A-Za-z]{4}")) {
++                    name = new java.util.Locale.Builder().setScript(p[i]).build().getDisplayScript(ui);
++                } else if (p[i].matches("[A-Za-z]{2}|[0-9]{3}")) {
++                    name = new java.util.Locale.Builder().setRegion(p[i]).build().getDisplayCountry(ui);
++                }
++            } catch (Exception ignore) {
++                // not a script or region code the system takes
++            }
++            if (android.text.TextUtils.isEmpty(name) || name.equalsIgnoreCase(p[i])) known = false;
++            if (i > 1) {
++                system.append(", ");
++                raw.append(", ");
++            }
++            if (name != null && !name.isEmpty()) system.append(name.substring(0, 1).toUpperCase(ui)).append(name.substring(1));
++            raw.append(capital(p[i]));
++        }
++        return known ? system.toString() : raw.toString();
++    }
++
++    /** A base language as the dictation shows it: with its variant in use when its model has several ("Uzbek (Latin)"). */
++    public static String shownName(String lang) {
++        final String base = java.util.Locale.forLanguageTag(lang.replace('_', '-')).getLanguage();
++        final DictationAsr.Model m = DictationAsr.modelOf(base);
++        if (m == null || m.variants(base).length < 2) return languageName(lang);
++        return variantFullName(DictationAsr.variant(m, base));
++    }
++
++    /** "Uzbek (Latin, Russian)": the language's name with its variant's label (none: the name alone). */
++    public static String variantFullName(String tag) {
++        final String v = variantName(tag);
++        return v == null ? languageName(tag) : languageName(tag) + " (" + v + ")";
++    }
++
++    private static String capital(String s) {
++        return s.isEmpty() ? s : s.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + s.substring(1).toLowerCase(java.util.Locale.ROOT);
++    }
++
+     @Override
+     public void onLanguage(String lang) {
+-        if (overlay != null) overlay.setLanguage(lang == null ? null : languageName(lang));
++        if (overlay != null) overlay.setLanguage(lang == null ? null : shownName(lang));
+     }
+ 
+     @Override
+@@ -1482,11 +1562,61 @@ protected void dispatchDraw(Canvas canvas) {
+     }
+ 
+     /** A language menu row: the name, and a ✓ at the end when it's the current choice (as on the style rows). */
++    /** [ASR-VARIANTS] A › drawn as two strokes (a glyph's is too small at the subtitle's size), centred on the text; it
++     *  takes no line height, so the line stays where it was. */
++    public static final class ChevronSpan extends android.text.style.ReplacementSpan {
++        private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
++        private final android.graphics.Path path = new android.graphics.Path();
++        private final float half; // half its height (dp)
++
++        public ChevronSpan() {
++            this(4.5f, 1.6f);
++        }
++
++        /** {@code half}: half its height, {@code stroke}: line width (dp) */
++        public ChevronSpan(float half, float stroke) {
++            this.half = half;
++            p.setStyle(android.graphics.Paint.Style.STROKE);
++            p.setStrokeWidth(dpf2(stroke));
++            p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
++            p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
++        }
++
++        @Override
++        public int getSize(@androidx.annotation.NonNull android.graphics.Paint paint, CharSequence text, int start, int end, android.graphics.Paint.FontMetricsInt fm) {
++            return dp(3 + half + 1);
++        }
++
++        @Override
++        public void draw(@androidx.annotation.NonNull Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, @androidx.annotation.NonNull android.graphics.Paint paint) {
++            draw(canvas, x + dp(3), y - paint.getTextSize() * .36f, paint.getColor());
++        }
++
++        /** The chevron's left edge at {@code x}, its middle at {@code cy}; {@code color} as the text's (its alpha too): one
++         *  path, so a translucent colour isn't doubled where two strokes would overlap at the tip. */
++        public void draw(Canvas canvas, float x, float cy, int color) {
++            p.setColor(color);
++            path.rewind();
++            path.moveTo(x, cy - dp(half));
++            path.lineTo(x + dp(half), cy);
++            path.lineTo(x, cy + dp(half));
++            canvas.drawPath(path, p);
++        }
++    }
++
++    /** [ASR-VARIANTS] the height of a language row with its variant underneath (dp) */
++    public static final int SUBTITLE_ROW_DP = 54;
++
+     private static class CheckRow extends FrameLayout {
+         private final boolean checked;
+         private final android.graphics.Paint checkPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+ 
+         CheckRow(Context context, CharSequence text, int textColor, boolean checked) {
++            this(context, text, null, textColor, checked);
++        }
++
++        /** {@code subtitle}: a language's variant in use, under its name, with a › (the row opens the variants) */
++        CheckRow(Context context, CharSequence text, CharSequence subtitle, int textColor, boolean checked) {
+             super(context);
+             this.checked = checked;
+             setWillNotDraw(false);
+@@ -1496,19 +1626,43 @@ private static class CheckRow extends FrameLayout {
+             title.setTextColor(textColor);
+             title.setSingleLine(true);
+             title.setGravity(Gravity.CENTER_VERTICAL);
+-            addView(title, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.LEFT, 18, 0, 44, 0));
++            if (subtitle != null) {
++                final android.widget.LinearLayout lines = new android.widget.LinearLayout(context);
++                lines.setOrientation(android.widget.LinearLayout.VERTICAL);
++                lines.setGravity(Gravity.CENTER_VERTICAL);
++                lines.addView(title, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
++                final TextView sub = new TextView(context);
++                final android.text.SpannableStringBuilder st = new android.text.SpannableStringBuilder(subtitle).append("\u00A0>");
++                st.setSpan(new ChevronSpan(3.25f, 1.25f), st.length() - 1, st.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); // menus: a small one
++                sub.setText(st);
++                sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
++                sub.setTextColor(Theme.multAlpha(textColor, .55f));
++                sub.setSingleLine(true);
++                lines.addView(sub, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
++                addView(lines, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.LEFT, 18, 0, 44, 0));
++            } else {
++                addView(title, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.LEFT, 18, 0, 44, 0));
++            }
+             checkPaint.setStyle(android.graphics.Paint.Style.STROKE);
+             checkPaint.setStrokeWidth(dpf2(1.75f));
+             checkPaint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+             checkPaint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+             checkPaint.setColor(textColor);
+         }
+ 
++        @Override
++        public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
++            super.onInitializeAccessibilityNodeInfo(info);
++            info.setCheckable(true); // the ✓ is drawn: TalkBack says "checked" / "not checked"
++            info.setChecked(checked);
++        }
++
+         @Override
+         protected void dispatchDraw(Canvas canvas) {
+             super.dispatchDraw(canvas);
++            final float cy = getHeight() / 2f;
+             if (checked) {
+-                final float cy = getHeight() / 2f, x = getWidth() - dp(26);
++                final float x = getWidth() - dp(26);
+                 canvas.drawLine(x - dp(5), cy, x - dp(1.5f), cy + dp(3.5f), checkPaint);
+                 canvas.drawLine(x - dp(1.5f), cy + dp(3.5f), x + dp(5.5f), cy - dp(4), checkPaint);
+             }
+@@ -1520,6 +1674,12 @@ public static View makeCheckRow(Context context, CharSequence text, int textColo
+         return new CheckRow(context, text, textColor, checked);
+     }
+ 
++    /** [ASR-VARIANTS] the same with the language's variant in use under its name, with a › ({@code subtitle} null: none);
++     *  {@link #SUBTITLE_ROW_DP} tall. The row opens a second page (the variants). */
++    public static View makeCheckRow(Context context, CharSequence text, CharSequence subtitle, int textColor, boolean checked) {
++        return new CheckRow(context, text, subtitle, textColor, checked);
++    }
++
+     /** [VOICE-LIVE-AI] a styles-menu row (emoji / Ai icon + title) for menus outside the dictation */
+     public static View makeStyleRow(Context context, DictationAi.Style st, int textColor, int account) {
+         return new StyleRow(context, st, textColor, account, false);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechPrivacySheet.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechPrivacySheet.java
+@@ -5,6 +5,8 @@
+ 
+ import static org.telegram.messenger.AndroidUtilities.dp;
+ import static org.telegram.messenger.AndroidUtilities.dpf2;
++import static org.telegram.messenger.LocaleController.getString;
++import static org.telegram.ui.Stars.StarGiftSheet.replaceUnderstood;
+ 
+ import android.content.Context;
+ import android.graphics.Canvas;
+@@ -79,10 +81,7 @@ protected void onMeasure(int w, int h) {
+             LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL, 32, 0, 32, 16));
+ 
+         final ButtonWithCounterView button = new ButtonWithCounterView(context, rp).setRound();
+-        final SpannableStringBuilder label = new SpannableStringBuilder("👌  Got it");
+-        final ColoredImageSpan finger = new ColoredImageSpan(R.drawable.filled_understood);
+-        label.setSpan(finger, 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+-        button.setText(label, false);
++        button.setText(replaceUnderstood("👌 " + getString(R.string.GotIt)), false);
+         button.setOnClickListener(v -> {
+             if (sheet[0] != null) sheet[0].dismiss();
+         });
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java
+@@ -29,7 +29,6 @@
+ import org.telegram.ui.Components.CubicBezierInterpolator;
+ import org.telegram.ui.Components.LayoutHelper;
+ import org.telegram.ui.Components.RecyclerListView;
+-import org.telegram.ui.Components.TranslateAlert2;
+ import org.telegram.ui.Components.UItem;
+ import org.telegram.ui.Components.UniversalAdapter;
+ import org.telegram.ui.Components.UniversalFragment;
+@@ -83,15 +82,47 @@ private void createLanguageRows(Context context) {
+             final boolean firstOfModel = i == 0 || DictationAsr.modelOf(langs[i - 1]) != m;
+             final boolean lastOfModel = i < langs.length - 1 && DictationAsr.modelOf(langs[i + 1]) != m;
+             // the name in the interface's language; the size on the first language of a model; a divider only between models
+-            final String name = TranslateAlert2.languageNameCapital(langs[i]);
++            final String name = DictationController.languageName(langs[i]); // in the app's language
+             final Row row = languageRows[i] = new Row(context, langs[i], name != null ? name : langs[i], firstOfModel && m.bytes > 0 ? m.size() : null, lastOfModel);
++            row.onName = () -> showVariants(row); // a language with variants: its name opens them
+             row.setOnClickListener(v -> {
+                 row.onClick();
+                 updateRows(); // a language picked from Auto-Detect takes Auto-Detect's tick away
+             });
+         }
+     }
+ 
++    /** The glass menu of {@code row}'s language variants (Uzbek: Latin / Latin, Russian / Cyrillic), grown from its
++     *  name; the one picked is used from now on. */
++    private void showVariants(Row row) {
++        if (!(fragmentView instanceof android.view.ViewGroup) || row.anchor == null) return;
++        final android.view.ViewGroup container = (android.view.ViewGroup) fragmentView;
++        final org.telegram.ui.Gifts.GiftMarketMorphMenu menu = new org.telegram.ui.Gifts.GiftMarketMorphMenu(getContext(), row.anchor, getResourceProvider(), c -> {
++            c.save();
++            c.translate(listView.getX(), listView.getY());
++            listView.draw(c);
++            c.restore();
++        });
++        menu.setMinWidth(220).setAnchorFill(0).setKeepAnchorBackground(true);
++        final int textColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, getResourceProvider());
++        final String current = DictationAsr.variant(row.model, row.lang);
++        for (String tag : row.variants) {
++            menu.addRow(DictationController.makeCheckRow(getContext(), DictationController.variantFullName(tag), textColor, tag.equals(current)), 44, () -> {
++                DictationAsr.setVariant(row.lang, tag);
++                row.update();
++            });
++        }
++        menu.setFocusableInTouchMode(true);
++        menu.setOnKeyListener((v, keyCode, event) -> {
++            if (keyCode != android.view.KeyEvent.KEYCODE_BACK) return false;
++            if (event.getAction() == android.view.KeyEvent.ACTION_UP) menu.close(null);
++            return true;
++        });
++        container.addView(menu, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        menu.requestFocus();
++        menu.open();
++    }
++
+     private void onModelsChanged() {
+         if (!java.util.Arrays.equals(rowLanguages, DictationAsr.languages()) && getContext() != null && listView != null) {
+             createLanguageRows(getContext());
+@@ -205,7 +236,8 @@ protected boolean onLongClick(UItem item, View view, int position, float x, floa
+     private static class Row extends FrameLayout {
+ 
+         private final String lang;
+-        private final String name;
++        private String name; // a language with variants: with the one in use, "Uzbek (Latin)"
++        private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG); // the ⌄ after it: a tap opens the variants
+         private final String size;
+         private final boolean divider;
+         private final DictationAsr.Model model;
+@@ -226,9 +258,13 @@ private static class Row extends FrameLayout {
+         private final org.telegram.ui.Components.ButtonBounce pillBounce = new org.telegram.ui.Components.ButtonBounce(this);
+         private float spinAngle;
+         private long spinLast;
+-        private boolean downloaded, downloading, updatable, updating;
++        private boolean downloaded, downloading, updatable, updating, on;
+         private float progress;
+ 
++        final String[] variants; // the language's variants (more than one: an arrow after the name opens them)
++        View anchor; // over the name and its arrow: the variants menu grows from it
++        Runnable onName;
++
+         Row(Context context, String lang, String name, String size, boolean divider) {
+             super(context);
+             setWillNotDraw(false);
+@@ -237,6 +273,16 @@ private static class Row extends FrameLayout {
+             this.size = size;
+             this.divider = divider;
+             model = lang != null ? DictationAsr.modelOf(lang) : null;
++            variants = model != null ? model.variants(lang) : new String[0];
++            if (variants.length > 1) {
++                anchor = new View(context);
++                addView(anchor, new FrameLayout.LayoutParams(0, 0));
++                this.name = DictationController.variantFullName(DictationAsr.variant(model, lang));
++                arrowPaint.setStyle(Paint.Style.STROKE);
++                arrowPaint.setStrokeWidth(dpf2(1.66f));
++                arrowPaint.setStrokeCap(Paint.Cap.ROUND);
++                arrowPaint.setStrokeJoin(Paint.Join.ROUND);
++            }
+             namePaint.setTextSize(dp(16));
+             sizePaint.setTextSize(dp(14));
+             ringPaint.setStyle(Paint.Style.STROKE);
+@@ -250,14 +296,25 @@ private static class Row extends FrameLayout {
+             check.setColor(-1, -1, Theme.key_featuredStickers_addButton);
+             check.setDrawBackgroundAsArc(-1);
+             addView(check, LayoutHelper.createFrame(26, 26, Gravity.CENTER_VERTICAL | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT), 20, 0, 20, 0));
++            // TalkBack: the row is one node (name, size, state, tick — see onInitializeAccessibilityNodeInfo)
++            check.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            if (anchor != null) anchor.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            setFocusable(true);
+             update();
+             progressT.force(progress);
+             downloadedT.force(pill() ? 0 : 1);
+             downloadingT.force(busy() ? 1 : 0);
+         }
+ 
+         void update() {
+-            final boolean on;
++            if (anchor != null) { // the variant picked may have changed
++                final String n = DictationController.variantFullName(DictationAsr.variant(model, lang));
++                if (!n.equals(name)) {
++                    name = n;
++                    requestLayout();
++                }
++            }
++            final boolean wasDownloading = downloading;
+             if (model == null) {
+                 downloaded = true;
+                 on = DictationAsr.isAutoDetect();
+@@ -274,6 +331,9 @@ void update() {
+             if (pill() && !downloading) label = downloaded ? UPDATE : DOWNLOAD;
+             progress = model != null ? DictationAsr.languageProgress(lang) : 0;
+             check.setChecked(on, isAttachedToWindow());
++            if (wasDownloading && !downloading && downloaded && isAttachedToWindow() && AndroidUtilities.isAccessibilityTouchExplorationEnabled()) {
++                announceForAccessibility(LocaleController.formatString(R.string.SpeechToTextAccDownloaded, name));
++            }
+             // not downloaded: the pill bounces instead of the whole row rippling
+             final boolean ripple = downloaded;
+             if (ripple != (getBackground() != null)) setBackground(ripple ? Theme.getSelectorDrawable(false) : null);
+@@ -312,9 +372,76 @@ void onClick() {
+             update();
+         }
+ 
++        @Override
++        public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
++            super.onInitializeAccessibilityNodeInfo(info);
++            // all drawn on the canvas: "Uzbek (Latin), 34 MB, Not downloaded", a checkbox once downloaded
++            final StringBuilder text = new StringBuilder(name);
++            if (size != null) text.append(", ").append(size);
++            if (downloading) {
++                text.append(", ").append(LocaleController.formatString(R.string.SpeechToTextAccDownloading, Math.round(progress * 100)));
++            } else if (!downloaded) {
++                text.append(", ").append(LocaleController.getString(R.string.SpeechToTextAccNotDownloaded));
++            } else if (updatable) {
++                text.append(", ").append(LocaleController.getString(R.string.SpeechToTextAccUpdateAvailable));
++            }
++            info.setText(text);
++            info.setClassName(downloaded ? "android.widget.CheckBox" : "android.widget.Button");
++            info.setCheckable(downloaded);
++            info.setChecked(downloaded && on);
++            if (!downloaded && !downloading) { // a double tap downloads (as the pill)
++                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK, DOWNLOAD));
++            }
++            // the pill and the name's arrow are reached by touch only: actions for them
++            if (updatable) {
++                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(R.id.acc_action_speech_update, UPDATE));
++            }
++            if (anchor != null && onName != null) {
++                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(R.id.acc_action_speech_variants, LocaleController.getString(R.string.SpeechToTextAccVariants)));
++            }
++        }
++
++        @Override
++        public boolean performAccessibilityAction(int action, android.os.Bundle arguments) {
++            if (action == R.id.acc_action_speech_update && updatable) {
++                onPillClick();
++                return true;
++            }
++            if (action == R.id.acc_action_speech_variants && anchor != null && onName != null) {
++                onName.run();
++                return true;
++            }
++            return super.performAccessibilityAction(action, arguments);
++        }
++
++        /** The name and its arrow, where a tap opens the variants (none: no variants). */
++        private boolean onNameArea(float x) {
++            if (anchor == null || onName == null) return false;
++            return x >= anchor.getLeft() - dp(8) && x <= anchor.getRight() + dp(8);
++        }
++
++        @Override
++        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
++            super.onLayout(changed, left, top, right, bottom);
++            if (anchor != null) {
++                final int w = (int) (namePaint.measureText(name) + dp(6 + 12)), h = dp(34), y = (dp(50) - h) / 2;
++                final int x = LocaleController.isRTL ? getWidth() - dp(21) - w : dp(21);
++                anchor.layout(x - dp(6), y, x + w + dp(6), y + h);
++            }
++        }
++
+         @Override
+         public boolean onTouchEvent(android.view.MotionEvent e) {
+             final int a = e.getAction();
++            if (a == android.view.MotionEvent.ACTION_UP && onNameArea(e.getX()) && !pillBounce.isPressed()) { // downloaded or not
++                // the language's name (with its arrow): the variants, not the tick
++                final android.view.MotionEvent cancel = android.view.MotionEvent.obtain(e);
++                cancel.setAction(android.view.MotionEvent.ACTION_CANCEL); // the row's own click (the tick) doesn't fire
++                super.onTouchEvent(cancel);
++                cancel.recycle();
++                onName.run();
++                return true;
++            }
+             if (a == android.view.MotionEvent.ACTION_DOWN) {
+                 final boolean onPill = pill() && !downloading && pill.contains(e.getX(), e.getY());
+                 pillBounce.setPressed(onPill);
+@@ -350,9 +477,16 @@ protected void onDraw(Canvas canvas) {
+             final float cy = dp(25);
+             namePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+             sizePaint.setColor(gray);
+-            final float nameW = namePaint.measureText(name);
++            float nameW = namePaint.measureText(name);
+             final float baseline = cy + dp(5.5f);
+             canvas.drawText(name, rtl ? getWidth() - dp(21) - nameW : dp(21), baseline, namePaint);
++            if (anchor != null) { // a small ⌄ after the name: it opens the variants
++                arrowPaint.setColor(gray);
++                final float ax = rtl ? getWidth() - dp(21) - nameW - dp(12) : dp(21) + nameW + dp(12);
++                canvas.drawLine(ax - dp(4.5f), cy - dp(2), ax, cy + dp(2.5f), arrowPaint);
++                canvas.drawLine(ax, cy + dp(2.5f), ax + dp(4.5f), cy - dp(2), arrowPaint);
++                nameW += dp(18);
++            }
+             if (size != null) {
+                 final float sizeW = sizePaint.measureText(size);
+                 canvas.drawText(size, rtl ? getWidth() - dp(21) - nameW - dp(8) - sizeW : dp(21) + nameW + dp(8), baseline, sizePaint);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/GiftMarketMorphMenu.java b/TMessagesProj/src/main/java/org/telegram/ui/Gifts/GiftMarketMorphMenu.java
+@@ -37,7 +37,9 @@ public interface Backdrop {
+     private final View anchor;
+     private final Theme.ResourcesProvider rp;
+     private final Backdrop backdrop;
+-    private final LinearLayout column;
++    private LinearLayout column; // the page shown (the first, or one opened by openPage)
++    private LinearLayout firstPage;
++    private final FrameLayout pages; // [DICTATION] the pages, side by side while one slides over the other
+     private final android.widget.ScrollView scroll; // holds the column: scrolls past maxHeight
+     private int maxHeight = Integer.MAX_VALUE;
+     private final Paint tint = new Paint(Paint.ANTI_ALIAS_FLAG);
+@@ -85,7 +87,9 @@ public GiftMarketMorphMenu(Context context, View anchor, Theme.ResourcesProvider
+         scroll = new android.widget.ScrollView(context);
+         scroll.setVerticalScrollBarEnabled(false);
+         scroll.setOverScrollMode(OVER_SCROLL_NEVER);
+-        scroll.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++        pages = new FrameLayout(context);
++        pages.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++        scroll.addView(pages, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+         addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+         setOnClickListener(v -> close(null)); // tap outside
+     }
+@@ -212,6 +216,113 @@ public GiftMarketMorphMenu addItems(ItemOptions o) {
+         return this;
+     }
+ 
++    // ---------------------------------------------------------------- [DICTATION] pages (swipeback)
++
++    private android.animation.ValueAnimator pageAnimator;
++    private final RectF pageFrom = new RectF(), pageTo = new RectF();
++    private int firstPageScroll; // where the first page was scrolled to when a page opened over it (back returns there)
++
++    /** Slides in a second page over this one (e.g. a language's variants): a Back row on top, then {@code rows} (each
++     *  runs its action as the menu folds back, as {@link #addRow}); the glass resizes to it. Back / the back key return. */
++    public GiftMarketMorphMenu openPage(java.util.List<View> rows, java.util.List<Runnable> actions, int heightDp) {
++        final LinearLayout page = new LinearLayout(getContext());
++        page.setOrientation(LinearLayout.VERTICAL);
++        page.setPadding(0, dp(6), 0, dp(6));
++        final ActionBarMenuSubItem back = new ActionBarMenuSubItem(getContext(), false, false, rp);
++        back.setTextAndIcon(org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.Back), org.telegram.messenger.R.drawable.msg_arrow_back);
++        back.setPadding(dp(18), 0, dp(18), 0);
++        back.setColors(textColor, Theme.getColor(Theme.key_actionBarDefaultSubmenuItemIcon, rp));
++        back.setBackground(Theme.createSelectorDrawable(lightContent ? 0x26FFFFFF : Theme.multAlpha(textColor, .08f), Theme.RIPPLE_MASK_ALL));
++        styleRow(back);
++        back.setOnClickListener(v -> closePage());
++        page.addView(back, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, heightDp));
++        final View gap = new View(getContext());
++        gap.setBackgroundColor(lightContent ? 0x1AFFFFFF : Theme.multAlpha(textColor, .06f));
++        page.addView(gap, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 8));
++        for (int i = 0; i < rows.size(); i++) {
++            final View row = rows.get(i);
++            final Runnable action = actions.get(i);
++            row.setBackground(Theme.createSelectorDrawable(lightContent ? 0x26FFFFFF : Theme.multAlpha(textColor, .08f), Theme.RIPPLE_MASK_ALL));
++            if (action != null) row.setOnClickListener(v -> close(action));
++            page.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, heightDp));
++        }
++        firstPage = column;
++        slideTo(page, true);
++        return this;
++    }
++
++    /** On a page opened by {@link #openPage}: back to the first one. */
++    public boolean isInPage() {
++        return firstPage != null;
++    }
++
++    /** Back to the first page (false: already there). */
++    public boolean closePage() {
++        if (firstPage == null || closing) return false;
++        final LinearLayout first = firstPage;
++        firstPage = null;
++        slideTo(first, false);
++        return true;
++    }
++
++    /** {@code next} slides in from the right ({@code forward}) or the left, the shown page out the other way; the glass
++     *  resizes between their sizes (260 ms, ease-out). */
++    private void slideTo(LinearLayout next, boolean forward) {
++        if (pageAnimator != null) pageAnimator.end();
++        final LinearLayout prev = column;
++        // each page keeps its own scroll: the one coming in shows from its own place (a new page from its top, the first
++        // page where it was left) while the scroll view still stands at the one going out; set for real at the end
++        final int fromY = scroll.getScrollY(), toY = forward ? 0 : firstPageScroll;
++        if (forward) firstPageScroll = fromY;
++        pageFrom.set(to);
++        column = next;
++        if (next.getParent() == null) pages.addView(next, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++        for (int i = 0; i < next.getChildCount(); i++) { // rows shown as is (the open cascade is over)
++            final View c = next.getChildAt(i);
++            c.setAlpha(1f);
++            c.setTranslationY(0);
++            c.setScaleX(1f);
++            c.setScaleY(1f);
++        }
++        computeRects();
++        pageTo.set(to);
++        to.set(pageFrom);
++        final float dir = forward ? 1f : -1f;
++        pageAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f);
++        pageAnimator.addUpdateListener(a -> {
++            final float t = (float) a.getAnimatedValue();
++            to.set(AndroidUtilities.lerp(pageFrom.left, pageTo.left, t), AndroidUtilities.lerp(pageFrom.top, pageTo.top, t),
++                AndroidUtilities.lerp(pageFrom.right, pageTo.right, t), AndroidUtilities.lerp(pageFrom.bottom, pageTo.bottom, t));
++            final float w = Math.max(pageFrom.width(), pageTo.width());
++            prev.setTranslationX(-dir * w * t);
++            prev.setAlpha(1f - t);
++            next.setTranslationX(dir * w * (1f - t));
++            next.setTranslationY(fromY - toY);
++            next.setAlpha(t);
++            requestLayout();
++            invalidate();
++        });
++        pageAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
++            @Override
++            public void onAnimationEnd(android.animation.Animator a) {
++                pageAnimator = null;
++                pages.removeView(prev);
++                prev.setTranslationX(0);
++                prev.setAlpha(1f);
++                next.setTranslationX(0);
++                next.setTranslationY(0);
++                next.setAlpha(1f);
++                scroll.scrollTo(0, toY); // same frame as the offset going: no jump
++                to.set(pageTo);
++                requestLayout();
++                invalidate();
++            }
++        });
++        pageAnimator.setDuration(260);
++        pageAnimator.setInterpolator(EASE_OUT_CUBIC);
++        pageAnimator.start();
++    }
++
+     private void computeRects() {
+         computeFrom();
+         column.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+@@ -246,7 +357,7 @@ private void computeFrom() {
+ 
+     @Override
+     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+-        computeRects();
++        if (pageAnimator == null) computeRects(); // a page sliding in sets the size itself
+         scroll.measure(MeasureSpec.makeMeasureSpec((int) to.width(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((int) to.height(), MeasureSpec.EXACTLY));
+         scroll.layout((int) to.left, (int) to.top, (int) to.right, (int) to.bottom);
+     }
+@@ -281,11 +392,12 @@ private void applyProgress(float value) {
+             scroll.setScaleX(s);
+             scroll.setScaleY(s);
+         }
+-        // rows cascade top → bottom: each fades + slides 6 dp + scales from 96%, ~22 ms apart in progress terms
++        // rows cascade top → bottom: each fades + slides 6 dp + scales from 96%, ~22 ms apart in progress terms; the delay
++        // stops growing after the 7th row, or the rows further down (a scrolling list) never got fully opaque at value 1
+         final int n = column.getChildCount();
+         for (int i = 0; i < n; ++i) {
+             final View child = column.getChildAt(i);
+-            final float local = Math.max(0f, Math.min(1f, (value - .30f - i * .045f) / .42f));
++            final float local = Math.max(0f, Math.min(1f, (value - .30f - Math.min(i, 6) * .045f) / .42f));
+             final float e = 1f - (1f - local) * (1f - local); // ease-out
+             child.setAlpha(e);
+             child.setTranslationY(-dp(6) * (1f - e));
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/VoiceLive/VoiceFieldOverlay.java b/TMessagesProj/src/main/java/org/telegram/ui/VoiceLive/VoiceFieldOverlay.java
+@@ -254,7 +254,7 @@ public void show() {
+             // a new voice: nothing styled yet — only Enhance (the ↶ of an earlier voice must not carry over)
+             revertShown = false;
+             revertT = 0f;
+-            languageName = null;
++            languageName = languageShort = languageShown = null;
+             placeholder = null;
+             hintLayout = null;
+             langT = 0f;
+@@ -1112,6 +1112,9 @@ private void drawChevronPart(Canvas canvas, RectF p, float a) {
+     // listening, Send (the text as a message), each its own glass island
+     private final String DETECTING = org.telegram.messenger.LocaleController.getString(org.telegram.messenger.R.string.SpeechToTextDetecting);
+     private String languageName, placeholder;
++    // [ASR-VARIANTS] the name without its variant ("Узбекский (кириллица)" → "Узбекский"), and the one drawn: the short one
++    // when the full one and Send don't fit in the field's width
++    private String languageShort, languageShown;
+     private float langT, pressLang, pressGear, pressSendText, sendTextT, langLabelW, languageKnownT;
+     private boolean langHidden;
+     private final RectF langRect = new RectF(), gearRect = new RectF(), sendTextRect = new RectF();
+@@ -1127,6 +1130,9 @@ private void drawChevronPart(Canvas canvas, RectF p, float a) {
+     /** the language heard, or null: "Detecting…" */
+     public void setLanguage(CharSequence name) {
+         languageName = name == null ? null : name.toString();
++        final int v = languageName != null && languageName.endsWith(")") ? languageName.lastIndexOf(" (") : -1;
++        languageShort = v > 0 ? languageName.substring(0, v) : null;
++        languageShown = languageName;
+         invalidate();
+     }
+ 
+@@ -1148,13 +1154,19 @@ public void setLanguagePillHidden(boolean hidden) {
+     }
+ 
+     private float langWidth() {
+-        final float lw = langLabelW > 0 ? langLabelW : labelPaint.measureText(languageName != null ? languageName : DETECTING);
++        final float lw = langLabelW > 0 ? langLabelW : labelPaint.measureText(languageShown != null ? languageShown : DETECTING);
+         return dp(12) + dp(18) + dp(6) + lw + dp(8) + dp(8) + dp(13);
+     }
+ 
+     private void drawLangPill(Canvas canvas, float a, float dt, boolean hasText) {
+         languageKnownT = approach(languageKnownT, languageName != null ? 1f : 0f, dt, .09f);
+-        final String label = languageName != null ? languageName : DETECTING;
++        languageShown = languageName;
++        if (languageShort != null) { // [ASR-VARIANTS] the variant goes when the pill and Send don't fit beside ⚙
++            final float room = field.right - (field.left + dp(2) + GEAR_W + dp(8))
++                - (!paused && hasText ? dp(8) + dp(12) + dp(22) + dp(8) + labelPaint.measureText(org.telegram.messenger.LocaleController.getString(R.string.Send)) + dp(16) : 0);
++            if (dp(12) + dp(18) + dp(6) + labelPaint.measureText(languageName) + dp(8) + dp(8) + dp(13) > room) languageShown = languageShort;
++        }
++        final String label = languageShown != null ? languageShown : DETECTING;
+         final float lw = labelPaint.measureText(label);
+         langLabelW = langLabelW <= 0 ? lw : approach(langLabelW, lw, dt, .11f);
+         final float h = dp(36);
+@@ -1294,11 +1306,11 @@ private void drawLangContent(Canvas canvas, RectF r, float a) {
+             canvas.drawText(DETECTING, tx0, ty0, detectHuePaint);
+             if (languageKnownT > .01f && languageName != null) {
+                 labelPaint.setAlpha((int) (255 * a * languageKnownT));
+-                canvas.drawText(languageName, tx0, ty0, labelPaint);
++                canvas.drawText(languageShown, tx0, ty0, labelPaint);
+             }
+         } else {
+             labelPaint.setAlpha((int) (255 * a * (.5f + .5f * languageKnownT)));
+-            canvas.drawText(languageName != null ? languageName : DETECTING, tx0, ty0, labelPaint);
++            canvas.drawText(languageShown != null ? languageShown : DETECTING, tx0, ty0, labelPaint);
+         }
+         if (glint && (SystemClock.uptimeMillis() % 2200L) < 1100L) {
+             detectGlintPaint.setShader(detectGlint);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/VoiceLive/VoiceLiveController.java b/TMessagesProj/src/main/java/org/telegram/ui/VoiceLive/VoiceLiveController.java
+@@ -92,11 +92,11 @@ default void showSendPreview(String text, Runnable handOff, VoiceFieldOverlay fi
+         default Object enhanceStyle() { return null; }
+         /** [VOICE-LIVE-LANG] the language menu growing out of the overlay's language pill: {@code names}, a ✓ on
+          *  {@code checked}; {@code onPick} gets the index */
+-        void showLanguageMenu(VoiceLiveOverlay overlay, java.util.List<CharSequence> names, int checked, org.telegram.messenger.Utilities.Callback<Integer> onPick);
++        void showLanguageMenu(VoiceLiveOverlay overlay, java.util.List<CharSequence> names, int checked, java.util.List<LangVariants> variants, org.telegram.messenger.Utilities.Callback<Integer> onPick);
+         /** the speech recognition settings */
+         void openSpeechSettings();
+         /** [VOICE-FIELD-LANG] the language menu grown out of the field's language pill */
+-        default void showFieldLanguageMenu(VoiceFieldOverlay f, java.util.List<CharSequence> names, int checked, org.telegram.messenger.Utilities.Callback<Integer> onPick, Runnable onSettings) {}
++        default void showFieldLanguageMenu(VoiceFieldOverlay f, java.util.List<CharSequence> names, int checked, java.util.List<LangVariants> variants, org.telegram.messenger.Utilities.Callback<Integer> onPick, Runnable onSettings) {}
+         /** [VOICE-FIELD] the mic / once pills rise so the mic's centre is at {@code centerYInRoot} (k = how far, 0..1);
+          *  NaN = back in place */
+         default void setFieldMicLine(float centerYInRoot, float k) {}
+@@ -906,10 +906,10 @@ private void fieldLanguageClick() {
+         final boolean auto = org.telegram.ui.Dictation.DictationAsr.isAutoDetect();
+         int checked = auto ? 0 : -1;
+         for (int i = 0; i < langs.length; i++) {
+-            names.add(org.telegram.ui.Dictation.DictationController.languageName(langs[i]));
++            names.add(org.telegram.ui.Dictation.DictationController.languageName(langs[i])); // [ASR-VARIANTS] a variant, if any, goes under it (LangVariants.subtitle)
+             if (!auto && checked < 0 && org.telegram.ui.Dictation.DictationAsr.isLanguageEnabled(langs[i])) checked = i + 1;
+         }
+-        host.showFieldLanguageMenu(fieldOverlay, names, checked, i -> {
++        final org.telegram.messenger.Utilities.Callback<Integer> onPick = i -> {
+             if (i == 0) {
+                 org.telegram.ui.Dictation.DictationAsr.setAutoDetect(true);
+                 return;
+@@ -925,11 +925,12 @@ private void fieldLanguageClick() {
+                 sess.clear();
+                 pushWords();
+             }
+-            fieldLanguage = org.telegram.ui.Dictation.DictationController.languageName(lang);
++            fieldLanguage = org.telegram.ui.Dictation.DictationController.shownName(lang);
+             if (fieldOverlay != null) fieldOverlay.setLanguage(fieldLanguage);
+             if (state == LIVE && recognizer != null) recognizer.setLanguage(lang); // the recording so far is heard again in it
+             updatePlaceholder();
+-        }, this::fieldSpeechSettings); // Settings is the menu's last item too
++        };
++        host.showFieldLanguageMenu(fieldOverlay, names, checked, variants(langs, auto, onPick), onPick, this::fieldSpeechSettings); // Settings is the menu's last item too
+     }
+ 
+     /** ⚙: the voice pauses into its preview (the field with it), the speech settings open */
+@@ -1206,7 +1207,7 @@ public void onText(String full, int stable) {
+ 
+     @Override
+     public void onLanguage(String lang) {
+-        final String name = lang == null ? null : org.telegram.ui.Dictation.DictationController.languageName(lang);
++        final String name = lang == null ? null : org.telegram.ui.Dictation.DictationController.shownName(lang);
+         if (overlay != null && state == LIVE) overlay.setLanguage(name);
+         if (fieldOverlay != null && field && state == LIVE) { // [VOICE-FIELD-LANG]
+             fieldLanguage = name;
+@@ -1224,7 +1225,7 @@ public void onLanguage(String lang) {
+     private void applySingleLanguage() {
+         final String single = org.telegram.ui.Dictation.DictationAsr.singleLanguage();
+         if (single == null) return;
+-        final String name = org.telegram.ui.Dictation.DictationController.languageName(single);
++        final String name = org.telegram.ui.Dictation.DictationController.shownName(single);
+         if (overlay != null) overlay.setLanguage(name);
+         if (fieldOverlay != null && field) {
+             fieldLanguage = name;
+@@ -1254,10 +1255,10 @@ public void onLanguageClick() {
+         final boolean auto = org.telegram.ui.Dictation.DictationAsr.isAutoDetect();
+         int checked = auto ? 0 : -1;
+         for (int i = 0; i < langs.length; i++) {
+-            names.add(org.telegram.ui.Dictation.DictationController.languageName(langs[i]));
++            names.add(org.telegram.ui.Dictation.DictationController.languageName(langs[i])); // [ASR-VARIANTS] a variant, if any, goes under it (LangVariants.subtitle)
+             if (!auto && checked < 0 && org.telegram.ui.Dictation.DictationAsr.isLanguageEnabled(langs[i])) checked = i + 1;
+         }
+-        host.showLanguageMenu(overlay, names, checked, i -> {
++        final org.telegram.messenger.Utilities.Callback<Integer> onPick = i -> {
+             if (i == 0) {
+                 org.telegram.ui.Dictation.DictationAsr.setAutoDetect(true);
+                 return;
+@@ -1274,10 +1275,56 @@ public void onLanguageClick() {
+                 text = "";
+                 overlay.restartText();
+             }
+-            if (overlay != null) overlay.setLanguage(org.telegram.ui.Dictation.DictationController.languageName(lang));
++            if (overlay != null) overlay.setLanguage(org.telegram.ui.Dictation.DictationController.shownName(lang));
+             if (state == LIVE && recognizer != null) recognizer.setLanguage(lang);
+             updatePlaceholder();
+-        });
++        };
++        host.showLanguageMenu(overlay, names, checked, variants(langs, auto, onPick), onPick);
++    }
++
++    /** [ASR-VARIANTS] A language row's variants: the one in use (its label, under the language's name: "Latin"), their
++     *  names ("Uzbek (Latin)"…), the one ticked (-1: none), and picking one by its index. */
++    public static final class LangVariants {
++        public final CharSequence subtitle;
++        public final java.util.List<CharSequence> names;
++        public final int checked;
++        public final org.telegram.messenger.Utilities.Callback<Integer> onPick;
++
++        LangVariants(CharSequence subtitle, java.util.List<CharSequence> names, int checked, org.telegram.messenger.Utilities.Callback<Integer> onPick) {
++            this.subtitle = subtitle;
++            this.names = names;
++            this.checked = checked;
++            this.onPick = onPick;
++        }
++    }
++
++    /** [ASR-VARIANTS] The variants of each language menu row (row 0, Auto-Detect, and a language with one: null); the one in
++     *  use ticked when its language is the one picked; picking one makes it its language's and picks the row. */
++    private static java.util.List<LangVariants> variants(String[] langs, boolean auto, org.telegram.messenger.Utilities.Callback<Integer> onPick) {
++        final java.util.ArrayList<LangVariants> out = new java.util.ArrayList<>();
++        out.add(null);
++        for (int i = 0; i < langs.length; i++) {
++            final String lang = langs[i];
++            final int row = i + 1;
++            final org.telegram.ui.Dictation.DictationAsr.Model m = org.telegram.ui.Dictation.DictationAsr.modelOf(lang);
++            final String[] v = m != null ? m.variants(lang) : new String[0];
++            if (v.length < 2) {
++                out.add(null);
++                continue;
++            }
++            final String current = org.telegram.ui.Dictation.DictationAsr.variant(m, lang);
++            final java.util.ArrayList<CharSequence> names = new java.util.ArrayList<>();
++            int checked = -1;
++            for (int j = 0; j < v.length; j++) {
++                names.add(org.telegram.ui.Dictation.DictationController.variantFullName(v[j]));
++                if (!auto && org.telegram.ui.Dictation.DictationAsr.isLanguageEnabled(lang) && v[j].equals(current)) checked = j;
++            }
++            out.add(new LangVariants(org.telegram.ui.Dictation.DictationController.variantName(current), names, checked, j -> {
++                org.telegram.ui.Dictation.DictationAsr.setVariant(lang, v[j]);
++                onPick.run(row);
++            }));
++        }
++        return out;
+     }
+ 
+     @Override

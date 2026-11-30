@@ -1,0 +1,2066 @@
+diff --git a/overlay/overlay-manager.cpp b/overlay/overlay-manager.cpp
+@@ -131,13 +131,13 @@ void OverlayManager::update_dht_node(td::actor::ActorId<dht::Dht> dht) {
+   dht_node_ = dht;
+   for (auto &X : overlays_) {
+     for (auto &Y : X.second) {
+-      td::actor::send_closure(Y.second.overlay, &Overlay::update_dht_node, dht);
++      td::actor::send_closure(Y.second, &Overlay::update_dht_node, dht);
+     }
+   }
+ }
+ 
+ void OverlayManager::register_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id,
+-                                      OverlayMemberCertificate cert, td::actor::ActorOwn<Overlay> overlay) {
++                                      td::actor::ActorOwn<Overlay> overlay) {
+   auto it = overlays_.find(local_id);
+   VLOG(overlay, INFO) << this << ": registering overlay " << overlay_id << "@" << local_id;
+   if (it == overlays_.end()) {
+@@ -147,14 +147,15 @@ void OverlayManager::register_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdS
+     td::actor::send_closure(adnl_, &adnl::Adnl::subscribe, local_id,
+                             adnl::Adnl::int_to_bytestring(ton_api::overlay_query::ID),
+                             std::make_unique<AdnlCallback>(actor_id(this)));
++    // Older peers still send these envelopes; parse them, but ignore membership certificates.
+     td::actor::send_closure(adnl_, &adnl::Adnl::subscribe, local_id,
+                             adnl::Adnl::int_to_bytestring(ton_api::overlay_messageWithExtra::ID),
+                             std::make_unique<AdnlCallback>(actor_id(this)));
+     td::actor::send_closure(adnl_, &adnl::Adnl::subscribe, local_id,
+                             adnl::Adnl::int_to_bytestring(ton_api::overlay_queryWithExtra::ID),
+                             std::make_unique<AdnlCallback>(actor_id(this)));
+   }
+-  overlays_[local_id][overlay_id] = OverlayDescription{std::move(overlay), std::move(cert)};
++  overlays_[local_id][overlay_id] = std::move(overlay);
+ 
+   auto buffered = buffered_requests_.extract_for_overlay(local_id, overlay_id);
+   if (!buffered.empty()) {
+@@ -172,25 +173,24 @@ void OverlayManager::register_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdS
+   if (!with_db_) {
+     return;
+   }
+-  auto P =
+-      td::PromiseCreator::lambda([id = overlays_[local_id][overlay_id].overlay.get()](td::Result<DbType::GetResult> R) {
+-        R.ensure();
+-        auto value = R.move_as_ok();
+-        if (value.status == td::KeyValue::GetStatus::Ok) {
+-          auto F = fetch_tl_object<ton_api::overlay_db_Nodes>(std::move(value.value), true);
+-          F.ensure();
+-          ton_api::downcast_call(
+-              *F.move_as_ok(), td::overloaded(
+-                                   [&](ton_api::overlay_db_nodes &V) {
+-                                     auto nodes = std::move(V.nodes_);
+-                                     td::actor::send_closure(id, &Overlay::receive_nodes_from_db, std::move(nodes));
+-                                   },
+-                                   [&](ton_api::overlay_db_nodesV2 &V) {
+-                                     auto nodes = std::move(V.nodes_);
+-                                     td::actor::send_closure(id, &Overlay::receive_nodes_from_db_v2, std::move(nodes));
+-                                   }));
+-        }
+-      });
++  auto P = td::PromiseCreator::lambda([id = overlays_[local_id][overlay_id].get()](td::Result<DbType::GetResult> R) {
++    R.ensure();
++    auto value = R.move_as_ok();
++    if (value.status == td::KeyValue::GetStatus::Ok) {
++      auto F = fetch_tl_object<ton_api::overlay_db_Nodes>(std::move(value.value), true);
++      F.ensure();
++      ton_api::downcast_call(*F.move_as_ok(),
++                             td::overloaded(
++                                 [&](ton_api::overlay_db_nodes &V) {
++                                   auto nodes = std::move(V.nodes_);
++                                   td::actor::send_closure(id, &Overlay::receive_nodes_from_db, std::move(nodes));
++                                 },
++                                 [&](ton_api::overlay_db_nodesV2 &V) {
++                                   auto nodes = std::move(V.nodes_);
++                                   td::actor::send_closure(id, &Overlay::receive_nodes_from_db_v2, std::move(nodes));
++                                 }));
++    }
++  });
+   auto key = create_hash_tl_object<ton_api::overlay_db_key_nodes>(local_id.bits256_value(), overlay_id.bits256_value());
+   db_.get(key, std::move(P));
+ }
+@@ -226,7 +226,7 @@ void OverlayManager::create_public_overlay_ex(adnl::AdnlNodeIdShort local_id, Ov
+   CHECK(!dht_node_.empty());
+   auto id = overlay_id.compute_short_id();
+   register_overlay(
+-      local_id, id, OverlayMemberCertificate{},
++      local_id, id,
+       Overlay::create_public(keyring_, adnl_, quic_, actor_id(this), dht_node_, local_id, std::move(overlay_id),
+                              std::move(callback), std::move(rules), scope, std::move(opts)));
+ }
+@@ -244,34 +244,29 @@ void OverlayManager::create_private_overlay_ex(adnl::AdnlNodeIdShort local_id, O
+                                                std::unique_ptr<Callback> callback, OverlayPrivacyRules rules,
+                                                std::string scope, OverlayOptions opts) {
+   auto id = overlay_id.compute_short_id();
+-  register_overlay(local_id, id, OverlayMemberCertificate{},
++  register_overlay(local_id, id,
+                    Overlay::create_private(keyring_, adnl_, quic_, actor_id(this), dht_node_, local_id,
+                                            std::move(overlay_id), std::move(nodes), std::move(callback),
+                                            std::move(rules), std::move(scope), std::move(opts)));
+ }
+ 
+ void OverlayManager::create_semiprivate_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+                                                 std::vector<adnl::AdnlNodeIdShort> nodes,
+-                                                std::vector<PublicKeyHash> root_public_keys,
+-                                                OverlayMemberCertificate certificate,
+                                                 std::unique_ptr<Callback> callback, OverlayPrivacyRules rules,
+                                                 td::string scope, OverlayOptions opts) {
+   auto id = overlay_id.compute_short_id();
+-  register_overlay(
+-      local_id, id, certificate,
+-      Overlay::create_semiprivate(keyring_, adnl_, quic_, actor_id(this), dht_node_, local_id, std::move(overlay_id),
+-                                  std::move(nodes), std::move(root_public_keys), certificate, std::move(callback),
+-                                  std::move(rules), std::move(scope), std::move(opts)));
++  register_overlay(local_id, id,
++                   Overlay::create_semiprivate(keyring_, adnl_, quic_, actor_id(this), dht_node_, local_id,
++                                               std::move(overlay_id), std::move(nodes), std::move(callback),
++                                               std::move(rules), std::move(scope), std::move(opts)));
+ }
+ 
+ void OverlayManager::receive_message(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, td::BufferSlice data) {
+   OverlayIdShort overlay_id;
+-  tl_object_ptr<ton_api::overlay_messageExtra> extra;
+   td::Slice parsed_data = data;
+   auto R = fetch_tl_prefix<ton_api::overlay_messageWithExtra>(parsed_data, true);
+   if (R.is_ok()) {
+     overlay_id = OverlayIdShort{R.ok()->overlay_};
+-    extra = std::move(R.ok()->extra_);
+   } else {
+     auto R2 = fetch_tl_prefix<ton_api::overlay_message>(parsed_data, true);
+     if (R2.is_ok()) {
+@@ -304,19 +299,17 @@ void OverlayManager::receive_message(adnl::AdnlNodeIdShort src, adnl::AdnlNodeId
+   }
+ 
+   data.confirm_read(data.size() - parsed_data.size());
+-  td::actor::send_closure(it2->second.overlay, &Overlay::update_throughput_in_ctr, src, data.size(), false, false);
+-  td::actor::send_closure(it2->second.overlay, &Overlay::receive_message, src, std::move(extra), std::move(data));
++  td::actor::send_closure(it2->second, &Overlay::update_throughput_in_ctr, src, data.size(), false, false);
++  td::actor::send_closure(it2->second, &Overlay::receive_message, src, std::move(data));
+ }
+ 
+ void OverlayManager::receive_query(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, td::BufferSlice data,
+                                    td::Promise<td::BufferSlice> promise) {
+   OverlayIdShort overlay_id;
+-  tl_object_ptr<ton_api::overlay_messageExtra> extra;
+   td::Slice parsed_data = data;
+   auto R = fetch_tl_prefix<ton_api::overlay_queryWithExtra>(parsed_data, true);
+   if (R.is_ok()) {
+     overlay_id = OverlayIdShort{R.ok()->overlay_};
+-    extra = std::move(R.ok()->extra_);
+   } else {
+     auto R2 = fetch_tl_prefix<ton_api::overlay_query>(parsed_data, true);
+     if (R2.is_ok()) {
+@@ -353,82 +346,55 @@ void OverlayManager::receive_query(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdSh
+   }
+ 
+   data.confirm_read(data.size() - parsed_data.size());
+-  td::actor::send_closure(it2->second.overlay, &Overlay::update_throughput_in_ctr, src, data.size(), true, false);
+-  promise = [overlay = it2->second.overlay.get(), promise = std::move(promise),
+-             src](td::Result<td::BufferSlice> R) mutable {
++  td::actor::send_closure(it2->second, &Overlay::update_throughput_in_ctr, src, data.size(), true, false);
++  promise = [overlay = it2->second.get(), promise = std::move(promise), src](td::Result<td::BufferSlice> R) mutable {
+     if (R.is_ok()) {
+       td::actor::send_closure(overlay, &Overlay::update_throughput_out_ctr, src, R.ok().size(), false, true);
+     }
+     promise.set_result(std::move(R));
+   };
+-  td::actor::send_closure(it2->second.overlay, &Overlay::receive_query, src, std::move(extra), std::move(data),
+-                          std::move(promise));
++  td::actor::send_closure(it2->second, &Overlay::receive_query, src, std::move(data), std::move(promise));
+ }
+ 
+ void OverlayManager::send_query(adnl::AdnlNodeIdShort dst, adnl::AdnlNodeIdShort src, OverlayIdShort overlay_id,
+                                 std::string name, td::Promise<td::BufferSlice> promise, td::Timestamp timeout,
+                                 td::BufferSlice query, td::uint64 max_answer_size) {
+   CHECK(query.size() <= adnl::Adnl::huge_packet_max_size());
+ 
+-  auto extra = create_tl_object<ton_api::overlay_messageExtra>();
+-  extra->flags_ = 0;
+-
+   auto it = overlays_.find(src);
+   if (it != overlays_.end()) {
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+-      td::actor::send_closure(it2->second.overlay, &Overlay::update_throughput_out_ctr, dst, query.size(), true, false);
+-      promise = [overlay = it2->second.overlay.get(), promise = std::move(promise),
++      td::actor::send_closure(it2->second, &Overlay::update_throughput_out_ctr, dst, query.size(), true, false);
++      promise = [overlay = it2->second.get(), promise = std::move(promise),
+                  dst](td::Result<td::BufferSlice> R) mutable {
+         if (R.is_ok()) {
+           td::actor::send_closure(overlay, &Overlay::update_throughput_in_ctr, dst, R.ok().size(), false, true);
+         }
+         promise.set_result(std::move(R));
+       };
+-      if (!it2->second.member_certificate.empty()) {
+-        extra->flags_ |= 1;
+-        extra->certificate_ = it2->second.member_certificate.tl();
+-      }
+     }
+   }
+ 
+-  auto extra_flags = extra->flags_;
+   td::BufferSlice serialized_query =
+-      (extra_flags ? create_serialize_tl_object_suffix<ton_api::overlay_queryWithExtra>(
+-                         query.as_slice(), overlay_id.tl(), std::move(extra))
+-                   : create_serialize_tl_object_suffix<ton_api::overlay_query>(query.as_slice(), overlay_id.tl()));
++      create_serialize_tl_object_suffix<ton_api::overlay_query>(query.as_slice(), overlay_id.tl());
+ 
+   td::actor::send_closure(quic_, &adnl::AdnlSenderInterface::send_query_ex, src, dst, std::move(name),
+                           std::move(promise), timeout, std::move(serialized_query), max_answer_size);
+ }
+ 
+ void OverlayManager::send_message(adnl::AdnlNodeIdShort dst, adnl::AdnlNodeIdShort src, OverlayIdShort overlay_id,
+                                   td::BufferSlice object) {
+-  auto extra = create_tl_object<ton_api::overlay_messageExtra>();
+-  extra->flags_ = 0;
+-
+   auto it = overlays_.find(src);
+   if (it != overlays_.end()) {
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+-      td::actor::send_closure(it2->second.overlay, &Overlay::update_throughput_out_ctr, dst, object.size(), false,
+-                              false);
+-      if (!it2->second.member_certificate.empty()) {
+-        // do not send certificate here, we hope that all our neighbours already know of out certificate
+-        // we send it every second to some random nodes. Here we don't want to increase the size of the message
+-        if (false) {
+-          extra->flags_ |= 1;
+-          extra->certificate_ = it2->second.member_certificate.tl();
+-        }
+-      }
++      td::actor::send_closure(it2->second, &Overlay::update_throughput_out_ctr, dst, object.size(), false, false);
+     }
+   }
+ 
+-  auto extra_flags = extra->flags_;
+   td::BufferSlice serialized_message =
+-      (extra_flags ? create_serialize_tl_object_suffix<ton_api::overlay_messageWithExtra>(
+-                         object.as_slice(), overlay_id.tl(), std::move(extra))
+-                   : create_serialize_tl_object_suffix<ton_api::overlay_message>(object.as_slice(), overlay_id.tl()));
++      create_serialize_tl_object_suffix<ton_api::overlay_message>(object.as_slice(), overlay_id.tl());
+ 
+   td::actor::send_closure(quic_, &adnl::AdnlSenderInterface::send_message, src, dst, std::move(serialized_message));
+ }
+@@ -445,7 +411,7 @@ void OverlayManager::send_broadcast_ex(adnl::AdnlNodeIdShort local_id, OverlayId
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+       broadcasts_.at(metrics::Direction::out).account(object.as_slice());
+-      td::actor::send_closure(it2->second.overlay, &Overlay::send_broadcast, send_as, flags, std::move(object));
++      td::actor::send_closure(it2->second, &Overlay::send_broadcast, send_as, flags, std::move(object));
+     }
+   }
+ }
+@@ -469,7 +435,7 @@ void OverlayManager::send_broadcast_fec_with_extra(adnl::AdnlNodeIdShort local_i
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+       broadcasts_.at(metrics::Direction::out).account(object.as_slice());
+-      td::actor::send_closure(it2->second.overlay, &Overlay::send_broadcast_fec, send_as, flags, std::move(object),
++      td::actor::send_closure(it2->second, &Overlay::send_broadcast_fec, send_as, flags, std::move(object),
+                               std::move(extra));
+     }
+   }
+@@ -483,8 +449,7 @@ void OverlayManager::send_broadcast_plumtree_fec(adnl::AdnlNodeIdShort local_id,
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+       broadcasts_.at(metrics::Direction::out).account(object.as_slice());
+-      td::actor::send_closure(it2->second.overlay, &Overlay::send_broadcast_plumtree_fec, send_as, flags,
+-                              std::move(object));
++      td::actor::send_closure(it2->second, &Overlay::send_broadcast_plumtree_fec, send_as, flags, std::move(object));
+     }
+   }
+ }
+@@ -498,7 +463,7 @@ void OverlayManager::send_broadcast_plumtree(adnl::AdnlNodeIdShort local_id, Ove
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+       broadcasts_.at(metrics::Direction::out).account(object.as_slice());
+-      td::actor::send_closure(it2->second.overlay, &Overlay::send_broadcast_plumtree, send_as, flags, broadcast_id,
++      td::actor::send_closure(it2->second, &Overlay::send_broadcast_plumtree, send_as, flags, broadcast_id,
+                               std::move(object));
+     }
+   }
+@@ -511,7 +476,7 @@ void OverlayManager::get_plumtree_stats_records(
+   if (it != overlays_.end()) {
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+-      td::actor::send_closure(it2->second.overlay, &Overlay::get_plumtree_stats_records, std::move(promise));
++      td::actor::send_closure(it2->second, &Overlay::get_plumtree_stats_records, std::move(promise));
+       return;
+     }
+   }
+@@ -524,7 +489,7 @@ void OverlayManager::set_privacy_rules(adnl::AdnlNodeIdShort local_id, OverlayId
+   if (it != overlays_.end()) {
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+-      td::actor::send_closure(it2->second.overlay, &Overlay::set_privacy_rules, std::move(rules));
++      td::actor::send_closure(it2->second, &Overlay::set_privacy_rules, std::move(rules));
+     }
+   }
+ }
+@@ -535,34 +500,18 @@ void OverlayManager::update_certificate(adnl::AdnlNodeIdShort local_id, OverlayI
+   if (it != overlays_.end()) {
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+-      td::actor::send_closure(it2->second.overlay, &Overlay::add_certificate, key, std::move(cert));
+-    }
+-  }
+-}
+-
+-void OverlayManager::update_member_certificate(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id,
+-                                               OverlayMemberCertificate certificate) {
+-  auto it = overlays_.find(local_id);
+-  if (it != overlays_.end()) {
+-    auto it2 = it->second.find(overlay_id);
+-    if (it2 != it->second.end()) {
+-      it2->second.member_certificate = certificate;
+-      td::actor::send_closure(it2->second.overlay, &Overlay::update_member_certificate, certificate);
++      td::actor::send_closure(it2->second, &Overlay::add_certificate, key, std::move(cert));
+     }
+   }
+ }
+ 
+ void OverlayManager::update_root_member_list(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id,
+-                                             std::vector<adnl::AdnlNodeIdShort> nodes,
+-                                             std::vector<PublicKeyHash> root_public_keys,
+-                                             OverlayMemberCertificate certificate, OverlayPrivacyRules rules) {
++                                             std::vector<adnl::AdnlNodeIdShort> nodes, OverlayPrivacyRules rules) {
+   auto it = overlays_.find(local_id);
+   if (it != overlays_.end()) {
+     auto it2 = it->second.find(overlay_id);
+     if (it2 != it->second.end()) {
+-      it2->second.member_certificate = certificate;
+-      td::actor::send_closure(it2->second.overlay, &Overlay::update_root_member_list, std::move(nodes),
+-                              std::move(root_public_keys), std::move(certificate), std::move(rules));
++      td::actor::send_closure(it2->second, &Overlay::update_root_member_list, std::move(nodes), std::move(rules));
+     }
+   }
+ }
+@@ -580,7 +529,7 @@ void OverlayManager::get_overlay_random_peers(adnl::AdnlNodeIdShort local_id, Ov
+     promise.set_error(td::Status::Error(PSTRING() << "no such overlay " << overlay_id));
+     return;
+   }
+-  td::actor::send_closure(it2->second.overlay, &Overlay::get_overlay_random_peers, max_peers, std::move(promise));
++  td::actor::send_closure(it2->second, &Overlay::get_overlay_random_peers, max_peers, std::move(promise));
+ }
+ 
+ td::actor::ActorOwn<Overlays> Overlays::create(std::string db_root, td::actor::ActorId<keyring::Keyring> keyring,
+@@ -664,7 +613,7 @@ void OverlayManager::get_stats(td::Promise<tl_object_ptr<ton_api::engine_validat
+   for (auto &a : overlays_) {
+     for (auto &b : a.second) {
+       td::actor::send_closure(act, &Cb::incr_pending);
+-      td::actor::send_closure(b.second.overlay, &Overlay::get_stats,
++      td::actor::send_closure(b.second, &Overlay::get_stats,
+                               [act](td::Result<tl_object_ptr<ton_api::engine_validator_overlayStats>> R) {
+                                 if (R.is_ok()) {
+                                   td::actor::send_closure(act, &Cb::receive_answer, R.move_as_ok());
+@@ -688,7 +637,7 @@ void OverlayManager::forget_peer(adnl::AdnlNodeIdShort local_id, OverlayIdShort
+   if (it2 == it->second.end()) {
+     return;
+   }
+-  td::actor::send_closure(it2->second.overlay, &Overlay::forget_peer, peer_id);
++  td::actor::send_closure(it2->second, &Overlay::forget_peer, peer_id);
+ }
+ 
+ void PublicOverlayMetrics::collect(metrics::Context ctx) const {
+@@ -705,8 +654,8 @@ td::actor::Task<> OverlayManager::collect(metrics::Context ctx) {
+   std::vector<td::actor::StartedTask<td::Unit>> drains;
+   public_metrics_ = {};
+   for (const auto &[local_id, by_overlay] : overlays_) {
+-    for (const auto &[overlay_id, desc] : by_overlay) {
+-      drains.push_back(td::actor::ask(desc.overlay.get(), &Overlay::collect_metrics));
++    for (const auto &[overlay_id, overlay] : by_overlay) {
++      drains.push_back(td::actor::ask(overlay.get(), &Overlay::collect_metrics));
+     }
+   }
+   co_await td::actor::all_wrap(std::move(drains));
+@@ -736,7 +685,7 @@ void OverlayManager::update_semiprivate_authorized_nodes(adnl::AdnlNodeIdShort l
+   if (it2 == it->second.end()) {
+     return;
+   }
+-  td::actor::send_closure(it2->second.overlay, &Overlay::update_semiprivate_authorized_nodes, std::move(add),
++  td::actor::send_closure(it2->second, &Overlay::update_semiprivate_authorized_nodes, std::move(add),
+                           std::move(remove));
+ }
+ 
+@@ -855,35 +804,6 @@ tl_object_ptr<ton_api::overlay_Certificate> Certificate::empty_tl() {
+   return create_tl_object<ton_api::overlay_emptyCertificate>();
+ }
+ 
+-OverlayMemberCertificate::OverlayMemberCertificate(const ton_api::overlay_MemberCertificate *cert) {
+-  if (!cert) {
+-    expire_at_ = std::numeric_limits<td::int32>::max();
+-    return;
+-  }
+-  if (cert->get_id() == ton_api::overlay_emptyMemberCertificate::ID) {
+-    expire_at_ = std::numeric_limits<td::int32>::max();
+-    return;
+-  }
+-  CHECK(cert->get_id() == ton_api::overlay_memberCertificate::ID);
+-  const auto *real_cert = static_cast<const ton_api::overlay_memberCertificate *>(cert);
+-  signed_by_ = PublicKey(real_cert->issued_by_);
+-  flags_ = real_cert->flags_;
+-  slot_ = real_cert->slot_;
+-  expire_at_ = real_cert->expire_at_;
+-  signature_ = td::SharedSlice(real_cert->signature_.as_slice());
+-}
+-
+-td::Status OverlayMemberCertificate::check_signature(const adnl::AdnlNodeIdShort &node) {
+-  if (is_expired()) {
+-    return td::Status::Error(ErrorCode::notready, "certificate is expired");
+-  }
+-  td::BufferSlice data_to_sign = to_sign_data(node);
+-
+-  TRY_RESULT(encryptor, signed_by_.create_encryptor());
+-  TRY_STATUS(encryptor->check_signature(data_to_sign.as_slice(), signature_.as_slice()));
+-  return td::Status::OK();
+-}
+-
+ }  // namespace overlay
+ 
+ }  // namespace ton
+diff --git a/overlay/overlay-manager.h b/overlay/overlay-manager.h
+@@ -54,8 +54,7 @@ class OverlayManager : public Overlays {
+                                 std::unique_ptr<Callback> callback, OverlayPrivacyRules rules, td::string scope,
+                                 OverlayOptions opts) override;
+   void create_semiprivate_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+-                                  std::vector<adnl::AdnlNodeIdShort> nodes, std::vector<PublicKeyHash> root_public_keys,
+-                                  OverlayMemberCertificate certificate, std::unique_ptr<Callback> callback,
++                                  std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Callback> callback,
+                                   OverlayPrivacyRules rules, td::string scope, OverlayOptions opts) override;
+   void create_private_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+                               std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Callback> callback,
+@@ -89,19 +88,16 @@ class OverlayManager : public Overlays {
+   void set_privacy_rules(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id, OverlayPrivacyRules rules) override;
+   void update_certificate(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id, PublicKeyHash key,
+                           std::shared_ptr<Certificate> cert) override;
+-  void update_member_certificate(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id,
+-                                 OverlayMemberCertificate certificate) override;
+   void update_root_member_list(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id,
+-                               std::vector<adnl::AdnlNodeIdShort> nodes, std::vector<PublicKeyHash> root_public_keys,
+-                               OverlayMemberCertificate certificate, OverlayPrivacyRules rules) override;
++                               std::vector<adnl::AdnlNodeIdShort> nodes, OverlayPrivacyRules rules) override;
+   void get_overlay_random_peers(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay, td::uint32 max_peers,
+                                 td::Promise<std::vector<adnl::AdnlNodeIdShort>> promise) override;
+ 
+   void receive_query(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, td::BufferSlice data,
+                      td::Promise<td::BufferSlice> promise);
+   void receive_message(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, td::BufferSlice data);
+ 
+-  void register_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id, OverlayMemberCertificate cert,
++  void register_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id,
+                         td::actor::ActorOwn<Overlay> overlay);
+   void get_stats(td::Promise<tl_object_ptr<ton_api::engine_validator_overlaysStats>> promise) override;
+ 
+@@ -121,11 +117,7 @@ class OverlayManager : public Overlays {
+   }
+ 
+  private:
+-  struct OverlayDescription {
+-    td::actor::ActorOwn<Overlay> overlay;
+-    OverlayMemberCertificate member_certificate;
+-  };
+-  std::map<adnl::AdnlNodeIdShort, std::map<OverlayIdShort, OverlayDescription>> overlays_;
++  std::map<adnl::AdnlNodeIdShort, std::map<OverlayIdShort, td::actor::ActorOwn<Overlay>>> overlays_;
+ 
+   // Broadcast content: outbound recorded here directly, inbound drained from the per-overlay actors.
+   metrics::Labeled<metrics::TlTrafficBucket, metrics::Direction> broadcasts_;
+diff --git a/overlay/overlay-peers.cpp b/overlay/overlay-peers.cpp
+@@ -61,85 +61,6 @@ void OverlayImpl::del_some_peers() {
+   }
+ }
+ 
+-td::Status OverlayImpl::validate_peer_certificate(const adnl::AdnlNodeIdShort &node,
+-                                                  const OverlayMemberCertificate &cert, bool received_from_node) {
+-  if (opts_.max_slaves_in_semiprivate_overlay_ == 0) {
+-    return td::Status::Error(ErrorCode::protoviolation, "member certificates are disabled");
+-  }
+-  if (cert.empty()) {
+-    if (is_persistent_node(node) || overlay_type_ == OverlayType::Public ||
+-        authorized_semiprivate_nodes_.contains(node)) {
+-      return td::Status::OK();
+-    }
+-    return td::Status::Error(ErrorCode::protoviolation, "no member certificate found");
+-  }
+-  if (cert.is_expired()) {
+-    return td::Status::Error(ErrorCode::timeout, "member certificate is expired");
+-  }
+-  if (cert.slot() < 0 || cert.slot() >= opts_.max_slaves_in_semiprivate_overlay_) {
+-    return td::Status::Error(ErrorCode::protoviolation, "member certificate has invalid slot");
+-  }
+-  const auto &issued_by = cert.issued_by();
+-  auto issued_by_short = issued_by.compute_short_id();
+-  auto it = peer_list_.root_public_keys_.find(issued_by_short);
+-  if (it == peer_list_.root_public_keys_.end()) {
+-    return td::Status::Error(ErrorCode::protoviolation, "member certificate is signed by unknown public key");
+-  }
+-  if (it->second.size() > (size_t)cert.slot()) {
+-    auto &el = it->second[cert.slot()];
+-    if (cert.expire_at() < el.expire_at) {
+-      return td::Status::Error(ErrorCode::protoviolation,
+-                               "member certificate rejected, because we know of newer certificate at the same slot");
+-    }
+-    if (cert.expire_at() == el.expire_at) {
+-      if (node < el.node) {
+-        return td::Status::Error(ErrorCode::protoviolation,
+-                                 "member certificate rejected, because we know of newer certificate at the same slot");
+-      }
+-    }
+-  }
+-
+-  auto &limiter = authorized_key_limiters_[issued_by_short];
+-  std::pair cache_key{node, get_tl_object_sha_bits256(cert.tl())};
+-  bool cached = limiter.checked_member_certificates_lru_.contains(cache_key);
+-  if (!cached) {
+-    td::Timestamp now = td::Timestamp::now();
+-    if (!limiter.certificate_check_rate_limiter_.check(now)) {
+-      return td::Status::Error("member certificate rejected: rate limit exceeded");
+-    }
+-    TD_PERF_COUNTER(check_signature_overlay_member_certificate);
+-    TRY_STATUS_PREFIX(check_signature_from_peer(issued_by, cert.to_sign_data(node), cert.signature(),
+-                                                received_from_node ? node : adnl::AdnlNodeIdShort::zero()),
+-                      "failed to check member certificate: bad signature: ");
+-    limiter.certificate_check_rate_limiter_.insert(now);
+-    limiter.checked_member_certificates_lru_.put(cache_key, td::Unit{});
+-  }
+-  if (it->second.size() <= (size_t)cert.slot()) {
+-    it->second.resize((size_t)cert.slot() + 1);
+-  }
+-  it->second[cert.slot()].expire_at = cert.expire_at();
+-  it->second[cert.slot()].node = node;
+-  return td::Status::OK();
+-}
+-
+-td::Status OverlayImpl::validate_peer_certificate(const adnl::AdnlNodeIdShort &node,
+-                                                  ton_api::overlay_MemberCertificate *cert) {
+-  OverlayMemberCertificate ncert(cert);
+-  return validate_peer_certificate(node, ncert);
+-}
+-
+-td::Status OverlayImpl::validate_peer_certificate(const adnl::AdnlNodeIdShort &node,
+-                                                  const OverlayMemberCertificate *cert) {
+-  if (!cert) {
+-    if (is_persistent_node(node) || overlay_type_ == OverlayType::Public ||
+-        authorized_semiprivate_nodes_.contains(node)) {
+-      return td::Status::OK();
+-    }
+-    return td::Status::Error(ErrorCode::protoviolation, "no member certificate found");
+-  }
+-  return validate_peer_certificate(node, *cert);
+-}
+-
+ void OverlayImpl::add_peer(OverlayNode node, bool verified, bool checked_signature) {
+   td::Timestamp now = td::Timestamp::now();
+   if (!verified && !receive_peers_rate_limiter_.check(now)) {
+@@ -174,27 +95,19 @@ void OverlayImpl::add_peer(OverlayNode node, bool verified, bool checked_signatu
+     }
+   }
+ 
+-  if (overlay_type_ == OverlayType::Public) {
+-    node.clear_certificate();
+-  } else if (overlay_type_ == OverlayType::CertificatedMembers) {
+-    auto R = validate_peer_certificate(node.adnl_id_short(), *node.certificate());
+-    if (R.is_error()) {
+-      VLOG(overlay, WARNING) << this << ": bad peer certificate node=" << node.adnl_id_short() << ": "
+-                             << R.move_as_error();
+-      return;
+-    }
+-  }
+-
+   auto id = node.adnl_id_short();
++  // Recheck membership even after a successful probe: authorization may have changed while it was in flight.
++  if (!check_src_peer(id)) {
++    VLOG(overlay, DEBUG) << this << ": ignoring unauthorized peer " << id;
++    return;
++  }
+ 
+   auto V = peer_list_.peers_.get(id);
+   if (V) {
+     VLOG(overlay, DEBUG) << this << ": updating peer " << id << " up to version " << node.version();
+     V->update(std::move(node));
+   } else if (verified) {
+     VLOG(overlay, DEBUG) << this << ": adding peer " << id << " of version " << node.version();
+-    CHECK(overlay_type_ != OverlayType::CertificatedMembers || (node.certificate() && !node.certificate()->empty()) ||
+-          authorized_semiprivate_nodes_.contains(node.adnl_id_short()));
+     peer_list_.peers_.insert(id, OverlayPeer(std::move(node)));
+     peer_list_.pending_peers_.remove(id);
+     del_some_peers();
+@@ -231,7 +144,7 @@ void OverlayImpl::process_pending_peers() {
+ }
+ 
+ td::actor::Task<> OverlayImpl::process_pending_peer(OverlayNode node) {
+-  CHECK(overlay_type_ == OverlayType::Public || overlay_type_ == OverlayType::CertificatedMembers);
++  CHECK(overlay_type_ == OverlayType::Public || overlay_type_ == OverlayType::Semiprivate);
+   VLOG(overlay, INFO) << this << ": trying to probe pending peer " << node.adnl_id_short();
+   for (size_t attempt = 0; attempt < 3; ++attempt) {
+     auto [task, promise] = td::actor::StartedTask<td::BufferSlice>::make_bridge();
+@@ -391,11 +304,8 @@ void OverlayImpl::send_random_peers(adnl::AdnlNodeIdShort src, td::Promise<td::B
+ void OverlayImpl::send_random_peers_v2_cont(adnl::AdnlNodeIdShort src, OverlayNode node,
+                                             td::Promise<td::BufferSlice> promise) {
+   std::vector<tl_object_ptr<ton_api::overlay_nodeV2>> vec;
+-  if (announce_self_) {
+-    if (overlay_type_ == OverlayType::Public || is_persistent_node(local_id_) || !node.certificate()->empty() ||
+-        authorized_semiprivate_nodes_.contains(local_id_)) {
+-      vec.emplace_back(node.tl_v2());
+-    }
++  if (announce_self_ && is_local_member()) {
++    vec.emplace_back(node.tl_v2());
+   }
+ 
+   std::vector<adnl::AdnlNodeIdShort> sent_peers;
+@@ -467,19 +377,9 @@ void OverlayImpl::receive_pong(adnl::AdnlNodeIdShort peer, double elapsed) {
+ }
+ 
+ bool OverlayImpl::should_remove_peer(const OverlayPeer &peer, double now) {
+-  if (peer.is_permanent_member()) {
+-    return false;
+-  }
+-  if (peer.get_version() + Overlays::overlay_peer_ttl() < now) {
+-    return true;
+-  }
+-  if (overlay_type_ != OverlayType::CertificatedMembers) {
+-    return false;
+-  }
+-  if (authorized_semiprivate_nodes_.contains(peer.get_id())) {
+-    return false;
+-  }
+-  return peer.certificate()->is_expired(now);
++  return !peer.is_permanent_member() &&
++         (peer.get_version() + Overlays::overlay_peer_ttl() < now ||
++          (overlay_type_ == OverlayType::Semiprivate && !authorized_semiprivate_nodes_.contains(peer.get_id())));
+ }
+ 
+ static constexpr size_t peer_sampling_extra_attempts = 16;
+@@ -537,35 +437,14 @@ size_t OverlayImpl::persistent_node_count() {
+   return peer_list_.persistent_node_count_;
+ }
+ 
+-bool OverlayImpl::check_src_peer(const adnl::AdnlNodeIdShort &src,
+-                                 const ton_api::overlay_MemberCertificate *certificate) {
++bool OverlayImpl::check_src_peer(const adnl::AdnlNodeIdShort &src) {
+   if (overlay_type_ == OverlayType::Public) {
+     return true;
+   }
+   if (overlay_type_ == OverlayType::FixedMemberList) {
+     return peer_list_.peers_.get(src);
+   }
+-  OverlayMemberCertificate cert(certificate);
+-  if (cert.empty() && !authorized_semiprivate_nodes_.contains(src)) {
+-    auto P = peer_list_.peers_.get(src);
+-    if (P && !P->is_permanent_member()) {
+-      auto C = P->certificate();
+-      if (C) {
+-        cert = *C;
+-      }
+-    }
+-  }
+-
+-  auto S = validate_peer_certificate(src, cert, true);
+-  if (S.is_error()) {
+-    VLOG(overlay, WARNING) << "adnl=" << src << ": certificate is invalid: " << S;
+-    return false;
+-  }
+-  auto P = peer_list_.peers_.get(src);
+-  if (P && !cert.empty()) {
+-    P->update_certificate(std::move(cert));
+-  }
+-  return true;
++  return is_persistent_node(src) || authorized_semiprivate_nodes_.contains(src);
+ }
+ 
+ void OverlayImpl::iterate_all_peers(std::function<void(const adnl::AdnlNodeIdShort &key, OverlayPeer &peer)> cb) {
+@@ -631,10 +510,6 @@ void OverlayImpl::update_peer_ip_str(adnl::AdnlNodeIdShort peer_id, td::string i
+   }
+ }
+ 
+-bool OverlayImpl::is_root_public_key(const PublicKeyHash &key) const {
+-  return peer_list_.root_public_keys_.count(key) > 0;
+-}
+-
+ std::vector<adnl::AdnlNodeIdShort> OverlayImpl::get_random_alive_peers(td::uint32 max_size) {
+   std::vector<adnl::AdnlNodeIdShort> result;
+   auto now = td::Clocks::system();
+@@ -668,32 +543,15 @@ std::vector<adnl::AdnlNodeIdShort> OverlayImpl::get_broadcast_neighbours(td::uin
+   return result;
+ }
+ 
+-void OverlayImpl::update_root_member_list(std::vector<adnl::AdnlNodeIdShort> ids,
+-                                          std::vector<PublicKeyHash> root_public_keys, OverlayMemberCertificate cert,
+-                                          OverlayPrivacyRules rules) {
++void OverlayImpl::update_root_member_list(std::vector<adnl::AdnlNodeIdShort> ids, OverlayPrivacyRules rules) {
+   protected_peers_guard_ = adnl::Adnl::ProtectedPeersGuard{adnl_, local_id_, ids};
+-  auto expected_size = (td::uint32)(ids.size() + root_public_keys.size() * opts_.max_slaves_in_semiprivate_overlay_);
+-  opts_.max_peers_ = std::max(opts_.max_peers_, expected_size);
+   std::sort(ids.begin(), ids.end());
+-  auto old_root_public_keys = std::move(peer_list_.root_public_keys_);
+-  for (const auto &pub_key : root_public_keys) {
+-    auto it = old_root_public_keys.find(pub_key);
+-    if (it != old_root_public_keys.end()) {
+-      peer_list_.root_public_keys_.emplace(it->first, std::move(it->second));
+-    } else {
+-      peer_list_.root_public_keys_.emplace(pub_key, PeerList::SlaveKeys{});
+-    }
+-  }
+   std::vector<adnl::AdnlNodeIdShort> to_del;
+   peer_list_.peers_.iterate([&](const adnl::AdnlNodeIdShort &key, OverlayPeer &peer) {
+     peer.set_permanent(std::binary_search(ids.begin(), ids.end(), key));
+-    if (peer.is_permanent_member()) {
+-      peer.clear_certificate();
+-    } else {
+-      auto S = validate_peer_certificate(peer.get_id(), peer.certificate());
+-      if (S.is_error()) {
+-        to_del.push_back(peer.get_id());
+-      }
++    if (!peer.is_permanent_member() && overlay_type_ != OverlayType::Public &&
++        !authorized_semiprivate_nodes_.contains(key)) {
++      to_del.push_back(key);
+     }
+   });
+   for (const auto &id : to_del) {
+@@ -710,48 +568,21 @@ void OverlayImpl::update_root_member_list(std::vector<adnl::AdnlNodeIdShort> ids
+   }
+   peer_list_.persistent_node_count_ = ids.size();
+ 
+-  update_member_certificate(std::move(cert));
+   set_privacy_rules(std::move(rules));
+ }
+ 
+-void OverlayImpl::update_member_certificate(OverlayMemberCertificate cert) {
+-  peer_list_.cert_ = std::move(cert);
+-
+-  if (is_persistent_node(local_id_)) {
+-    peer_list_.local_cert_is_valid_until_ = td::Timestamp::in(86400.0 * 365 * 100); /* 100 years */
+-  } else {
+-    auto R = validate_peer_certificate(local_id_, &peer_list_.cert_);
+-    if (R.is_ok()) {
+-      peer_list_.local_cert_is_valid_until_ = td::Timestamp::at_unix(cert.expire_at());
+-    } else {
+-      peer_list_.local_cert_is_valid_until_ = td::Timestamp::never();
+-    }
+-  }
+-}
+-
+-bool OverlayImpl::has_valid_membership_certificate() {
+-  if (overlay_type_ != OverlayType::CertificatedMembers || authorized_semiprivate_nodes_.contains(local_id_)) {
+-    return true;
+-  }
+-
+-  if (!peer_list_.local_cert_is_valid_until_) {
+-    return false;
+-  }
+-
+-  return !peer_list_.local_cert_is_valid_until_.is_in_past();
++bool OverlayImpl::is_local_member() {
++  return overlay_type_ != OverlayType::Semiprivate || check_src_peer(local_id_);
+ }
+ 
+ void OverlayImpl::update_semiprivate_authorized_nodes(std::vector<adnl::AdnlNodeIdShort> add,
+                                                       std::vector<adnl::AdnlNodeIdShort> remove) {
+-  CHECK(overlay_type_ == OverlayType::CertificatedMembers);
++  CHECK(overlay_type_ == OverlayType::Semiprivate);
+   authorized_semiprivate_nodes_.insert(add.begin(), add.end());
+   for (auto &id : remove) {
+     authorized_semiprivate_nodes_.erase(id);
+-    if (auto P = peer_list_.peers_.get(id)) {
+-      if (!P->is_permanent_member() && (P->certificate()->empty() || P->certificate()->is_expired())) {
+-        del_peer(id);
+-      }
+-    }
++    peer_list_.pending_peers_.remove(id);
++    del_peer(id);
+   }
+ }
+ 
+diff --git a/overlay/overlay.cpp b/overlay/overlay.cpp
+@@ -37,8 +37,6 @@ namespace ton {
+ 
+ namespace overlay {
+ 
+-const OverlayMemberCertificate OverlayNode::empty_certificate_{};
+-
+ static std::string overlay_actor_name(const OverlayIdFull &overlay_id, const OverlayOptions &opts) {
+   if (opts.name_.empty()) {
+     return PSTRING() << "overlay." << overlay_id.compute_short_id().bits256_value().to_hex().substr(0, 4);
+@@ -61,10 +59,10 @@ td::actor::ActorOwn<Overlay> Overlay::create_public(
+     td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+     std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules, td::string scope, OverlayOptions opts) {
+   std::string actor_name = overlay_actor_name(overlay_id, opts);
+-  return td::actor::create_actor<OverlayImpl>(
+-      std::move(actor_name), keyring, adnl, quic, manager, dht_node, local_id, std::move(overlay_id),
+-      OverlayType::Public, std::vector<adnl::AdnlNodeIdShort>(), std::vector<PublicKeyHash>(),
+-      OverlayMemberCertificate{}, std::move(callback), std::move(rules), std::move(scope), std::move(opts));
++  return td::actor::create_actor<OverlayImpl>(std::move(actor_name), keyring, adnl, quic, manager, dht_node, local_id,
++                                              std::move(overlay_id), OverlayType::Public,
++                                              std::vector<adnl::AdnlNodeIdShort>(), std::move(callback),
++                                              std::move(rules), std::move(scope), std::move(opts));
+ }
+ 
+ td::actor::ActorOwn<Overlay> Overlay::create_private(
+@@ -76,29 +74,25 @@ td::actor::ActorOwn<Overlay> Overlay::create_private(
+   std::string actor_name = overlay_actor_name(overlay_id, opts);
+   return td::actor::create_actor<OverlayImpl>(std::move(actor_name), keyring, adnl, quic, manager, dht_node, local_id,
+                                               std::move(overlay_id), OverlayType::FixedMemberList, std::move(nodes),
+-                                              std::vector<PublicKeyHash>(), OverlayMemberCertificate{},
+                                               std::move(callback), std::move(rules), std::move(scope), std::move(opts));
+ }
+ 
+ td::actor::ActorOwn<Overlay> Overlay::create_semiprivate(
+     td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
+     td::actor::ActorId<adnl::AdnlSenderEx> quic, td::actor::ActorId<OverlayManager> manager,
+     td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+-    std::vector<adnl::AdnlNodeIdShort> nodes, std::vector<PublicKeyHash> root_public_keys,
+-    OverlayMemberCertificate cert, std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules,
++    std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules,
+     std::string scope, OverlayOptions opts) {
+   std::string actor_name = overlay_actor_name(overlay_id, opts);
+   return td::actor::create_actor<OverlayImpl>(std::move(actor_name), keyring, adnl, quic, manager, dht_node, local_id,
+-                                              std::move(overlay_id), OverlayType::CertificatedMembers, std::move(nodes),
+-                                              std::move(root_public_keys), std::move(cert), std::move(callback),
+-                                              std::move(rules), std::move(scope), std::move(opts));
++                                              std::move(overlay_id), OverlayType::Semiprivate, std::move(nodes),
++                                              std::move(callback), std::move(rules), std::move(scope), std::move(opts));
+ }
+ 
+ OverlayImpl::OverlayImpl(td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
+                          td::actor::ActorId<adnl::AdnlSenderEx> quic, td::actor::ActorId<OverlayManager> manager,
+                          td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id,
+                          OverlayIdFull overlay_id, OverlayType overlay_type, std::vector<adnl::AdnlNodeIdShort> nodes,
+-                         std::vector<PublicKeyHash> root_public_keys, OverlayMemberCertificate cert,
+                          std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules, td::string scope,
+                          OverlayOptions opts)
+     : keyring_(keyring)
+@@ -120,8 +114,7 @@ OverlayImpl::OverlayImpl(td::actor::ActorId<keyring::Keyring> keyring, td::actor
+ 
+   VLOG(overlay, INFO) << this << ": creating";
+ 
+-  OverlayImpl::update_root_member_list(std::move(nodes), std::move(root_public_keys), std::move(cert),
+-                                       std::move(rules));
++  OverlayImpl::update_root_member_list(std::move(nodes), std::move(rules));
+ 
+   if (overlay_type_ == OverlayType::Public && opts_.send_twostep_broadcast_) {
+     VLOG(overlay, WARNING) << "Cannot enable twostep broadcasts in public overlay";
+@@ -189,9 +182,8 @@ void OverlayImpl::process_query(adnl::AdnlNodeIdShort src, ton_api::overlay_repa
+ }
+ */
+ 
+-void OverlayImpl::receive_query(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api::overlay_messageExtra> extra,
+-                                td::BufferSlice data, td::Promise<td::BufferSlice> promise) {
+-  if (!check_src_peer(src, extra ? extra->certificate_.get() : nullptr)) {
++void OverlayImpl::receive_query(adnl::AdnlNodeIdShort src, td::BufferSlice data, td::Promise<td::BufferSlice> promise) {
++  if (!check_src_peer(src)) {
+     VLOG(overlay, WARNING) << this << ": received query in private overlay from unknown source " << src;
+     promise.set_error(td::Status::Error(ErrorCode::protoviolation, "overlay is not public"));
+     return;
+@@ -348,9 +340,8 @@ void OverlayImpl::get_plumtree_stats_records(
+   promise.set_value(broadcasts_plumtree_.collect_stats_records());
+ }
+ 
+-void OverlayImpl::receive_message(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api::overlay_messageExtra> extra,
+-                                  td::BufferSlice data) {
+-  if (!check_src_peer(src, extra ? extra->certificate_.get() : nullptr)) {
++void OverlayImpl::receive_message(adnl::AdnlNodeIdShort src, td::BufferSlice data) {
++  if (!check_src_peer(src)) {
+     VLOG(overlay, WARNING) << this << ": received message in private overlay from unknown source " << src;
+     return;
+   }
+@@ -421,7 +412,7 @@ void OverlayImpl::alarm() {
+   }
+ 
+   if (overlay_type_ != OverlayType::FixedMemberList) {
+-    if (has_valid_membership_certificate()) {
++    if (is_local_member()) {
+       auto send_random_peers_query = [&](const adnl::AdnlNodeIdShort &peer) {
+         if (overlay_type_ == OverlayType::Public) {
+           send_random_peers(peer, {});
+@@ -440,8 +431,7 @@ void OverlayImpl::alarm() {
+         send_random_peers_query(peer_id);
+       }
+     } else {
+-      VLOG(overlay, WARNING) << "member certificate ist invalid, valid_until="
+-                             << peer_list_.local_cert_is_valid_until_.at_unix();
++      VLOG(overlay, WARNING) << "local node is not an overlay member";
+     }
+     if (next_dht_query_ && next_dht_query_.is_in_past() && overlay_type_ == OverlayType::Public) {
+       next_dht_query_ = td::Timestamp::never();
+@@ -625,9 +615,8 @@ void OverlayImpl::bcast_gc() {
+ }
+ 
+ void OverlayImpl::send_broadcast(PublicKeyHash send_as, td::uint32 flags, td::BufferSlice data) {
+-  if (!has_valid_membership_certificate()) {
+-    VLOG(overlay, WARNING) << "member certificate is invalid, valid_until="
+-                           << peer_list_.local_cert_is_valid_until_.at_unix();
++  if (!is_local_member()) {
++    VLOG(overlay, WARNING) << "local node is not an overlay member";
+     return;
+   }
+   if (!has_valid_broadcast_certificate(send_as, data.size(), /* is_fec = */ false,
+@@ -641,9 +630,8 @@ void OverlayImpl::send_broadcast(PublicKeyHash send_as, td::uint32 flags, td::Bu
+ 
+ void OverlayImpl::send_broadcast_fec(PublicKeyHash send_as, td::uint32 flags, td::BufferSlice data,
+                                      td::BufferSlice extra) {
+-  if (!has_valid_membership_certificate()) {
+-    VLOG(overlay, WARNING) << "member certificate is invalid, valid_until="
+-                           << peer_list_.local_cert_is_valid_until_.at_unix();
++  if (!is_local_member()) {
++    VLOG(overlay, WARNING) << "local node is not an overlay member";
+     return;
+   }
+   bool twostep = opts_.send_twostep_broadcast_ && !(flags & Overlays::BroadcastFlagNoTwostep());
+@@ -665,9 +653,8 @@ void OverlayImpl::send_broadcast_fec(PublicKeyHash send_as, td::uint32 flags, td
+ }
+ 
+ bool OverlayImpl::can_send_broadcast_plumtree(PublicKeyHash send_as, size_t data_size, td::uint32 flags) {
+-  if (!has_valid_membership_certificate()) {
+-    VLOG(overlay, WARNING) << "member certificate is invalid, valid_until="
+-                           << peer_list_.local_cert_is_valid_until_.at_unix();
++  if (!is_local_member()) {
++    VLOG(overlay, WARNING) << "local node is not an overlay member";
+     return false;
+   }
+   if (!opts_.enable_plumtree_broadcast_) {
+@@ -783,9 +770,7 @@ td::actor::Task<OverlayNode> OverlayImpl::get_self_node_coro() {
+     auto future = self_node_future_;
+     auto node = co_await future->get();
+     auto now = static_cast<td::int32>(td::Clocks::system());
+-    if ((node.version() >= now - 5 && node.flags() == peer_list_.local_member_flags_ &&
+-         *node.certificate() == peer_list_.cert_) ||
+-        iter > 0) {
++    if ((node.version() >= now - 5 && node.flags() == peer_list_.local_member_flags_) || iter > 0) {
+       co_return node;
+     }
+     if (self_node_future_ == future) {
+@@ -802,7 +787,6 @@ td::actor::Task<OverlayNode> OverlayImpl::get_self_node_inner() {
+                                                   local_id_.pubkey_hash(), std::move(to_sign));
+   s.update_signature(std::move(signature));
+   s.update_adnl_id(adnl::AdnlNodeIdFull{std::move(key)});
+-  s.update_certificate(peer_list_.cert_);
+   VLOG(overlay, DEBUG) << "get_self_node_inner: signed";
+   co_return s;
+ }
+@@ -1023,7 +1007,7 @@ td::Status OverlayImpl::check_signature_from_peer(PublicKey key, td::Slice messa
+ 
+ void OverlayImpl::cleanup_authorized_key_limiters() {
+   for (auto it = authorized_key_limiters_.begin(); it != authorized_key_limiters_.end();) {
+-    if (rules_.is_authorized_key(it->first) || peer_list_.root_public_keys_.contains(it->first)) {
++    if (rules_.is_authorized_key(it->first)) {
+       ++it;
+     } else {
+       it = authorized_key_limiters_.erase(it);
+diff --git a/overlay/overlay.h b/overlay/overlay.h
+@@ -52,16 +52,13 @@ class Overlay : public td::actor::Actor {
+       td::actor::ActorId<keyring::Keyring> keyring, td::actor::ActorId<adnl::Adnl> adnl,
+       td::actor::ActorId<adnl::AdnlSenderEx> quic, td::actor::ActorId<OverlayManager> manager,
+       td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+-      std::vector<adnl::AdnlNodeIdShort> nodes, std::vector<PublicKeyHash> root_public_keys,
+-      OverlayMemberCertificate cert, std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules,
++      std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules,
+       std::string scope, OverlayOptions opts = {});
+ 
+   virtual void update_dht_node(td::actor::ActorId<dht::Dht> dht) = 0;
+ 
+-  virtual void receive_message(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api::overlay_messageExtra> extra,
+-                               td::BufferSlice data) = 0;
+-  virtual void receive_query(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api::overlay_messageExtra> extra,
+-                             td::BufferSlice data, td::Promise<td::BufferSlice> promise) = 0;
++  virtual void receive_message(adnl::AdnlNodeIdShort src, td::BufferSlice data) = 0;
++  virtual void receive_query(adnl::AdnlNodeIdShort src, td::BufferSlice data, td::Promise<td::BufferSlice> promise) = 0;
+   virtual void send_broadcast(PublicKeyHash send_as, td::uint32 flags, td::BufferSlice data) = 0;
+   virtual void send_broadcast_fec(PublicKeyHash send_as, td::uint32 flags, td::BufferSlice data,
+                                   td::BufferSlice extra) = 0;
+@@ -83,10 +80,7 @@ class Overlay : public td::actor::Actor {
+   virtual void update_throughput_in_ctr(adnl::AdnlNodeIdShort peer_id, td::uint64 msg_size, bool is_query,
+                                         bool is_response) = 0;
+   virtual void update_peer_ip_str(adnl::AdnlNodeIdShort peer_id, td::string ip_str) = 0;
+-  virtual void update_member_certificate(OverlayMemberCertificate cert) = 0;
+-  virtual void update_root_member_list(std::vector<adnl::AdnlNodeIdShort> ids,
+-                                       std::vector<PublicKeyHash> root_public_keys, OverlayMemberCertificate cert,
+-                                       OverlayPrivacyRules rules) = 0;
++  virtual void update_root_member_list(std::vector<adnl::AdnlNodeIdShort> ids, OverlayPrivacyRules rules) = 0;
+   //virtual void receive_broadcast(td::BufferSlice data) = 0;
+   //virtual void subscribe(std::unique_ptr<Overlays::Callback> callback) = 0;
+   virtual void forget_peer(adnl::AdnlNodeIdShort peer_id) = 0;
+diff --git a/overlay/overlay.hpp b/overlay/overlay.hpp
+@@ -18,6 +18,7 @@
+ */
+ #pragma once
+ 
++#include <algorithm>
+ #include <any>
+ #include <map>
+ #include <memory>
+@@ -88,9 +89,6 @@ class OverlayPeer {
+     CHECK(get_id() == node.adnl_id_short());
+     node_.update(std::move(node));
+   }
+-  void update_certificate(OverlayMemberCertificate cert) {
+-    node_.update_certificate(std::move(cert));
+-  }
+ 
+   OverlayPeer(OverlayNode node) : node_(std::move(node)) {
+     id_ = node_.adnl_id_short();
+@@ -122,14 +120,6 @@ class OverlayPeer {
+     is_permanent_member_ = value;
+   }
+ 
+-  void clear_certificate() {
+-    node_.clear_certificate();
+-  }
+-
+-  auto certificate() const {
+-    return node_.certificate();
+-  }
+-
+   bool has_full_id() const {
+     return node_.has_full_id();
+   }
+@@ -184,7 +174,6 @@ struct BroadcastsLimiter {
+ struct AuthorizedKeyLimiter {
+   td::RateLimiterWindow certificate_check_rate_limiter_{60.0, 60};
+   td::LRUCache<std::pair<PublicKeyHash, td::Bits256>, td::Unit> checked_certificates_lru_{100};
+-  td::LRUCache<std::pair<adnl::AdnlNodeIdShort, td::Bits256>, td::Unit> checked_member_certificates_lru_{100};
+   BroadcastsLimiter broadcasts_;
+   bool broadcasts_inited_ = false;
+ };
+@@ -195,17 +184,14 @@ class OverlayImpl : public Overlay {
+               td::actor::ActorId<adnl::AdnlSenderEx> quic, td::actor::ActorId<OverlayManager> manager,
+               td::actor::ActorId<dht::Dht> dht_node, adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+               OverlayType overlay_type, std::vector<adnl::AdnlNodeIdShort> nodes,
+-              std::vector<PublicKeyHash> root_public_keys, OverlayMemberCertificate cert,
+               std::unique_ptr<Overlays::Callback> callback, OverlayPrivacyRules rules,
+               td::string scope = "{ \"type\": \"undefined\" }", OverlayOptions opts = {});
+   void update_dht_node(td::actor::ActorId<dht::Dht> dht) override {
+     dht_node_ = dht;
+   }
+ 
+-  void receive_message(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api::overlay_messageExtra> extra,
+-                       td::BufferSlice data) override;
+-  void receive_query(adnl::AdnlNodeIdShort src, tl_object_ptr<ton_api::overlay_messageExtra> extra,
+-                     td::BufferSlice data, td::Promise<td::BufferSlice> promise) override;
++  void receive_message(adnl::AdnlNodeIdShort src, td::BufferSlice data) override;
++  void receive_query(adnl::AdnlNodeIdShort src, td::BufferSlice data, td::Promise<td::BufferSlice> promise) override;
+   void send_broadcast(PublicKeyHash send_as, td::uint32 flags, td::BufferSlice data) override;
+   void send_broadcast_fec(PublicKeyHash send_as, td::uint32 flags, td::BufferSlice data,
+                           td::BufferSlice extra) override;
+@@ -238,7 +224,6 @@ class OverlayImpl : public Overlay {
+   void add_certificate(PublicKeyHash key, std::shared_ptr<Certificate> cert) override {
+     certs_[key] = std::move(cert);
+   }
+-  void update_member_certificate(OverlayMemberCertificate cert) override;
+ 
+   void receive_dht_nodes(dht::DhtValue v);
+   void dht_lookup_finished(td::Status S);
+@@ -327,12 +312,11 @@ class OverlayImpl : public Overlay {
+ 
+   void update_peer_ip_str(adnl::AdnlNodeIdShort peer_id, td::string ip_str) override;
+ 
+-  void update_root_member_list(std::vector<adnl::AdnlNodeIdShort> ids, std::vector<PublicKeyHash> root_public_keys,
+-                               OverlayMemberCertificate cert, OverlayPrivacyRules rules) override;
++  void update_root_member_list(std::vector<adnl::AdnlNodeIdShort> ids, OverlayPrivacyRules rules) override;
+   void get_plumtree_stats_records(
+       td::Promise<std::vector<tl_object_ptr<ton_api::overlay_plumtreeStatsRecord>>> promise) override;
+ 
+-  bool check_src_peer(const adnl::AdnlNodeIdShort &id, const ton_api::overlay_MemberCertificate *certificate);
++  bool check_src_peer(const adnl::AdnlNodeIdShort &id);
+   bool is_persistent_node(const adnl::AdnlNodeIdShort &id);
+   bool is_twostep_intermediate_node(const adnl::AdnlNodeIdShort &id);
+   size_t persistent_node_count();
+@@ -351,8 +335,10 @@ class OverlayImpl : public Overlay {
+     return 16;
+   }
+ 
+-  td::uint32 max_peers() const {
+-    return opts_.max_peers_;
++  size_t max_peers() const {
++    // Reserve room for permanent validators and registry members, with 10 spare slots.
++    return std::max<size_t>(opts_.max_peers_,
++                            peer_list_.persistent_node_count_ + authorized_semiprivate_nodes_.size() + 10);
+   }
+ 
+   td::uint32 nodes_to_send() const {
+@@ -363,7 +349,7 @@ class OverlayImpl : public Overlay {
+     return opts_.propagate_broadcast_to_;
+   }
+ 
+-  bool has_valid_membership_certificate();
++  bool is_local_member();
+   bool has_valid_broadcast_certificate(const PublicKeyHash &source, size_t size, bool is_fec, bool is_any_sender);
+ 
+   void forget_peer(adnl::AdnlNodeIdShort peer_id) override {
+@@ -432,10 +418,6 @@ class OverlayImpl : public Overlay {
+   td::actor::Task<> process_broadcast(adnl::AdnlNodeIdShort message_from,
+                                       tl_object_ptr<ton_api::overlay_plumtreeStatsPush> msg);
+ 
+-  td::Status validate_peer_certificate(const adnl::AdnlNodeIdShort &node, const OverlayMemberCertificate &cert,
+-                                       bool received_from_node = false);
+-  td::Status validate_peer_certificate(const adnl::AdnlNodeIdShort &node, const OverlayMemberCertificate *cert);
+-  td::Status validate_peer_certificate(const adnl::AdnlNodeIdShort &node, ton_api::overlay_MemberCertificate *cert);
+   void add_peer(OverlayNode node, bool verified, bool checked_signature = false);
+   void add_peers(std::vector<OverlayNode> nodes, bool verified, bool checked_signature = false);
+   void add_peers(const tl_object_ptr<ton_api::overlay_nodes> &nodes, bool verified, bool checked_signature = false);
+@@ -446,7 +428,6 @@ class OverlayImpl : public Overlay {
+   void del_peer(const adnl::AdnlNodeIdShort &id);
+   bool should_remove_peer(const OverlayPeer &peer, double now);
+   OverlayPeer *get_random_peer(bool only_alive = false);
+-  bool is_root_public_key(const PublicKeyHash &key) const;
+   void update_peers_mtu();
+ 
+   void finish_dht_query() {
+@@ -535,18 +516,10 @@ class OverlayImpl : public Overlay {
+   std::map<PublicKeyHash, std::unique_ptr<CachedEncryptor>> encryptor_map_;
+ 
+   struct PeerList {
+-    struct SlaveKey {
+-      td::int32 expire_at{0};
+-      adnl::AdnlNodeIdShort node{};
+-    };
+-    using SlaveKeys = std::vector<SlaveKey>;
+-    std::map<PublicKeyHash, SlaveKeys> root_public_keys_;
+-    OverlayMemberCertificate cert_;
+     td::DecTree<adnl::AdnlNodeIdShort, OverlayPeer> peers_;
+     size_t persistent_node_count_ = 0;
+     td::DecTree<adnl::AdnlNodeIdShort, OverlayNode> pending_peers_;
+ 
+-    td::Timestamp local_cert_is_valid_until_;
+     td::uint32 local_member_flags_{0};
+   } peer_list_;
+   TrafficStats total_traffic, total_traffic_ctr;
+diff --git a/overlay/overlays.h b/overlay/overlays.h
+@@ -40,7 +40,7 @@ namespace ton {
+ 
+ namespace overlay {
+ 
+-enum class OverlayType { Public, FixedMemberList, CertificatedMembers };
++enum class OverlayType { Public, FixedMemberList, Semiprivate };
+ 
+ enum class OverlayChain { master, shard };
+ inline constexpr metrics::LabelEnum<OverlayChain, 2> ton_metric_label(OverlayChain) {
+@@ -201,112 +201,10 @@ class Certificate {
+   td::SharedSlice signature_;
+ };
+ 
+-class OverlayMemberCertificate {
+- public:
+-  OverlayMemberCertificate() {
+-    expire_at_ = std::numeric_limits<td::int32>::max();
+-  }
+-  OverlayMemberCertificate(PublicKey signed_by, td::uint32 flags, td::int32 slot, td::int32 expire_at,
+-                           td::BufferSlice signature)
+-      : signed_by_(std::move(signed_by))
+-      , flags_(flags)
+-      , slot_(slot)
+-      , expire_at_(expire_at)
+-      , signature_(std::move(signature)) {
+-  }
+-  OverlayMemberCertificate(const OverlayMemberCertificate &other)
+-      : signed_by_(other.signed_by_)
+-      , flags_(other.flags_)
+-      , slot_(other.slot_)
+-      , expire_at_(other.expire_at_)
+-      , signature_(other.signature_.clone()) {
+-  }
+-  OverlayMemberCertificate(OverlayMemberCertificate &&) = default;
+-  OverlayMemberCertificate &operator=(OverlayMemberCertificate &&) = default;
+-  OverlayMemberCertificate &operator=(const OverlayMemberCertificate &other) {
+-    signed_by_ = other.signed_by_;
+-    flags_ = other.flags_;
+-    slot_ = other.slot_;
+-    expire_at_ = other.expire_at_;
+-    signature_ = other.signature_.clone();
+-    return *this;
+-  }
+-  explicit OverlayMemberCertificate(const ton_api::overlay_MemberCertificate *cert);
+-  td::Status check_signature(const adnl::AdnlNodeIdShort &node);
+-
+-  bool is_expired() const {
+-    return expire_at_ < td::Clocks::system() - 3;
+-  }
+-
+-  bool is_expired(double cur_time) const {
+-    return expire_at_ < cur_time - 3;
+-  }
+-
+-  tl_object_ptr<ton_api::overlay_MemberCertificate> tl() const {
+-    if (empty()) {
+-      return create_tl_object<ton_api::overlay_emptyMemberCertificate>();
+-    }
+-    return create_tl_object<ton_api::overlay_memberCertificate>(signed_by_.tl(), flags_, slot_, expire_at_,
+-                                                                signature_.clone_as_buffer_slice());
+-  }
+-
+-  const auto &issued_by() const {
+-    return signed_by_;
+-  }
+-
+-  td::Slice signature() const {
+-    return signature_.as_slice();
+-  }
+-
+-  td::BufferSlice to_sign_data(const adnl::AdnlNodeIdShort &node) const {
+-    return ton::create_serialize_tl_object<ton::ton_api::overlay_memberCertificateId>(node.tl(), flags_, slot_,
+-                                                                                      expire_at_);
+-  }
+-
+-  bool empty() const {
+-    return signed_by_.empty();
+-  }
+-
+-  bool is_newer(const OverlayMemberCertificate &other) const {
+-    return !empty() && expire_at_ > other.expire_at_;
+-  }
+-
+-  auto slot() const {
+-    return slot_;
+-  }
+-
+-  auto expire_at() const {
+-    return expire_at_;
+-  }
+-
+-  void set_signature(td::Slice signature) {
+-    signature_ = td::SharedSlice(signature);
+-  }
+-  void set_signature(td::SharedSlice signature) {
+-    signature_ = std::move(signature);
+-  }
+-
+-  bool operator==(const OverlayMemberCertificate &other) const {
+-    if (empty() && other.empty()) {
+-      return true;
+-    }
+-    return signed_by_ == other.signed_by_ && flags_ == other.flags_ && slot_ == other.slot_ &&
+-           expire_at_ == other.expire_at_ && signature_ == other.signature_;
+-  }
+-
+- private:
+-  PublicKey signed_by_;
+-  td::uint32 flags_;
+-  td::int32 slot_;
+-  td::int32 expire_at_ = std::numeric_limits<td::int32>::max();
+-  td::SharedSlice signature_;
+-};
+-
+ struct OverlayOptions {
+   std::string name_ = "";
+   bool announce_self_ = true;
+   td::uint32 local_overlay_member_flags_ = 0;
+-  td::int32 max_slaves_in_semiprivate_overlay_ = 5;
+   td::uint32 max_peers_ = 300;
+   td::uint32 nodes_to_send_ = 4;
+   td::uint32 propagate_broadcast_to_ = 5;
+@@ -445,9 +343,7 @@ class Overlays : public td::actor::Actor {
+                                         std::unique_ptr<Callback> callback, OverlayPrivacyRules rules, td::string scope,
+                                         OverlayOptions opts) = 0;
+   virtual void create_semiprivate_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+-                                          std::vector<adnl::AdnlNodeIdShort> nodes,
+-                                          std::vector<PublicKeyHash> root_public_keys,
+-                                          OverlayMemberCertificate certificate, std::unique_ptr<Callback> callback,
++                                          std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Callback> callback,
+                                           OverlayPrivacyRules rules, td::string scope, OverlayOptions opts) = 0;
+   virtual void create_private_overlay(adnl::AdnlNodeIdShort local_id, OverlayIdFull overlay_id,
+                                       std::vector<adnl::AdnlNodeIdShort> nodes, std::unique_ptr<Callback> callback,
+@@ -492,12 +388,8 @@ class Overlays : public td::actor::Actor {
+   virtual void update_certificate(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id, PublicKeyHash key,
+                                   std::shared_ptr<Certificate> cert) = 0;
+ 
+-  virtual void update_member_certificate(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id,
+-                                         OverlayMemberCertificate certificate) = 0;
+   virtual void update_root_member_list(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay_id,
+-                                       std::vector<adnl::AdnlNodeIdShort> nodes,
+-                                       std::vector<PublicKeyHash> root_public_keys,
+-                                       OverlayMemberCertificate certificate, OverlayPrivacyRules rules) = 0;
++                                       std::vector<adnl::AdnlNodeIdShort> nodes, OverlayPrivacyRules rules) = 0;
+ 
+   virtual void get_overlay_random_peers(adnl::AdnlNodeIdShort local_id, OverlayIdShort overlay, td::uint32 max_peers,
+                                         td::Promise<std::vector<adnl::AdnlNodeIdShort>> promise) = 0;
+diff --git a/validator-engine/validator-engine.cpp b/validator-engine/validator-engine.cpp
+@@ -178,23 +178,12 @@ Config::Config(ton::ton_api::engine_validator_config config) {
+   }
+   if (config.extraconfig_) {
+     state_serializer_enabled = config.extraconfig_->state_serializer_enabled_;
+-    for (auto &f : config.extraconfig_->fast_sync_member_certificates_) {
+-      ton::adnl::AdnlNodeIdShort adnl_id{f->adnl_id_};
+-      ton::overlay::OverlayMemberCertificate certificate{f->certificate_.get()};
+-      if (!certificate.empty() && !certificate.is_expired()) {
+-        protected_overlay_member_certificates.emplace_back(adnl_id, std::move(certificate));
+-      }
+-    }
+     if (config.extraconfig_->collator_node_whitelist_) {
+       collator_node_whitelist_enabled = config.extraconfig_->collator_node_whitelist_->enabled_;
+       for (const auto &id : config.extraconfig_->collator_node_whitelist_->adnl_ids_) {
+         collator_node_whitelist.emplace(id);
+       }
+     }
+-    for (auto &client : config.extraconfig_->fast_sync_overlay_clients_) {
+-      auto key = ton::adnl::AdnlNodeIdShort{client->adnl_id_};
+-      protected_overlay_clients.emplace_back(std::move(key), client->slot_);
+-    }
+     ext_message_pool_config = std::move(config.extraconfig_->ext_message_pool_config_);
+   } else {
+     state_serializer_enabled = true;
+@@ -291,22 +280,11 @@ ton::tl_object_ptr<ton::ton_api::engine_validator_config> Config::tl() const {
+   }
+ 
+   ton::tl_object_ptr<ton::ton_api::engine_validator_extraConfig> extra_config_obj = {};
+-  if (!state_serializer_enabled || !protected_overlay_member_certificates.empty() || collator_node_whitelist_obj ||
+-      !protected_overlay_clients.empty() || ext_message_pool_config) {
++  if (!state_serializer_enabled || collator_node_whitelist_obj || ext_message_pool_config) {
+     // Non-default values
+     extra_config_obj = ton::create_tl_object<ton::ton_api::engine_validator_extraConfig>();
+     extra_config_obj->state_serializer_enabled_ = state_serializer_enabled;
+-    for (const auto &[adnl_id, certificate] : protected_overlay_member_certificates) {
+-      extra_config_obj->fast_sync_member_certificates_.push_back(
+-          ton::create_tl_object<ton::ton_api::engine_validator_fastSyncMemberCertificate>(adnl_id.bits256_value(),
+-                                                                                          certificate.tl()));
+-    }
+     extra_config_obj->collator_node_whitelist_ = std::move(collator_node_whitelist_obj);
+-    for (const auto &client : protected_overlay_clients) {
+-      extra_config_obj->fast_sync_overlay_clients_.push_back(
+-          ton::create_tl_object<ton::ton_api::engine_validator_fastSyncOverlayClient>(client.id.bits256_value(),
+-                                                                                      client.slot));
+-    }
+     if (ext_message_pool_config) {
+       extra_config_obj->ext_message_pool_config_ =
+           ton::create_tl_object<ton::ton_api::engine_validator_extMessagePoolConfig>(
+@@ -1457,8 +1435,6 @@ void ValidatorEngine::alarm() {
+                               std::move(P));
+     }
+     if (state_.not_null()) {
+-      bool need_write = false;
+-
+       auto configR = state_->get_config_holder();
+       configR.ensure();
+       auto config = configR.move_as_ok();
+@@ -1490,52 +1466,12 @@ void ValidatorEngine::alarm() {
+           td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::del_permanent_key, x,
+                                   [](td::Result<>) {});
+         }
+-        need_write = true;
+-      }
+-
+-      {
+-        std::set<ton::adnl::AdnlNodeIdShort> fs_to_del;
+-        for (auto &x : config_.protected_overlay_member_certificates) {
+-          if (x.second.is_expired()) {
+-            fs_to_del.insert(x.first);
+-            continue;
+-          }
+-          auto issued_by = x.second.issued_by().compute_short_id().bits256_value();
+-          if (validator_set_.not_null() && validator_set_->is_validator(issued_by)) {
+-            continue;
+-          }
+-          if (validator_set_prev_.not_null() && validator_set_prev_->is_validator(issued_by)) {
+-            continue;
+-          }
+-          if (validator_set_next_.not_null() && validator_set_next_->is_validator(issued_by)) {
+-            continue;
+-          }
+-          fs_to_del.insert(x.first);
+-        }
+-        if (!fs_to_del.empty()) {
+-          need_write = true;
+-          std::erase_if(config_.protected_overlay_member_certificates,
+-                        [&](const std::pair<ton::adnl::AdnlNodeIdShort, ton::overlay::OverlayMemberCertificate> &e) {
+-                          return fs_to_del.contains(e.first);
+-                        });
+-        }
+       }
+ 
+-      if (protected_overlay_member_certificates_write_scheduled_ &&
+-          protected_overlay_member_certificates_write_at_.is_in_past()) {
+-        need_write = true;
+-      }
+-
+-      if (need_write) {
+-        protected_overlay_member_certificates_write_scheduled_ = false;
+-        protected_overlay_member_certificates_write_at_ = td::Timestamp::never();
++      if (!to_del.empty()) {
+         write_config([](td::Result<>) {});
+       }
+ 
+-      if (issue_protected_overlay_certificates_at_.is_in_past()) {
+-        issue_protected_overlay_certificates_at_ = td::Timestamp::in(60.0);
+-        issue_protected_overlay_certificates();
+-      }
+       if (issue_shard_overlay_certificates_at_.is_in_past()) {
+         issue_shard_overlay_certificates_at_ = td::Timestamp::in(60.0);
+         issue_shard_overlay_certificates();
+@@ -2170,22 +2106,6 @@ void ValidatorEngine::write_config(td::Promise<> promise) {
+   promise.set_value({});
+ }
+ 
+-void ValidatorEngine::schedule_protected_overlay_member_certificates_write() {
+-  if (!protected_overlay_member_certificates_write_scheduled_) {
+-    protected_overlay_member_certificates_write_scheduled_ = true;
+-    protected_overlay_member_certificates_write_at_ = td::Timestamp::in(60.0);
+-  }
+-}
+-
+-void ValidatorEngine::finish_protected_overlay_member_certificate_import(td::Promise<> promise, bool defer_write) {
+-  if (defer_write) {
+-    schedule_protected_overlay_member_certificates_write();
+-    promise.set_value({});
+-    return;
+-  }
+-  write_config(std::move(promise));
+-}
+-
+ td::Promise<ton::PublicKey> ValidatorEngine::get_key_promise(td::MultiPromise::InitGuard &ig) {
+   auto P = td::PromiseCreator::lambda(
+       [SelfId = actor_id(this), promise = ig.get_promise()](td::Result<ton::PublicKey> R) mutable {
+@@ -2420,12 +2340,6 @@ void ValidatorEngine::start_full_node() {
+     }
+     for (auto &c : config_.collators) {
+       td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::add_collator_adnl_id, c);
+-      register_protected_overlay_certificate_callback(c);
+-    }
+-    for (auto &x : config_.protected_overlay_member_certificates) {
+-      td::actor::send_closure(full_node_,
+-                              &ton::validator::fullnode::FullNode::import_protected_overlay_member_certificate, x.first,
+-                              x.second);
+     }
+     td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::initial_config_loaded);
+     if (!validator_telemetry_filename_.empty()) {
+@@ -2437,7 +2351,6 @@ void ValidatorEngine::start_full_node() {
+                               plumtree_stats_filename_);
+     }
+     load_custom_overlays_config();
+-    register_protected_overlay_certificate_callback(full_node_id_);
+     register_shard_overlay_certificate_callback();
+   } else {
+     started_full_node();
+@@ -2689,14 +2602,12 @@ void ValidatorEngine::try_add_full_node_adnl_addr(ton::PublicKeyHash id, td::Pro
+   }
+ 
+   if (!full_node_.empty() && id != full_node_id_.pubkey_hash()) {
+-    unregister_protected_overlay_certificate_callback(full_node_id_);
+     td::actor::send_closure(
+         adnl_.get(), &ton::adnl::Adnl::unsubscribe, full_node_id_,
+         ton::adnl::Adnl::int_to_bytestring(ton::ton_api::engine_validator_importShardOverlayCertificate::ID));
+     full_node_id_ = ton::adnl::AdnlNodeIdShort{id};
+     td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::update_adnl_id, full_node_id_,
+                             [](td::Result<>) {});
+-    register_protected_overlay_certificate_callback(full_node_id_);
+     register_shard_overlay_certificate_callback();
+   }
+ 
+@@ -2940,74 +2851,6 @@ void ValidatorEngine::try_del_quic_addr(td::uint32 ip, td::int32 port, std::vect
+   write_config(std::move(promise));
+ }
+ 
+-void ValidatorEngine::register_protected_overlay_certificate_callback(ton::adnl::AdnlNodeIdShort adnl_id) {
+-  if (adnl_id.is_zero()) {
+-    return;
+-  }
+-  if (registered_protected_overlay_certificate_callback_[adnl_id]++ > 0) {
+-    return;
+-  }
+-  class Callback : public ton::adnl::Adnl::Callback {
+-   public:
+-    explicit Callback(td::actor::ActorId<ValidatorEngine> validator_engine)
+-        : validator_engine_(std::move(validator_engine)) {
+-    }
+-    void receive_message(ton::adnl::AdnlNodeIdShort src, ton::adnl::AdnlNodeIdShort dst,
+-                         td::BufferSlice data) override {
+-      td::actor::send_closure(validator_engine_, &ValidatorEngine::received_protected_overlay_certificate, src, dst,
+-                              std::move(data));
+-    }
+-    void receive_query(ton::adnl::AdnlNodeIdShort src, ton::adnl::AdnlNodeIdShort dst, td::BufferSlice data,
+-                       td::Promise<td::BufferSlice> promise) override {
+-    }
+-
+-   private:
+-    td::actor::ActorId<ValidatorEngine> validator_engine_;
+-  };
+-  td::actor::send_closure(
+-      adnl_.get(), &ton::adnl::Adnl::subscribe, adnl_id,
+-      ton::adnl::Adnl::int_to_bytestring(ton::ton_api::tonNode_newProtectedOverlayMemberCertificate::ID),
+-      std::make_unique<Callback>(actor_id(this)));
+-}
+-
+-void ValidatorEngine::unregister_protected_overlay_certificate_callback(ton::adnl::AdnlNodeIdShort adnl_id) {
+-  if (adnl_id.is_zero()) {
+-    return;
+-  }
+-  if (--registered_protected_overlay_certificate_callback_[adnl_id] > 0) {
+-    return;
+-  }
+-  registered_protected_overlay_certificate_callback_.erase(adnl_id);
+-  td::actor::send_closure(
+-      adnl_.get(), &ton::adnl::Adnl::unsubscribe, adnl_id,
+-      ton::adnl::Adnl::int_to_bytestring(ton::ton_api::tonNode_newProtectedOverlayMemberCertificate::ID));
+-}
+-
+-void ValidatorEngine::received_protected_overlay_certificate(ton::adnl::AdnlNodeIdShort src,
+-                                                             ton::adnl::AdnlNodeIdShort dst, td::BufferSlice data) {
+-  if (!all_validator_adnl_ids_.contains(src)) {
+-    LOG(DEBUG) << "Dropping tonNode.newProtectedOverlayMemberCertificate from " << src << " : not a validator";
+-    return;
+-  }
+-  auto R = ton::fetch_tl_object<ton::ton_api::tonNode_newProtectedOverlayMemberCertificate>(std::move(data), true);
+-  if (R.is_error()) {
+-    return;
+-  }
+-  auto res = R.move_as_ok();
+-  auto cert = ton::overlay::OverlayMemberCertificate(res->certificate_.get());
+-  if (cert.empty()) {
+-    return;
+-  }
+-  LOG(DEBUG) << "Received tonNode.newProtectedOverlayMemberCertificate from " << src;
+-  try_import_protected_overlay_member_certificate(dst, std::move(cert), td::PromiseCreator::lambda([](td::Result<> R) {
+-                                                    if (R.is_error()) {
+-                                                      LOG(WARNING) << "failed to import overlay member certificate: "
+-                                                                   << R.move_as_error();
+-                                                    }
+-                                                  }),
+-                                                  true);
+-}
+-
+ void ValidatorEngine::register_shard_overlay_certificate_callback() {
+   if (full_node_id_.is_zero()) {
+     return;
+@@ -3106,81 +2949,6 @@ void ValidatorEngine::received_shard_overlay_certificate(ton::adnl::AdnlNodeIdSh
+                                        }));
+ }
+ 
+-void ValidatorEngine::try_import_protected_overlay_member_certificate(
+-    ton::adnl::AdnlNodeIdShort id, ton::overlay::OverlayMemberCertificate certificate, td::Promise<> promise,
+-    bool defer_write) {
+-  if (!started_ || state_.is_null()) {
+-    return promise.set_error(td::Status::Error("not started"));
+-  }
+-  if (certificate.slot() < 0 ||
+-      certificate.slot() >= ton::validator::fullnode::FullNode::MAX_PROTECTED_OVERLAY_CLIENTS) {
+-    return promise.set_error(td::Status::Error(
+-        PSTRING() << "invalid slot (max " << ton::validator::fullnode::FullNode::MAX_PROTECTED_OVERLAY_CLIENTS
+-                  << " clients)"));
+-  }
+-  if (certificate.expire_at() < td::Clocks::system() + 60) {
+-    return promise.set_error(td::Status::Error("certificate expires too soon"));
+-  }
+-  TRY_STATUS_PROMISE_PREFIX(promise, certificate.check_signature(id), "invalid certificate: ");
+-
+-  auto cert_score = [this](ton::overlay::OverlayMemberCertificate &cert) -> td::int64 {
+-    auto issued_by = cert.issued_by().compute_short_id().bits256_value();
+-    if (validator_set_next_.not_null() && validator_set_next_->is_validator(issued_by)) {
+-      return cert.expire_at() + (1ll << 32);
+-    }
+-    if (validator_set_.not_null() && validator_set_->is_validator(issued_by)) {
+-      return cert.expire_at() + (1ll << 32);
+-    }
+-    if (validator_set_prev_.not_null() && validator_set_prev_->is_validator(issued_by)) {
+-      return cert.expire_at() + (0ll << 32);
+-    }
+-    return -1;
+-  };
+-  for (auto &x : config_.protected_overlay_member_certificates) {
+-    if (x.first == id) {
+-      // fast check
+-      if (x.second.issued_by() == certificate.issued_by()) {
+-        if (x.second.expire_at() < certificate.expire_at()) {
+-          x.second = std::move(certificate);
+-          td::actor::send_closure(full_node_,
+-                                  &ton::validator::fullnode::FullNode::import_protected_overlay_member_certificate,
+-                                  x.first, x.second);
+-          finish_protected_overlay_member_certificate_import(std::move(promise), defer_write);
+-          return;
+-        }
+-        LOG(DEBUG) << "Not importing certificate: certificate from the same issuer exists with bigger ttl";
+-        promise.set_value({});
+-        return;
+-      }
+-      auto new_score = cert_score(certificate);
+-      auto old_score = cert_score(x.second);
+-      if (new_score > old_score) {
+-        x.second = std::move(certificate);
+-        td::actor::send_closure(full_node_,
+-                                &ton::validator::fullnode::FullNode::import_protected_overlay_member_certificate,
+-                                x.first, x.second);
+-        finish_protected_overlay_member_certificate_import(std::move(promise), defer_write);
+-        return;
+-      }
+-      LOG(DEBUG) << "Not importing certificate: certificate with better score exists";
+-      promise.set_value({});
+-      return;
+-    }
+-  }
+-
+-  auto new_score = cert_score(certificate);
+-  if (new_score < 0) {
+-    LOG(DEBUG) << "Not importing certificate: issuer is not a validator";
+-    promise.set_value({});
+-    return;
+-  }
+-
+-  auto &x = config_.protected_overlay_member_certificates.emplace_back(std::move(id), std::move(certificate));
+-  td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::import_protected_overlay_member_certificate,
+-                          x.first, x.second);
+-  finish_protected_overlay_member_certificate_import(std::move(promise), defer_write);
+-}
+-
+ void ValidatorEngine::try_import_shard_overlay_certificate(ton::adnl::AdnlNodeIdShort src, ton::ShardIdFull shard,
+                                                            ton::PublicKeyHash signed_key, td::int32 expire_at,
+                                                            std::shared_ptr<ton::overlay::Certificate> certificate,
+@@ -3227,59 +2995,6 @@ void ValidatorEngine::try_import_shard_overlay_certificate(ton::adnl::AdnlNodeId
+                           signed_key, std::move(certificate), std::move(promise));
+ }
+ 
+-void ValidatorEngine::issue_protected_overlay_certificates() {
+-  if (state_.is_null() || config_.protected_overlay_clients.empty()) {
+-    return;
+-  }
+-  auto [issue_by, src] = find_local_validator_for_cert_issuing();
+-  if (issue_by.is_zero()) {
+-    return;
+-  }
+-  td::int32 expire_at = static_cast<td::int32>(td::Clocks::system()) + 3600;
+-  for (auto &client : config_.protected_overlay_clients) {
+-    issue_protected_overlay_certificate(
+-        issue_by, client.id, 0, client.slot, expire_at,
+-        [src, dst = client.id, adnl = adnl_.get()](td::Result<ton::overlay::OverlayMemberCertificate> R) {
+-          if (R.is_error()) {
+-            LOG(WARNING) << "cannot issue protected overlay certificate for " << dst << ": " << R.move_as_error();
+-            return;
+-          }
+-          auto cert = R.move_as_ok();
+-          LOG(INFO) << "Sending protected overlay certificate issued by " << cert.issued_by().compute_short_id()
+-                    << " to " << dst << " slot " << cert.slot();
+-          td::actor::send_closure(
+-              adnl, &ton::adnl::Adnl::send_message, src, dst,
+-              ton::create_serialize_tl_object<ton::ton_api::tonNode_newProtectedOverlayMemberCertificate>(
+-                  dst.bits256_value(), cert.tl()));
+-        });
+-  }
+-}
+-
+-void ValidatorEngine::issue_protected_overlay_certificate(ton::PublicKeyHash issue_by,
+-                                                          ton::adnl::AdnlNodeIdShort issue_to, td::uint32 flags,
+-                                                          td::int32 slot, td::int32 expire_at,
+-                                                          td::Promise<ton::overlay::OverlayMemberCertificate> promise) {
+-  if (issue_by.is_zero()) {
+-    issue_by = find_local_validator_for_cert_issuing().first;
+-    if (issue_by.is_zero()) {
+-      return promise.set_error(td::Status::Error(ton::ErrorCode::notready, "cannot find a local validator"));
+-    }
+-  }
+-  if (expire_at < td::Clocks::system() + 10) {
+-    return promise.set_error(td::Status::Error(ton::ErrorCode::error, "expire at is in too near future"));
+-  }
+-  ton::overlay::OverlayMemberCertificate cert(ton::PublicKey(), flags, slot, expire_at, td::BufferSlice());
+-  auto to_sign = cert.to_sign_data(issue_to);
+-  td::actor::send_closure(keyring_, &ton::keyring::Keyring::sign_add_get_public_key, issue_by, std::move(to_sign),
+-                          [slot, flags, expire_at, promise = std::move(promise)](
+-                              td::Result<std::pair<td::BufferSlice, ton::PublicKey>> R) mutable {
+-                            TRY_RESULT_PROMISE_PREFIX(promise, res, std::move(R), "failed to sign certificate: ");
+-                            ton::overlay::OverlayMemberCertificate cert(std::move(res.second), flags, slot, expire_at,
+-                                                                        std::move(res.first));
+-                            promise.set_value(std::move(cert));
+-                          });
+-}
+-
+ std::vector<ton::ShardIdFull> ValidatorEngine::get_shards_for_overlay_certificates() {
+   std::vector<ton::ShardIdFull> res;
+   if (state_.is_null()) {
+@@ -5286,7 +5001,6 @@ void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_addCollat
+   }
+   if (!full_node_.empty()) {
+     td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::add_collator_adnl_id, id);
+-    register_protected_overlay_certificate_callback(id);
+   }
+   write_config([promise = std::move(promise)](td::Result<> R) mutable {
+     if (R.is_error()) {
+@@ -5326,157 +5040,6 @@ void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_delCollat
+   }
+   if (!full_node_.empty()) {
+     td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::del_collator_adnl_id, id);
+-    unregister_protected_overlay_certificate_callback(id);
+-  }
+-  write_config([promise = std::move(promise)](td::Result<> R) mutable {
+-    if (R.is_error()) {
+-      promise.set_value(create_control_query_error(R.move_as_error()));
+-    } else {
+-      promise.set_value(
+-          ton::serialize_tl_object(ton::create_tl_object<ton::ton_api::engine_validator_success>(), true));
+-    }
+-  });
+-}
+-
+-void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_signOverlayMemberCertificate &query,
+-                                        td::BufferSlice data, ton::PublicKeyHash src, td::uint32 perm,
+-                                        td::Promise<td::BufferSlice> promise) {
+-  if (!(perm & ValidatorEnginePermissions::vep_modify)) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::error, "not authorized")));
+-    return;
+-  }
+-  if (!started_) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "not started")));
+-    return;
+-  }
+-
+-  ton::PublicKeyHash public_key_hash{query.sign_by_};
+-  ton::adnl::AdnlNodeIdShort adnl_id{query.adnl_id_};
+-  int slot = query.slot_;
+-  int expire_at = query.expire_at_;
+-
+-  issue_protected_overlay_certificate(
+-      public_key_hash, adnl_id, 0, slot, expire_at,
+-      [promise = std::move(promise)](td::Result<ton::overlay::OverlayMemberCertificate> R) mutable {
+-        if (R.is_error()) {
+-          promise.set_value(create_control_query_error(R.move_as_error()));
+-          return;
+-        }
+-        auto cert = R.move_as_ok();
+-        promise.set_value(ton::serialize_tl_object(cert.tl(), true));
+-      });
+-}
+-
+-void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_importProtectedOverlayMemberCertificate &query,
+-                                        td::BufferSlice data, ton::PublicKeyHash src, td::uint32 perm,
+-                                        td::Promise<td::BufferSlice> promise) {
+-  if (!(perm & ValidatorEnginePermissions::vep_modify)) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::error, "not authorized")));
+-    return;
+-  }
+-  if (!started_) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "not started")));
+-    return;
+-  }
+-
+-  ton::adnl::AdnlNodeIdShort adnl_id{query.adnl_id_};
+-  ton::overlay::OverlayMemberCertificate certificate{query.certificate_.get()};
+-  if (certificate.empty()) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::error, "certificate is empty")));
+-    return;
+-  }
+-  td::Status S = certificate.check_signature(adnl_id);
+-  if (S.is_error()) {
+-    promise.set_value(create_control_query_error(std::move(S)));
+-    return;
+-  }
+-
+-  try_import_protected_overlay_member_certificate(
+-      std::move(adnl_id), std::move(certificate),
+-      [promise = std::move(promise)](td::Result<> R) mutable {
+-        if (R.is_error()) {
+-          promise.set_value(create_control_query_error(R.move_as_error()));
+-        } else {
+-          promise.set_value(
+-              ton::serialize_tl_object(ton::create_tl_object<ton::ton_api::engine_validator_success>(), true));
+-        }
+-      },
+-      false);
+-}
+-
+-void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_addProtectedOverlayClient &query,
+-                                        td::BufferSlice data, ton::PublicKeyHash src, td::uint32 perm,
+-                                        td::Promise<td::BufferSlice> promise) {
+-  if (!(perm & ValidatorEnginePermissions::vep_modify)) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::error, "not authorized")));
+-    return;
+-  }
+-  if (!started_) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "not started")));
+-    return;
+-  }
+-
+-  ton::adnl::AdnlNodeIdShort adnl_id{query.adnl_id_};
+-  td::int32 slot = query.slot_;
+-  if (slot < 0 || slot >= ton::validator::fullnode::FullNode::MAX_PROTECTED_OVERLAY_CLIENTS) {
+-    promise.set_value(create_control_query_error(td::Status::Error(
+-        PSTRING() << "invalid slot (max " << ton::validator::fullnode::FullNode::MAX_PROTECTED_OVERLAY_CLIENTS
+-                  << " clients)")));
+-    return;
+-  }
+-
+-  bool found = false;
+-  for (auto &c : config_.protected_overlay_clients) {
+-    if (c.slot == slot) {
+-      if (c.id == adnl_id) {
+-        promise.set_value(
+-            ton::serialize_tl_object(ton::create_tl_object<ton::ton_api::engine_validator_success>(), true));
+-        issue_protected_overlay_certificates();
+-      } else {
+-        promise.set_value(create_control_query_error(td::Status::Error("duplicate slot")));
+-      }
+-      return;
+-    }
+-  }
+-  for (auto &c : config_.protected_overlay_clients) {
+-    if (c.id == adnl_id) {
+-      found = true;
+-      c.slot = slot;
+-    }
+-  }
+-  if (!found) {
+-    config_.protected_overlay_clients.emplace_back(adnl_id, slot);
+-  }
+-  write_config([promise = std::move(promise)](td::Result<> R) mutable {
+-    if (R.is_error()) {
+-      promise.set_value(create_control_query_error(R.move_as_error()));
+-    } else {
+-      promise.set_value(
+-          ton::serialize_tl_object(ton::create_tl_object<ton::ton_api::engine_validator_success>(), true));
+-    }
+-  });
+-  issue_protected_overlay_certificates();
+-}
+-
+-void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_delProtectedOverlayClient &query,
+-                                        td::BufferSlice data, ton::PublicKeyHash src, td::uint32 perm,
+-                                        td::Promise<td::BufferSlice> promise) {
+-  if (!(perm & ValidatorEnginePermissions::vep_modify)) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::error, "not authorized")));
+-    return;
+-  }
+-  if (!started_) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "not started")));
+-    return;
+-  }
+-
+-  ton::adnl::AdnlNodeIdShort adnl_id{query.adnl_id_};
+-  for (auto &c : config_.protected_overlay_clients) {
+-    if (c.id == adnl_id) {
+-      std::swap(c, config_.protected_overlay_clients.back());
+-      config_.protected_overlay_clients.pop_back();
+-      break;
+-    }
+   }
+   write_config([promise = std::move(promise)](td::Result<> R) mutable {
+     if (R.is_error()) {
+diff --git a/validator/full-node-protected-overlays.cpp b/validator/full-node-protected-overlays.cpp
+@@ -408,14 +408,13 @@ void FullNodeProtectedOverlay::init() {
+   options.default_permanent_members_flags_ = overlay::OverlayMemberFlags::DoNotReceivePlumtreeBroadcasts;
+   options.local_overlay_member_flags_ =
+       receive_plumtree_broadcasts_ ? 0 : overlay::OverlayMemberFlags::DoNotReceivePlumtreeBroadcasts;
+-  options.max_slaves_in_semiprivate_overlay_ = FullNode::MAX_PROTECTED_OVERLAY_CLIENTS;
+ 
+   options.broadcast_speed_multiplier_ = broadcast_speed_multiplier_;
+   options.send_twostep_broadcast_ = true;
+   options.enable_plumtree_broadcast_ = true;
+   options.is_original_sender_ = is_original_sender;
+   td::actor::send_closure(overlays_, &overlay::Overlays::create_semiprivate_overlay, local_id_,
+-                          overlay_id_full_.clone(), current_validators_adnl_, root_public_keys_, member_certificate_,
++                          overlay_id_full_.clone(), current_validators_adnl_,
+                           std::make_unique<Callback>(actor_id(this)), rules, std::move(scope), options);
+   td::actor::send_closure(overlays_, &overlay::Overlays::update_semiprivate_authorized_nodes, local_id_, overlay_id_,
+                           std::vector(authorized_nodes_.begin(), authorized_nodes_.end()),
+@@ -446,13 +445,11 @@ void FullNodeProtectedOverlay::tear_down() {
+   }
+ }
+ 
+-void FullNodeProtectedOverlay::set_validators(std::vector<PublicKeyHash> root_public_keys,
+-                                              std::vector<adnl::AdnlNodeIdShort> current_validators_adnl) {
+-  if (root_public_keys_ == root_public_keys && current_validators_adnl_ == current_validators_adnl) {
++void FullNodeProtectedOverlay::set_validators(std::vector<adnl::AdnlNodeIdShort> current_validators_adnl) {
++  if (current_validators_adnl_ == current_validators_adnl) {
+     return;
+   }
+   bool was_original_sender = is_validator_adnl(local_id_);
+-  root_public_keys_ = std::move(root_public_keys);
+   current_validators_adnl_ = std::move(current_validators_adnl);
+   bool is_original_sender = is_validator_adnl(local_id_);
+   for (auto it = peers_info_.begin(); it != peers_info_.end();) {
+@@ -471,20 +468,11 @@ void FullNodeProtectedOverlay::set_validators(std::vector<PublicKeyHash> root_pu
+       init();
+     } else {
+       td::actor::send_closure(overlays_, &overlay::Overlays::update_root_member_list, local_id_, overlay_id_,
+-                              current_validators_adnl_, root_public_keys_, member_certificate_,
+-                              make_protected_overlay_privacy_rules(current_validators_adnl_));
++                              current_validators_adnl_, make_protected_overlay_privacy_rules(current_validators_adnl_));
+     }
+   }
+ }
+ 
+-void FullNodeProtectedOverlay::set_member_certificate(overlay::OverlayMemberCertificate member_certificate) {
+-  member_certificate_ = std::move(member_certificate);
+-  if (inited_) {
+-    td::actor::send_closure(overlays_, &overlay::Overlays::update_member_certificate, local_id_, overlay_id_,
+-                            member_certificate_);
+-  }
+-}
+-
+ void FullNodeProtectedOverlay::set_params(bool receive_plumtree_broadcasts) {
+   bool recreate_overlay = receive_plumtree_broadcasts != receive_plumtree_broadcasts_;
+   receive_plumtree_broadcasts_ = receive_plumtree_broadcasts;
+@@ -568,12 +556,6 @@ void FullNodeProtectedOverlay::get_stats_extra(td::Promise<std::string> promise)
+   for (const auto &x : current_validators_adnl_) {
+     res->validators_adnl_.push_back(x.bits256_value());
+   }
+-  for (const auto &x : root_public_keys_) {
+-    res->root_public_keys_.push_back(x.bits256_value());
+-  }
+-  if (!member_certificate_.empty()) {
+-    res->member_certificate_ = member_certificate_.tl();
+-  }
+   res->receive_broadcasts_ = receive_plumtree_broadcasts_;
+   promise.set_result(td::json_encode<std::string>(td::ToJson(*res), true));
+ }
+@@ -709,8 +691,7 @@ double FullNodeProtectedOverlays::update_overlays(
+     td::Ref<MasterchainState> state, const std::set<PublicKeyHash> &local_keys,
+     std::set<adnl::AdnlNodeIdShort> my_adnl_ids, const std::set<adnl::AdnlNodeIdShort> &local_collator_adnl_ids,
+     std::set<ShardIdFull> monitoring_shards, const FileHash &zero_state_file_hash, double broadcast_speed_multiplier,
+-    const td::actor::ActorId<keyring::Keyring> &keyring, const td::actor::ActorId<adnl::Adnl> &adnl,
+-    const td::actor::ActorId<overlay::Overlays> &overlays,
++    const td::actor::ActorId<adnl::Adnl> &adnl, const td::actor::ActorId<overlay::Overlays> &overlays,
+     const td::actor::ActorId<ValidatorManagerInterface> &validator_manager,
+     const td::actor::ActorId<FullNode> &full_node) {
+   auto new_registry_state = ValidatorRegistryState::fetch(state);
+@@ -751,7 +732,6 @@ double FullNodeProtectedOverlays::update_overlays(
+   if (!last_key_block_seqno_ || last_key_block_seqno_.value() != state->last_key_block_id().seqno()) {
+     updated_validators = true;
+     last_key_block_seqno_ = state->last_key_block_id().seqno();
+-    root_public_keys_.clear();
+     current_validators_adnl_.clear();
+     validator_key_to_adnl_ids_.clear();
+     validator_authority_until_.clear();
+@@ -779,15 +759,12 @@ double FullNodeProtectedOverlays::update_overlays(
+       for (const ValidatorDescr &val : val_set->export_vector()) {
+         PublicKeyHash public_key_hash = ValidatorFullId{val.key}.compute_short_id();
+         adnl::AdnlNodeIdShort adnl_id{val.addr.is_zero() ? public_key_hash.bits256_value() : val.addr};
+-        root_public_keys_.push_back(public_key_hash);
+         current_validators_adnl_.push_back(adnl_id);
+         validator_key_to_adnl_ids_.emplace(public_key_hash, adnl_id);
+         validator_authority_until_[public_key_hash] =
+             std::max(validator_authority_until_[public_key_hash], set_authority_until[i + 1]);
+       }
+     }
+-    std::sort(root_public_keys_.begin(), root_public_keys_.end());
+-    root_public_keys_.erase(std::unique(root_public_keys_.begin(), root_public_keys_.end()), root_public_keys_.end());
+     std::sort(current_validators_adnl_.begin(), current_validators_adnl_.end());
+     current_validators_adnl_.erase(std::unique(current_validators_adnl_.begin(), current_validators_adnl_.end()),
+                                    current_validators_adnl_.end());
+@@ -822,101 +799,37 @@ double FullNodeProtectedOverlays::update_overlays(
+     }
+   }
+ 
+-  if (updated_validators) {
+-    for (auto &[local_id, overlays_info] : id_to_overlays_) {
+-      overlays_info.is_validator_ =
+-          std::binary_search(current_validators_adnl_.begin(), current_validators_adnl_.end(), local_id);
+-      for (auto &[_, overlay] : overlays_info.overlays_) {
+-        td::actor::send_closure(overlay, &FullNodeProtectedOverlay::set_validators, root_public_keys_,
+-                                current_validators_adnl_);
+-      }
+-    }
+-  }
+-
+-  // Cleanup outdated certificates
+-  double now = td::Clocks::system();
+-  for (auto &[_, certificates] : member_certificates_) {
+-    certificates.erase(std::remove_if(certificates.begin(), certificates.end(),
+-                                      [&](const overlay::OverlayMemberCertificate &certificate) {
+-                                        return certificate.is_expired(now);
+-                                      }),
+-                       certificates.end());
+-  }
+-
+   for (adnl::AdnlNodeIdShort local_id : my_adnl_ids) {
+-    bool is_new = !id_to_overlays_.count(local_id);
+-    auto &overlays_info = id_to_overlays_[local_id];
+-    // Update local roles and current_certificate
+-    if (is_new) {
+-      overlays_info.is_validator_ =
+-          std::binary_search(current_validators_adnl_.begin(), current_validators_adnl_.end(), local_id);
+-    }
+-    overlays_info.is_collator_ = local_collator_adnl_ids.contains(local_id);
+-    bool changed_certificate = false;
+-    // Check if certificate is outdated or no longer authorized by current root keys
+-    if (!overlays_info.current_certificate_.empty() && overlays_info.current_certificate_.is_expired(now)) {
+-      changed_certificate = true;
+-      overlays_info.current_certificate_ = {};
+-    }
+-    if (!overlays_info.current_certificate_.empty() && updated_validators &&
+-        !std::binary_search(root_public_keys_.begin(), root_public_keys_.end(),
+-                            overlays_info.current_certificate_.issued_by().compute_short_id())) {
+-      changed_certificate = true;
+-      overlays_info.current_certificate_ = {};
+-    }
+-    auto certificate_authority_until = [&](const overlay::OverlayMemberCertificate &certificate) {
+-      auto issuer = validator_authority_until_.find(certificate.issued_by().compute_short_id());
+-      return issuer == validator_authority_until_.end()
+-                 ? 0.0
+-                 : std::min(static_cast<double>(certificate.expire_at()), static_cast<double>(issuer->second));
+-    };
+-    double current_certificate_authority_until = overlays_info.current_certificate_.empty()
+-                                                     ? 0.0
+-                                                     : certificate_authority_until(overlays_info.current_certificate_);
+-    auto it = member_certificates_.find(local_id);
+-    if (it != member_certificates_.end()) {
+-      for (const overlay::OverlayMemberCertificate &certificate : it->second) {
+-        double candidate_authority_until = certificate_authority_until(certificate);
+-        if (candidate_authority_until > current_certificate_authority_until ||
+-            (candidate_authority_until == current_certificate_authority_until &&
+-             certificate.is_newer(overlays_info.current_certificate_))) {
+-          changed_certificate = true;
+-          overlays_info.current_certificate_ = certificate;
+-          current_certificate_authority_until = candidate_authority_until;
+-        }
+-      }
+-    }
+-
+-    // Remove if it is not authorized
+-    if (!overlays_info.is_validator_ && overlays_info.current_certificate_.empty() &&
+-        !authorized_nodes_.contains(local_id)) {
++    bool is_validator = std::binary_search(current_validators_adnl_.begin(), current_validators_adnl_.end(), local_id);
++    bool is_authorized = authorized_nodes_.contains(local_id);
++    if (!is_validator && !is_authorized) {
+       id_to_overlays_.erase(local_id);
+       continue;
+     }
+-    authority_until = std::max(authority_until, current_certificate_authority_until);
+-    if (authorized_nodes_.contains(local_id)) {
++    if (is_authorized) {
+       authority_until = std::max<double>(authority_until, state->get_unix_time() + 3600 * 12);
+     }
++    auto &overlays_info = id_to_overlays_[local_id];
++    overlays_info.is_validator_ = is_validator;
++    bool is_collator = local_collator_adnl_ids.contains(local_id);
+ 
+     // Update shard overlays
+     for (ShardIdFull shard : all_shards) {
+-      bool receive_plumtree_broadcasts =
+-          !overlays_info.is_validator_ && !overlays_info.is_collator_ && monitoring_shards.contains(shard);
++      bool receive_plumtree_broadcasts = !is_validator && !is_collator && monitoring_shards.contains(shard);
+       auto &overlay = overlays_info.overlays_[shard];
+       if (overlay.empty()) {
+         overlay = td::actor::create_actor<FullNodeProtectedOverlay>(
+-            PSTRING() << "ProtectedOv" << shard, local_id, shard, zero_state_file_hash, root_public_keys_,
+-            current_validators_adnl_, overlays_info.current_certificate_, receive_plumtree_broadcasts, config_,
+-            broadcast_speed_multiplier, keyring, adnl, overlays, validator_manager, full_node);
++            PSTRING() << "ProtectedOv" << shard, local_id, shard, zero_state_file_hash, current_validators_adnl_,
++            receive_plumtree_broadcasts, config_, broadcast_speed_multiplier, adnl, overlays, validator_manager,
++            full_node);
+         td::actor::send_closure(overlay, &FullNodeProtectedOverlay::update_authorized_nodes,
+                                 std::vector(authorized_nodes_.begin(), authorized_nodes_.end()),
+                                 std::vector<adnl::AdnlNodeIdShort>());
+       } else {
+-        td::actor::send_closure(overlay, &FullNodeProtectedOverlay::set_params, receive_plumtree_broadcasts);
+-        if (changed_certificate) {
+-          td::actor::send_closure(overlay, &FullNodeProtectedOverlay::set_member_certificate,
+-                                  overlays_info.current_certificate_);
++        if (updated_validators) {
++          td::actor::send_closure(overlay, &FullNodeProtectedOverlay::set_validators, current_validators_adnl_);
+         }
++        td::actor::send_closure(overlay, &FullNodeProtectedOverlay::set_params, receive_plumtree_broadcasts);
+         if (!authorized_nodes_add.empty() || !authorized_nodes_remove.empty()) {
+           td::actor::send_closure(overlay, &FullNodeProtectedOverlay::update_authorized_nodes, authorized_nodes_add,
+                                   authorized_nodes_remove);
+@@ -928,24 +841,4 @@ double FullNodeProtectedOverlays::update_overlays(
+   return authority_until;
+ }
+ 
+-void FullNodeProtectedOverlays::add_member_certificate(adnl::AdnlNodeIdShort local_id,
+-                                                       overlay::OverlayMemberCertificate member_certificate) {
+-  if (member_certificate.empty() || member_certificate.is_expired()) {
+-    return;
+-  }
+-  auto &certificates = member_certificates_[local_id];
+-  auto issued_by = member_certificate.issued_by().compute_short_id();
+-  for (auto &certificate : certificates) {
+-    if (certificate.issued_by().compute_short_id() == issued_by) {
+-      if (member_certificate.is_newer(certificate)) {
+-        certificate = std::move(member_certificate);
+-      }
+-      return;
+-    }
+-  }
+-
+-  certificates.push_back(std::move(member_certificate));
+-  // Overlays will be updated in the next update_overlays
+-}
+-
+ }  // namespace ton::validator::fullnode

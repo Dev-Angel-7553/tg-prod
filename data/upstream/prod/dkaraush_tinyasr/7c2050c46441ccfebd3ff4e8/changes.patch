@@ -1,0 +1,702 @@
+diff --git a/include/tinyasr.h b/include/tinyasr.h
+@@ -118,7 +118,7 @@ void tinyasr_set_parallel_for(tinyasr_models *m, tinyasr_parallel_for parallel_f
+  */
+ /* NULL if m is NULL. */
+ tinyasr_session *tinyasr_session_new(const tinyasr_models *m, const char *langs, const char *start_lang,
+-                                     double (*clock)(void), uint32_t beam);
++                                     double (*clock)(void), uint32_t beam, int low_cpu);
+ const char *tinyasr_session_push(tinyasr_session *s, const float *pcm, size_t n);
+ const char *tinyasr_session_finish(tinyasr_session *s);
+ const char *tinyasr_session_lang(const tinyasr_session *s); /* the current language's code (valid while the models are loaded) */
+diff --git a/src/ffi.rs b/src/ffi.rs
+@@ -258,14 +258,15 @@ pub unsafe extern "C" fn tinyasr_lang(m: *const Models, i: u32) -> *const c_char
+ 
+ /// A live session. `langs`: the languages to recognize in, comma-separated ("en,ru"; null or "": all). One fixes the
+ /// language; with several the recognizer picks among them, starting from `start_lang` (may be null). `clock`: a monotonic clock in seconds, or null (re-decode time is then estimated).
+-/// `beam`: beam width of the full-context passes (0: the default, 4; 1: greedy).
++/// `beam`: beam width of the full-context passes (0: the default, 4; 1: greedy). `low_cpu`: non-zero to save CPU on low/mid-range devices.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_new(
+     m: *const Models,
+     lang_list: *const c_char,
+     start_lang: *const c_char,
+     clock: Option<extern "C" fn() -> f64>,
+     beam: u32,
++    low_cpu: i32,
+ ) -> *mut CSession {
+     // SAFETY: m is null or came from tinyasr_load and outlives the session (the caller's contract).
+     let Some(m): Option<&'static Models> = (unsafe { m.as_ref() }) else {
+@@ -275,6 +276,7 @@ pub unsafe extern "C" fn tinyasr_session_new(
+     if beam > 0 {
+         opt.beam = beam as usize;
+     }
++    opt.low_cpu = low_cpu != 0;
+     // SAFETY: null or NUL-terminated strings.
+     opt.start_lang = unsafe { text(start_lang) }.into();
+     if let Some(c) = clock {
+diff --git a/src/kernels.rs b/src/kernels.rs
+@@ -10,10 +10,10 @@ use crate::compat::F32Ext;
+ // Micro-kernel tile: MR rows x NR columns of accumulators. aarch64 has 32 vector registers
+ // (4x16 = 16 accumulators); wasm SIMD / x86-64 SSE have 16 (2x16 = 8).
+ const NR: usize = 16; // output columns per panel
+-#[cfg(target_arch = "aarch64")]
++#[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
++const MR: usize = 2; // output rows per micro-kernel call (16 q registers: 2x16 = 8 accumulators)
++#[cfg(not(all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))]
+ const MR: usize = 6; // output rows per micro-kernel call
+-#[cfg(not(target_arch = "aarch64"))]
+-const MR: usize = 6;
+ const MB: usize = 64; // rows per cache block
+ /// Rows up to which x86-64 multiplies integer weights widened in registers (more: widened once per cache block).
+ #[cfg(target_arch = "x86_64")]
+@@ -150,7 +150,7 @@ fn rows(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR], out: &mut [f32], s
+ }
+ 
+ /// out = init + rows(a) x panel, for R rows of `a` (each k long) and one panel of NR columns.
+-#[cfg(not(target_arch = "aarch64"))]
++#[cfg(not(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux")))))]
+ #[inline(always)]
+ fn kernel<const R: usize>(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR], out: &mut [[f32; NR]; R]) {
+     let rows: [&[f32]; R] = core::array::from_fn(|r| &a[r * k..(r + 1) * k]);
+@@ -166,6 +166,89 @@ fn kernel<const R: usize>(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR],
+     *out = acc;
+ }
+ 
++/// ARMv7 NEON version: R x 16 accumulators in q registers (R <= 2: 8 accumulators + 4 panel vectors + 2 broadcasts = 14 of 16 q registers).
++#[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
++#[inline(always)]
++#[allow(unsafe_code)]
++fn kernel<const R: usize>(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR], out: &mut [[f32; NR]; R]) {
++    const { assert!(NR == 16 && (R == 1 || R == 2)) };
++    assert!(a.len() >= R * k && panel.len() >= k * NR);
++    if k == 0 {
++        *out = [*init; R];
++        return;
++    }
++    // SAFETY: ARMv7 NEON is enabled; pointers stay inside the asserted slices.
++    unsafe {
++        if R == 2 {
++            core::arch::asm!(
++                "vld1.32 {{d0, d1, d2, d3}}, [{ip}]!",
++                "vld1.32 {{d4, d5, d6, d7}}, [{ip}]",
++                "vmov q4, q0",
++                "vmov q5, q1",
++                "vmov q6, q2",
++                "vmov q7, q3",
++                "2:",
++                "vld1.32 {{d16, d17, d18, d19}}, [{bp}]!",
++                "vld1.32 {{d20, d21, d22, d23}}, [{bp}]!",
++                "vld1.32 {{d24[], d25[]}}, [{ap0}]!",
++                "vld1.32 {{d26[], d27[]}}, [{ap1}]!",
++                "vmla.f32 q0, q8, q12",
++                "vmla.f32 q1, q9, q12",
++                "vmla.f32 q2, q10, q12",
++                "vmla.f32 q3, q11, q12",
++                "vmla.f32 q4, q8, q13",
++                "vmla.f32 q5, q9, q13",
++                "vmla.f32 q6, q10, q13",
++                "vmla.f32 q7, q11, q13",
++                "subs {rem}, {rem}, #1",
++                "bne 2b",
++                "vst1.32 {{d0, d1, d2, d3}}, [{op0}]!",
++                "vst1.32 {{d4, d5, d6, d7}}, [{op0}]",
++                "vst1.32 {{d8, d9, d10, d11}}, [{op1}]!",
++                "vst1.32 {{d12, d13, d14, d15}}, [{op1}]",
++                ip = inout(reg) init.as_ptr() => _,
++                bp = inout(reg) panel.as_ptr() => _,
++                ap0 = inout(reg) a.as_ptr() => _,
++                ap1 = inout(reg) a.as_ptr().add(k) => _,
++                op0 = inout(reg) out[0].as_mut_ptr() => _,
++                op1 = inout(reg) out[1].as_mut_ptr() => _,
++                rem = inout(reg) k => _,
++                out("q0") _, out("q1") _, out("q2") _, out("q3") _,
++                out("q4") _, out("q5") _, out("q6") _, out("q7") _,
++                out("q8") _, out("q9") _, out("q10") _, out("q11") _,
++                out("q12") _, out("q13") _,
++                options(nostack),
++            );
++        } else {
++            core::arch::asm!(
++                "vld1.32 {{d0, d1, d2, d3}}, [{ip}]!",
++                "vld1.32 {{d4, d5, d6, d7}}, [{ip}]",
++                "2:",
++                "vld1.32 {{d16, d17, d18, d19}}, [{bp}]!",
++                "vld1.32 {{d20, d21, d22, d23}}, [{bp}]!",
++                "vld1.32 {{d24[], d25[]}}, [{ap0}]!",
++                "vmla.f32 q0, q8, q12",
++                "vmla.f32 q1, q9, q12",
++                "vmla.f32 q2, q10, q12",
++                "vmla.f32 q3, q11, q12",
++                "subs {rem}, {rem}, #1",
++                "bne 2b",
++                "vst1.32 {{d0, d1, d2, d3}}, [{op0}]!",
++                "vst1.32 {{d4, d5, d6, d7}}, [{op0}]",
++                ip = inout(reg) init.as_ptr() => _,
++                bp = inout(reg) panel.as_ptr() => _,
++                ap0 = inout(reg) a.as_ptr() => _,
++                op0 = inout(reg) out[0].as_mut_ptr() => _,
++                rem = inout(reg) k => _,
++                out("q0") _, out("q1") _, out("q2") _, out("q3") _,
++                out("q8") _, out("q9") _, out("q10") _, out("q11") _,
++                out("q12") _,
++                options(nostack),
++            );
++        }
++    }
++}
++
+ /// NEON version: R x 16 accumulators in q registers, fused multiply-add (fmla by element).
+ #[cfg(target_arch = "aarch64")]
+ #[inline(always)]
+@@ -446,7 +529,23 @@ pub fn path() -> Path {
+         P.store(p as u8 + 1, Ordering::Relaxed);
+         p
+     }
+-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
++    #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux"), feature = "std"))]
++    {
++        static P: std::sync::OnceLock<Path> = std::sync::OnceLock::new();
++        *P.get_or_init(|| {
++            if std::env::var("INT8_DOT").is_ok_and(|v| v == "0") {
++                return Path::F32;
++            }
++            match std::env::var("TINYASR_KERNEL").as_deref() {
++                Ok("f32") => Path::F32,
++                Ok("scalar") => Path::Scalar,
++                _ => Path::Neon,
++            }
++        })
++    }
++    #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux"), not(feature = "std")))]
++    return Path::Neon;
++    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux")), all(target_arch = "wasm32", target_feature = "simd128"))))]
+     {
+         // the integer arithmetic of the ARM kernels: x86-64 with AVX by default (its own kernels, the same results),
+         // TINYASR_INT8=scalar (portable); TINYASR_INT8=0 or no AVX: f32
+@@ -1223,6 +1322,19 @@ fn tile(path: Path, rp: usize, int4: bool, a: &[i8], sa: &[f32], w: &[u8], sw: &
+                 }
+             }
+         }
++        #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
++        Path::Neon => {
++            #[allow(unsafe_code)]
++            // SAFETY: as above; ARMv7 NEON is enabled.
++            unsafe {
++                match (rp, int4) {
++                    (2, true) => neon_arm::plain::<2, true>(a.as_ptr(), sa.as_ptr(), w.as_ptr(), sw.as_ptr(), k, g, t),
++                    (2, false) => neon_arm::plain::<2, false>(a.as_ptr(), sa.as_ptr(), w.as_ptr(), sw.as_ptr(), k, g, t),
++                    (_, true) => neon_arm::plain::<1, true>(a.as_ptr(), sa.as_ptr(), w.as_ptr(), sw.as_ptr(), k, g, t),
++                    (_, false) => neon_arm::plain::<1, false>(a.as_ptr(), sa.as_ptr(), w.as_ptr(), sw.as_ptr(), k, g, t),
++                }
++            }
++        }
+         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+         Path::Wasm => {
+             #[allow(unsafe_code)]
+@@ -1549,6 +1661,277 @@ mod neon {
+     }
+ }
+ 
++#[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
++#[allow(unsafe_code, clippy::needless_range_loop)]
++mod neon_arm {
++    /// ARMv7 NEON: same widening multiply-accumulate as aarch64 `neon::plain` (vmull.s8 + vmlal.s8 + vpadal.s16),
++    /// one output pair at a time so RP <= 2 row pairs hold at most 8 int32x4 accumulators in the 16 q registers.
++    #[inline(never)]
++    pub unsafe fn plain<const RP: usize, const INT4: bool>(a: *const i8, sa: *const f32, w: *const u8, sw: *const f32, k: usize, g: usize, t: &mut [[[f32; 4]; 4]; super::RPMAX]) {
++        const { assert!(RP == 1 || RP == 2) };
++        let ng = k / g;
++        let steps = g / 16;
++        // SAFETY: as `neon::plain`; ARMv7 NEON is enabled.
++        unsafe {
++            let mut accf = [[[0f32; 4]; 4]; RP];
++            for pp in 0..4 {
++                for c in 0..ng {
++                    let mut sums = [[0i32; 4]; RP];
++                    let wp0 = w.add(c * g * if INT4 { 4 } else { 8 } + 16 * pp);
++                    let ap0_init = a.add(c * g * 2);
++                    let stride_w: usize = 64;
++                    if RP == 2 {
++                        let s0 = sums[0].as_mut_ptr();
++                        let s1 = sums[1].as_mut_ptr();
++                        if INT4 {
++                            core::arch::asm!(
++                                "vmov.i32 q0, #0",
++                                "vmov.i32 q1, #0",
++                                "vmov.i32 q2, #0",
++                                "vmov.i32 q3, #0",
++                                "vmov.i32 q4, #0",
++                                "vmov.i32 q5, #0",
++                                "vmov.i32 q6, #0",
++                                "vmov.i32 q7, #0",
++                                "vmov.i8 q12, #0xf0",
++                                "2:",
++                                "pld [{wp}, #128]",
++                                "vld1.8 {{d18, d19}}, [{wp}], {sw}",
++                                "vld1.8 {{d20, d21, d22, d23}}, [{ap0}]!",
++                                "vshl.i8 q8, q9, #4",
++                                "vand q9, q9, q12",
++                                "vmull.s8 q13, d20, d16",
++                                "vmull.s8 q14, d20, d17",
++                                "vmull.s8 q15, d21, d16",
++                                "vmlal.s8 q13, d22, d18",
++                                "vmlal.s8 q14, d22, d19",
++                                "vmlal.s8 q15, d23, d18",
++                                "vpadal.s16 q0, q13",
++                                "vmull.s8 q13, d21, d17",
++                                "vpadal.s16 q1, q14",
++                                "vmlal.s8 q13, d23, d19",
++                                "vpadal.s16 q2, q15",
++                                "vld1.8 {{d20, d21, d22, d23}}, [{ap1}]!",
++                                "vpadal.s16 q3, q13",
++                                "vmull.s8 q13, d20, d16",
++                                "vmull.s8 q14, d20, d17",
++                                "vmull.s8 q15, d21, d16",
++                                "vmlal.s8 q13, d22, d18",
++                                "vmlal.s8 q14, d22, d19",
++                                "vmlal.s8 q15, d23, d18",
++                                "vpadal.s16 q4, q13",
++                                "vmull.s8 q13, d21, d17",
++                                "vpadal.s16 q5, q14",
++                                "vmlal.s8 q13, d23, d19",
++                                "vpadal.s16 q6, q15",
++                                "subs {rem}, {rem}, #1",
++                                "vpadal.s16 q7, q13",
++                                "bne 2b",
++                                "vpadd.i32 d0, d0, d1",
++                                "vpadd.i32 d2, d2, d3",
++                                "vpadd.i32 d0, d0, d2",
++                                "vpadd.i32 d4, d4, d5",
++                                "vpadd.i32 d6, d6, d7",
++                                "vpadd.i32 d1, d4, d6",
++                                "vst1.32 {{d0, d1}}, [{s0}]",
++                                "vpadd.i32 d8, d8, d9",
++                                "vpadd.i32 d10, d10, d11",
++                                "vpadd.i32 d8, d8, d10",
++                                "vpadd.i32 d12, d12, d13",
++                                "vpadd.i32 d14, d14, d15",
++                                "vpadd.i32 d9, d12, d14",
++                                "vst1.32 {{d8, d9}}, [{s1}]",
++                                wp = inout(reg) wp0 => _,
++                                sw = in(reg) stride_w,
++                                ap0 = inout(reg) ap0_init => _,
++                                ap1 = inout(reg) ap0_init.add(2 * k) => _,
++                                rem = inout(reg) steps => _,
++                                s0 = in(reg) s0,
++                                s1 = in(reg) s1,
++                                out("q0") _, out("q1") _, out("q2") _, out("q3") _,
++                                out("q4") _, out("q5") _, out("q6") _, out("q7") _,
++                                out("q8") _, out("q9") _, out("q10") _, out("q11") _,
++                                out("q12") _, out("q13") _, out("q14") _, out("q15") _,
++                                options(nostack),
++                            );
++                        } else {
++                            core::arch::asm!(
++                                "vmov.i32 q0, #0",
++                                "vmov.i32 q1, #0",
++                                "vmov.i32 q2, #0",
++                                "vmov.i32 q3, #0",
++                                "vmov.i32 q4, #0",
++                                "vmov.i32 q5, #0",
++                                "vmov.i32 q6, #0",
++                                "vmov.i32 q7, #0",
++                                "2:",
++                                "pld [{wp}, #128]",
++                                "vld1.8 {{d16, d17}}, [{wp}], {sw}",
++                                "vld1.8 {{d18, d19}}, [{wp}], {sw}",
++                                "vld1.8 {{d20, d21, d22, d23}}, [{ap0}]!",
++                                "vmull.s8 q13, d20, d16",
++                                "vmull.s8 q14, d20, d17",
++                                "vmull.s8 q15, d21, d16",
++                                "vmlal.s8 q13, d22, d18",
++                                "vmlal.s8 q14, d22, d19",
++                                "vmlal.s8 q15, d23, d18",
++                                "vpadal.s16 q0, q13",
++                                "vmull.s8 q13, d21, d17",
++                                "vpadal.s16 q1, q14",
++                                "vmlal.s8 q13, d23, d19",
++                                "vpadal.s16 q2, q15",
++                                "vld1.8 {{d20, d21, d22, d23}}, [{ap1}]!",
++                                "vpadal.s16 q3, q13",
++                                "vmull.s8 q13, d20, d16",
++                                "vmull.s8 q14, d20, d17",
++                                "vmull.s8 q15, d21, d16",
++                                "vmlal.s8 q13, d22, d18",
++                                "vmlal.s8 q14, d22, d19",
++                                "vmlal.s8 q15, d23, d18",
++                                "vpadal.s16 q4, q13",
++                                "vmull.s8 q13, d21, d17",
++                                "vpadal.s16 q5, q14",
++                                "vmlal.s8 q13, d23, d19",
++                                "vpadal.s16 q6, q15",
++                                "subs {rem}, {rem}, #1",
++                                "vpadal.s16 q7, q13",
++                                "bne 2b",
++                                "vpadd.i32 d0, d0, d1",
++                                "vpadd.i32 d2, d2, d3",
++                                "vpadd.i32 d0, d0, d2",
++                                "vpadd.i32 d4, d4, d5",
++                                "vpadd.i32 d6, d6, d7",
++                                "vpadd.i32 d1, d4, d6",
++                                "vst1.32 {{d0, d1}}, [{s0}]",
++                                "vpadd.i32 d8, d8, d9",
++                                "vpadd.i32 d10, d10, d11",
++                                "vpadd.i32 d8, d8, d10",
++                                "vpadd.i32 d12, d12, d13",
++                                "vpadd.i32 d14, d14, d15",
++                                "vpadd.i32 d9, d12, d14",
++                                "vst1.32 {{d8, d9}}, [{s1}]",
++                                wp = inout(reg) wp0 => _,
++                                sw = in(reg) stride_w,
++                                ap0 = inout(reg) ap0_init => _,
++                                ap1 = inout(reg) ap0_init.add(2 * k) => _,
++                                rem = inout(reg) steps => _,
++                                s0 = in(reg) s0,
++                                s1 = in(reg) s1,
++                                out("q0") _, out("q1") _, out("q2") _, out("q3") _,
++                                out("q4") _, out("q5") _, out("q6") _, out("q7") _,
++                                out("q8") _, out("q9") _, out("q10") _, out("q11") _,
++                                out("q13") _, out("q14") _, out("q15") _,
++                                options(nostack),
++                            );
++                        }
++                    } else {
++                        let s0 = sums[0].as_mut_ptr();
++                        if INT4 {
++                            core::arch::asm!(
++                                "vmov.i32 q0, #0",
++                                "vmov.i32 q1, #0",
++                                "vmov.i32 q2, #0",
++                                "vmov.i32 q3, #0",
++                                "vmov.i8 q12, #0xf0",
++                                "2:",
++                                "pld [{wp}, #128]",
++                                "vld1.8 {{d18, d19}}, [{wp}], {sw}",
++                                "vld1.8 {{d20, d21, d22, d23}}, [{ap0}]!",
++                                "vshl.i8 q8, q9, #4",
++                                "vand q9, q9, q12",
++                                "vmull.s8 q13, d20, d16",
++                                "vmull.s8 q14, d20, d17",
++                                "vmull.s8 q15, d21, d16",
++                                "vmlal.s8 q13, d22, d18",
++                                "vmlal.s8 q14, d22, d19",
++                                "vmlal.s8 q15, d23, d18",
++                                "vpadal.s16 q0, q13",
++                                "vmull.s8 q13, d21, d17",
++                                "vpadal.s16 q1, q14",
++                                "vmlal.s8 q13, d23, d19",
++                                "vpadal.s16 q2, q15",
++                                "subs {rem}, {rem}, #1",
++                                "vpadal.s16 q3, q13",
++                                "bne 2b",
++                                "vpadd.i32 d0, d0, d1",
++                                "vpadd.i32 d2, d2, d3",
++                                "vpadd.i32 d0, d0, d2",
++                                "vpadd.i32 d4, d4, d5",
++                                "vpadd.i32 d6, d6, d7",
++                                "vpadd.i32 d1, d4, d6",
++                                "vst1.32 {{d0, d1}}, [{s0}]",
++                                wp = inout(reg) wp0 => _,
++                                sw = in(reg) stride_w,
++                                ap0 = inout(reg) ap0_init => _,
++                                rem = inout(reg) steps => _,
++                                s0 = in(reg) s0,
++                                out("q0") _, out("q1") _, out("q2") _, out("q3") _,
++                                out("q8") _, out("q9") _, out("q10") _, out("q11") _,
++                                out("q12") _, out("q13") _, out("q14") _, out("q15") _,
++                                options(nostack),
++                            );
++                        } else {
++                            core::arch::asm!(
++                                "vmov.i32 q0, #0",
++                                "vmov.i32 q1, #0",
++                                "vmov.i32 q2, #0",
++                                "vmov.i32 q3, #0",
++                                "2:",
++                                "pld [{wp}, #128]",
++                                "vld1.8 {{d16, d17}}, [{wp}], {sw}",
++                                "vld1.8 {{d18, d19}}, [{wp}], {sw}",
++                                "vld1.8 {{d20, d21, d22, d23}}, [{ap0}]!",
++                                "vmull.s8 q13, d20, d16",
++                                "vmull.s8 q14, d20, d17",
++                                "vmull.s8 q15, d21, d16",
++                                "vmlal.s8 q13, d22, d18",
++                                "vmlal.s8 q14, d22, d19",
++                                "vmlal.s8 q15, d23, d18",
++                                "vpadal.s16 q0, q13",
++                                "vmull.s8 q13, d21, d17",
++                                "vpadal.s16 q1, q14",
++                                "vmlal.s8 q13, d23, d19",
++                                "vpadal.s16 q2, q15",
++                                "subs {rem}, {rem}, #1",
++                                "vpadal.s16 q3, q13",
++                                "bne 2b",
++                                "vpadd.i32 d0, d0, d1",
++                                "vpadd.i32 d2, d2, d3",
++                                "vpadd.i32 d0, d0, d2",
++                                "vpadd.i32 d4, d4, d5",
++                                "vpadd.i32 d6, d6, d7",
++                                "vpadd.i32 d1, d4, d6",
++                                "vst1.32 {{d0, d1}}, [{s0}]",
++                                wp = inout(reg) wp0 => _,
++                                sw = in(reg) stride_w,
++                                ap0 = inout(reg) ap0_init => _,
++                                rem = inout(reg) steps => _,
++                                s0 = in(reg) s0,
++                                out("q0") _, out("q1") _, out("q2") _, out("q3") _,
++                                out("q8") _, out("q9") _, out("q10") _, out("q11") _,
++                                out("q13") _, out("q14") _, out("q15") _,
++                                options(nostack),
++                            );
++                        }
++                    }
++                    let sw0 = *sw.add(c * 8 + 2 * pp);
++                    let sw1 = *sw.add(c * 8 + 2 * pp + 1);
++                    for r in 0..RP {
++                        let sap = sa.add((r * ng + c) * 4);
++                        accf[r][pp][0] += sums[r][0] as f32 * (*sap * sw0);
++                        accf[r][pp][1] += sums[r][1] as f32 * (*sap.add(1) * sw1);
++                        accf[r][pp][2] += sums[r][2] as f32 * (*sap.add(2) * sw0);
++                        accf[r][pp][3] += sums[r][3] as f32 * (*sap.add(3) * sw1);
++                    }
++                }
++            }
++            for r in 0..RP {
++                t[r] = accf[r];
++            }
++        }
++    }
++}
++
+ #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+ #[allow(unsafe_code, clippy::needless_range_loop)]
+ mod wasm {
+@@ -1789,7 +2172,9 @@ impl QuantF {
+     /// (`Quant::gemm_wide`: within ~1e-4 of the f32 product relative to the row's largest term, 3-7x faster) and the
+     /// weights are stored for it alone.
+     pub fn new(n: usize, k: usize, code: impl Fn(usize, usize) -> i8, scale: impl Fn(usize) -> f32) -> QuantF {
+-        let int = cfg!(target_arch = "aarch64") && matches!(path(), Path::Neon | Path::Dot | Path::Mmla) && k.is_multiple_of(16);
++        let int = (cfg!(target_arch = "aarch64") || cfg!(all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))
++            && matches!(path(), Path::Neon | Path::Dot | Path::Mmla)
++            && k.is_multiple_of(16);
+         QuantF::new_as(n, k, int, code, scale)
+     }
+ 
+@@ -3136,6 +3521,8 @@ mod tests {
+                     paths.push(Path::Mmla);
+                 }
+             }
++            #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
++            paths.push(Path::Neon);
+             let mut first: Option<Vec<f32>> = None;
+             for &path in &paths {
+                 let act = pack_act(&a, m, k, g);
+@@ -3385,7 +3772,7 @@ mod tests {
+     }
+ 
+     /// 16-bit activations on the integer kernels against the f32 product of the same int8 weights.
+-    #[cfg(target_arch = "aarch64")]
++    #[cfg(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))]
+     #[test]
+     fn quantf_wide_matches_f32() {
+         if path() == Path::F32 {
+diff --git a/src/lib.rs b/src/lib.rs
+@@ -213,10 +213,13 @@ pub struct Options {
+     /// Beam width of the full-context pass (re-decodes of the open sentence); 1: greedy (fastest). Streaming text is
+     /// always greedy.
+     pub beam: usize,
++    /// Save CPU in live sessions (for low/mid-range devices): run the end-of-turn head once per pause on a shorter
++    /// window, count its time against the re-decode budget, and space out periodic re-decodes.
++    pub low_cpu: bool,
+ }
+ 
+ impl Default for Options {
+     fn default() -> Options {
+-        Options { start_lang: String::new(), clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM }
++        Options { start_lang: String::new(), clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM, low_cpu: false }
+     }
+ }
+diff --git a/src/session.rs b/src/session.rs
+@@ -77,6 +77,9 @@ pub struct Session<'m> {
+     finished: bool,
+     ev: Vec<Event>,
+     unfinished: bool, // in a pause the end-of-turn head says the speaker goes on after
++    skip_stream: bool, // second-pass only (enabled dynamically when falling behind)
++    stream_secs: f64,  // cumulative wall time spent in stream.accept()
++    stream_aud: i64,   // cumulative samples passed to stream.accept()
+     open_ends: Vec<(f64, String)>, // sentence ends the last re-decode wrote (end s, word)
+     prev_ends: Vec<(f64, String)>, // and the one before it
+ }
+@@ -123,6 +126,9 @@ impl<'m> Session<'m> {
+             finished: false,
+             ev: Vec::new(),
+             unfinished: false,
++            skip_stream: false,
++            stream_secs: 0.0,
++            stream_aud: 0,
+             open_ends: Vec::new(),
+             prev_ends: Vec::new(),
+         }
+@@ -167,8 +173,10 @@ impl<'m> Session<'m> {
+             self.frame(&rest);
+         }
+         self.finished = true;
+-        self.stream.finish();
+-        self.redecode();
++        if !self.skip_stream {
++            self.stream.finish();
++        }
++        self.redecode(true);
+         self.close_last();
+         self.commit(true);
+         self.stoks.clear();
+@@ -236,9 +244,12 @@ impl<'m> Session<'m> {
+ 
+     /// A stream in the current language over the audio from `from` on (language switch).
+     fn new_stream(&mut self, from: i64) {
+-        self.stream = self.m.asr.stream(self.lang);
+         self.h0 = from;
+         self.stoks.clear();
++        if self.skip_stream {
++            return;
++        }
++        self.stream = self.m.asr.stream(self.lang);
+         if self.pos > from {
+             let x = self.audio(from, self.pos).to_vec();
+             self.stoks = self.stream.accept(&x);
+@@ -297,7 +308,7 @@ impl<'m> Session<'m> {
+         }
+     }
+ 
+-    fn redecode(&mut self) {
++    fn redecode(&mut self, final_pass: bool) {
+         // left context, by how the last sentence was cut: none after an end of utterance, 1 s after a dot inside a
+         // re-decode, 4 s after a forced cut mid-sentence
+         let a = self.aud0.max(self.open0 - self.ctx_len) / FR;
+@@ -314,8 +325,10 @@ impl<'m> Session<'m> {
+             return;
+         }
+         let t0 = self.now();
+-        // the search on this thread: other threads sleep through its small steps (fewer cycles, a few ms later)
+-        let (tk, picked) = self.m.full(&x, &self.langs, self.opt.beam, true);
++        // the search on this thread: other threads sleep through its small steps (fewer cycles, a few ms later);
++        // in low_cpu mode, mid-sentence live refreshes use greedy (beam 1), while sentence-end / finish use opt.beam
++        let beam = if self.opt.low_cpu && !final_pass { 1 } else { self.opt.beam };
++        let (tk, picked) = self.m.full(&x, &self.langs, beam, true);
+         if let Some(l) = picked.filter(|&l| l != self.lang) {
+             // the model picked another language: the stream follows
+             self.lang = l;
+@@ -326,7 +339,15 @@ impl<'m> Session<'m> {
+             (Some(a), Some(b)) => b - a,
+             _ => x.len() as f64 / SR as f64 * self.opt.decode_rtf as f64,
+         };
+-        self.gap = 2.0 * secs * SR as f64;
++        if !self.skip_stream && x.len() >= SR as usize {
++            let rtf = secs / (x.len() as f64 / SR as f64);
++            if rtf > 0.45 {
++                self.skip_stream = true;
++                self.stoks.clear();
++            }
++        }
++        let mult = if self.skip_stream { 1.5 } else if self.opt.low_cpu { 3.0 } else { 2.0 };
++        self.gap = mult * secs * SR as f64;
+         // output frames are 40 ms = one input frame: back to the original timeline
+         let tk: Vec<Token> = tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect();
+         let all = words(&self.m.asr.pieces, &tk, 0.0);
+@@ -407,7 +428,7 @@ impl<'m> Session<'m> {
+     fn end_sentence(&mut self) {
+         let p0 = self.pos - self.quiet * FR; // where the pause began
+         if self.full_dirty || self.full_at < self.pos - FR {
+-            self.redecode();
++            self.redecode(true);
+         }
+         let o0 = self.open0 as f64 / SR as f64;
+         let after = self.open.last().map_or(o0, |w| w.te + 0.04);
+@@ -433,7 +454,8 @@ impl<'m> Session<'m> {
+         if self.open.last().is_none_or(|w| !open_end(&w.w, lang)) {
+             return;
+         }
+-        let from = self.aud0.max(self.turn0).max(self.pos - 30 * SR);
++        let eou_win = if self.opt.low_cpu { 10 * SR } else { 30 * SR };
++        let from = self.aud0.max(self.turn0).max(self.pos - eou_win);
+         let mut turn = self.audio(from, self.pos).to_vec();
+         turn.resize(turn.len() + (PAD - self.quiet.min(PAD)) as usize * FR as usize, 0.0);
+         let Some(p) = self.m.eou(&turn, self.lang) else { return };
+@@ -449,8 +471,21 @@ impl<'m> Session<'m> {
+         f[..fr.len()].copy_from_slice(fr);
+         self.aud.extend_from_slice(&f);
+         self.pos += FR;
+-        let new = self.stream.accept(fr);
+-        self.stoks.extend(new);
++        if !self.skip_stream {
++            let t0 = self.now();
++            let new = self.stream.accept(fr);
++            self.stoks.extend(new);
++            if let (Some(a), Some(b)) = (t0, self.now()) {
++                self.stream_secs += b - a;
++                self.stream_aud += FR;
++                // if streaming alone takes >55% of real time over >= 1 s of audio, we can't keep up running both
++                // passes: drop streaming and rely on the full-context second pass directly
++                if self.stream_aud >= SR && self.stream_secs / (self.stream_aud as f64 / SR as f64) > 0.55 {
++                    self.skip_stream = true;
++                    self.stoks.clear();
++                }
++            }
++        }
+         // Silero, 32 ms chunks; speech from p > vad_on until p <= vad_off
+         let (vad_on, vad_off) = (self.m.asr.vad_on, self.m.asr.vad_off);
+         self.vbuf.extend_from_slice(&f);
+@@ -472,8 +507,9 @@ impl<'m> Session<'m> {
+             let q = self.quiet + 1;
+             self.quiet = q; // end_sentence reads where the pause began
+             let head = self.m.asr.has_head();
+-            if head && q == 6 {
+-                let from = self.aud0.max(self.turn0).max(self.pos - 30 * SR);
++            let eou_win = if self.opt.low_cpu { 10 * SR } else { 30 * SR };
++            if head && !self.opt.low_cpu && q == 6 {
++                let from = self.aud0.max(self.turn0).max(self.pos - eou_win);
+                 if let Some(p) = self.m.eou(self.audio(from, self.pos), self.lang) {
+                     self.ev.push(Event::Eou { at: self.pos as f32 / SR as f32, p });
+                     if p > 0.5 {
+@@ -483,11 +519,21 @@ impl<'m> Session<'m> {
+                     }
+                 }
+             } else if head && q == 12 {
+-                // a "not done" at 0.24 s is asked again on the longer silence (still inside the head's 0-0.5 s)
++                // a "not done" at 0.24 s is asked again on the longer silence (still inside the head's 0-0.5 s);
++                // in low_cpu mode this is the single EOU check per pause, and its time counts toward `self.gap`
+                 let mut end = self.eou;
+                 if !end {
+-                    let from = self.aud0.max(self.turn0).max(self.pos - 30 * SR);
+-                    if let Some(p) = self.m.eou(self.audio(from, self.pos), self.lang) {
++                    let from = self.aud0.max(self.turn0).max(self.pos - eou_win);
++                    let t0 = if self.opt.low_cpu { self.now() } else { None };
++                    let x = self.audio(from, self.pos);
++                    if let Some(p) = self.m.eou(x, self.lang) {
++                        if self.opt.low_cpu {
++                            let secs = match (t0, self.now()) {
++                                (Some(a), Some(b)) => b - a,
++                                _ => x.len() as f64 / SR as f64 * self.opt.decode_rtf as f64,
++                            };
++                            self.gap += 3.0 * secs * SR as f64;
++                        }
+                         self.ev.push(Event::Eou { at: self.pos as f32 / SR as f32, p });
+                         end = p > 0.5;
+                         self.unfinished = !end;
+@@ -510,12 +556,13 @@ impl<'m> Session<'m> {
+         if self.stoks.len() > self.ntok {
+             self.full_dirty = true; // the stream heard something even if the VAD did not say so
+         }
+-        // at most ~1/3 of real time on re-decodes: the next one waits for 2x the audio the last one took to decode
++        // at most ~1/3 of real time on re-decodes (1/4 in low_cpu): the next one waits for 2x (3x) the audio the last one took
++        let refresh = if self.opt.low_cpu { REFRESH * 2 } else { REFRESH };
+         if self.full_dirty
+             && (self.pos - self.full_at) as f64 >= self.gap
+-            && (self.quiet >= PAUSE || self.pos - self.full_at >= REFRESH)
++            && (self.quiet >= PAUSE || self.pos - self.full_at >= refresh)
+         {
+-            self.redecode();
++            self.redecode(false);
+         }
+         self.display();
+     }

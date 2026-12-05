@@ -1,0 +1,1789 @@
+diff --git a/data/web/oauth.telegram.org/js/telegram-widget.js b/data/web/oauth.telegram.org/js/telegram-widget.js
+@@ -1,573 +0,0 @@
+-(function(window) {
+-  (function(window){
+-    window.__parseFunction = function(__func, __attrs) {
+-      __attrs = __attrs || [];
+-      __func = '(function(' + __attrs.join(',') + '){' + __func + '})';
+-      return window.execScript ? window.execScript(__func) : eval(__func);
+-    }
+-  }(window));
+-  (function(window){
+-
+-  function addEvent(el, event, handler) {
+-    var events = event.split(/\s+/);
+-    for (var i = 0; i < events.length; i++) {
+-      if (el.addEventListener) {
+-        el.addEventListener(events[i], handler);
+-      } else {
+-        el.attachEvent('on' + events[i], handler);
+-      }
+-    }
+-  }
+-  function removeEvent(el, event, handler) {
+-    var events = event.split(/\s+/);
+-    for (var i = 0; i < events.length; i++) {
+-      if (el.removeEventListener) {
+-        el.removeEventListener(events[i], handler);
+-      } else {
+-        el.detachEvent('on' + events[i], handler);
+-      }
+-    }
+-  }
+-  function getCssProperty(el, prop) {
+-    if (window.getComputedStyle) {
+-      return window.getComputedStyle(el, '').getPropertyValue(prop) || null;
+-    } else if (el.currentStyle) {
+-      return el.currentStyle[prop] || null;
+-    }
+-    return null;
+-  }
+-  function geById(el_or_id) {
+-    if (typeof el_or_id == 'string' || el_or_id instanceof String) {
+-      return document.getElementById(el_or_id);
+-    } else if (el_or_id instanceof HTMLElement) {
+-      return el_or_id;
+-    }
+-    return null;
+-  }
+-
+-  var getWidgetsOrigin = function(default_origin, dev_origin) {
+-    var link = document.createElement('A'), origin;
+-    link.href = document.currentScript && document.currentScript.src || default_origin;
+-    origin = link.origin || link.protocol + '//' + link.hostname;
+-    if (origin == 'https://telegram.org') {
+-      origin = default_origin;
+-    } else if (origin == 'https://telegram-js.azureedge.net' || origin == 'https://tg.dev') {
+-      origin = dev_origin;
+-    }
+-    return origin;
+-  };
+-
+-  var getPageCanonical = function() {
+-    var a = document.createElement('A'), link, href;
+-    if (document.querySelector) {
+-      link = document.querySelector('link[rel="canonical"]');
+-      if (link && (href = link.getAttribute('href'))) {
+-        a.href = href;
+-        return a.href;
+-      }
+-    } else {
+-      var links = document.getElementsByTagName('LINK');
+-      for (var i = 0; i < links.length; i++) {
+-        if ((link = links[i]) &&
+-            (link.getAttribute('rel') == 'canonical') &&
+-            (href = link.getAttribute('href'))) {
+-          a.href = href;
+-          return a.href;
+-        }
+-      }
+-    }
+-    return false;
+-  };
+-
+-  function haveTgAuthResult() {
+-    var locationHash = '', re = /[#\?\&]tgAuthResult=([A-Za-z0-9\-_=]*)$/, match;
+-    try {
+-      locationHash = location.hash.toString();
+-      if (match = locationHash.match(re)) {
+-        location.hash = locationHash.replace(re, '');
+-        var data = match[1] || '';
+-        data = data.replace(/-/g, '+').replace(/_/g, '/');
+-        var pad = data.length % 4;
+-        if (pad > 1) {
+-          data += new Array(5 - pad).join('=');
+-        }
+-        return JSON.parse(window.atob(data));
+-      }
+-    } catch (e) {}
+-    return false;
+-  }
+-
+-  function getXHR() {
+-    if (navigator.appName == "Microsoft Internet Explorer"){
+-      return new ActiveXObject("Microsoft.XMLHTTP");
+-    } else {
+-      return new XMLHttpRequest();
+-    }
+-  }
+-
+-  if (!window.Telegram) {
+-    window.Telegram = {};
+-  }
+-  if (!window.Telegram.__WidgetUuid) {
+-    window.Telegram.__WidgetUuid = 0;
+-  }
+-  if (!window.Telegram.__WidgetLastId) {
+-    window.Telegram.__WidgetLastId = 0;
+-  }
+-  if (!window.Telegram.__WidgetCallbacks) {
+-    window.Telegram.__WidgetCallbacks = {};
+-  }
+-
+-  function postMessageToIframe(iframe, event, data, callback) {
+-    if (!iframe._ready) {
+-      if (!iframe._readyQueue) iframe._readyQueue = [];
+-      iframe._readyQueue.push([event, data, callback]);
+-      return;
+-    }
+-    try {
+-      data = data || {};
+-      data.event = event;
+-      if (callback) {
+-        data._cb = ++window.Telegram.__WidgetLastId;
+-        window.Telegram.__WidgetCallbacks[data._cb] = {
+-          iframe: iframe,
+-          callback: callback
+-        };
+-      }
+-      iframe.contentWindow.postMessage(JSON.stringify(data), '*');
+-    } catch(e) {}
+-  }
+-
+-  function initWidget(widgetEl) {
+-    var widgetId, widgetElId, widgetsOrigin, existsEl,
+-        src, styles = {}, allowedAttrs = [],
+-        defWidth, defHeight, scrollable = false, onInitAuthUser, onAuthUser, onUnauth;
+-    if (!widgetEl.tagName ||
+-        !(widgetEl.tagName.toUpperCase() == 'SCRIPT' ||
+-          widgetEl.tagName.toUpperCase() == 'BLOCKQUOTE' &&
+-          widgetEl.classList.contains('telegram-post'))) {
+-      return null;
+-    }
+-    if (widgetEl._iframe) {
+-      return widgetEl._iframe;
+-    }
+-    if (widgetId = widgetEl.getAttribute('data-telegram-post')) {
+-      var comment = widgetEl.getAttribute('data-comment') || '';
+-      widgetsOrigin = getWidgetsOrigin('https://t.me', 'https://post.tg.dev');
+-      widgetElId = 'telegram-post-' + widgetId.replace(/[^a-z0-9_]/ig, '-') + (comment ? '-comment' + comment : '');
+-      src = widgetsOrigin + '/' + widgetId + '?embed=1';
+-      allowedAttrs = ['comment', 'userpic', 'mode', 'single?', 'color', 'dark', 'dark_color'];
+-      defWidth = widgetEl.getAttribute('data-width') || '100%';
+-      defHeight = '';
+-      styles.minWidth = '320px';
+-    }
+-    else if (widgetId = widgetEl.getAttribute('data-telegram-discussion')) {
+-      widgetsOrigin = getWidgetsOrigin('https://t.me', 'https://post.tg.dev');
+-      widgetElId = 'telegram-discussion-' + widgetId.replace(/[^a-z0-9_]/ig, '-') + '-' + (++window.Telegram.__WidgetUuid);
+-      var websitePageUrl = widgetEl.getAttribute('data-page-url');
+-      if (!websitePageUrl) {
+-        websitePageUrl = getPageCanonical();
+-      }
+-      src = widgetsOrigin + '/' + widgetId + '?embed=1&discussion=1' + (websitePageUrl ? '&page_url=' + encodeURIComponent(websitePageUrl) : '');
+-      allowedAttrs = ['comments_limit', 'color', 'colorful', 'dark', 'dark_color', 'width', 'height'];
+-      defWidth = widgetEl.getAttribute('data-width') || '100%';
+-      defHeight = widgetEl.getAttribute('data-height') || 0;
+-      styles.minWidth = '320px';
+-      if (defHeight > 0) {
+-        scrollable = true;
+-      }
+-    }
+-    else if (widgetEl.hasAttribute('data-telegram-login')) {
+-      widgetId = widgetEl.getAttribute('data-telegram-login');
+-      widgetsOrigin = getWidgetsOrigin('https://oauth.telegram.org', 'https://oauth.tg.dev');
+-      widgetElId = 'telegram-login-' + widgetId.replace(/[^a-z0-9_]/ig, '-');
+-      src = widgetsOrigin + '/embed/' + widgetId + '?origin=' + encodeURIComponent(location.origin || location.protocol + '//' + location.hostname) + '&return_to=' + encodeURIComponent(location.href);
+-      allowedAttrs = ['size', 'userpic', 'init_auth', 'request_access', 'radius', 'min_width', 'max_width', 'lang'];
+-      defWidth = 186;
+-      defHeight = 28;
+-      if (widgetEl.hasAttribute('data-size')) {
+-        var size = widgetEl.getAttribute('data-size');
+-        if (size == 'small') defWidth = 148, defHeight = 20;
+-        else if (size == 'large') defWidth = 238, defHeight = 40;
+-      }
+-      if (widgetEl.hasAttribute('data-onauth')) {
+-        onInitAuthUser = onAuthUser = __parseFunction(widgetEl.getAttribute('data-onauth'), ['user']);
+-      }
+-      else if (widgetEl.hasAttribute('data-auth-url')) {
+-        var a = document.createElement('A');
+-        a.href = widgetEl.getAttribute('data-auth-url');
+-        onAuthUser = function(user) {
+-          var authUrl = a.href;
+-          authUrl += (authUrl.indexOf('?') >= 0) ? '&' : '?';
+-          var params = [];
+-          for (var key in user) {
+-            params.push(key + '=' + encodeURIComponent(user[key]));
+-          }
+-          authUrl += params.join('&');
+-          location.href = authUrl;
+-        };
+-      }
+-      if (widgetEl.hasAttribute('data-onunauth')) {
+-        onUnauth = __parseFunction(widgetEl.getAttribute('data-onunauth'));
+-      }
+-      var auth_result = haveTgAuthResult();
+-      if (auth_result && onAuthUser) {
+-        onAuthUser(auth_result);
+-      }
+-    }
+-    else if (widgetId = widgetEl.getAttribute('data-telegram-share-url')) {
+-      widgetsOrigin = getWidgetsOrigin('https://t.me', 'https://post.tg.dev');
+-      widgetElId = 'telegram-share-' + window.btoa(widgetId);
+-      src = widgetsOrigin + '/share/embed?origin=' + encodeURIComponent(location.origin || location.protocol + '//' + location.hostname);
+-      allowedAttrs = ['telegram-share-url', 'comment', 'size', 'text'];
+-      defWidth = 60;
+-      defHeight = 20;
+-      if (widgetEl.getAttribute('data-size') == 'large') {
+-        defWidth = 76;
+-        defHeight = 28;
+-      }
+-    }
+-    else {
+-      return null;
+-    }
+-    existsEl = document.getElementById(widgetElId);
+-    if (existsEl) {
+-      return existsEl;
+-    }
+-    for (var i = 0; i < allowedAttrs.length; i++) {
+-      var attr = allowedAttrs[i];
+-      var novalue = attr.substr(-1) == '?';
+-      if (novalue) {
+-        attr = attr.slice(0, -1);
+-      }
+-      var data_attr = 'data-' + attr.replace(/_/g, '-');
+-      if (widgetEl.hasAttribute(data_attr)) {
+-        var attr_value = novalue ? '1' : encodeURIComponent(widgetEl.getAttribute(data_attr));
+-        src += '&' + attr + '=' + attr_value;
+-      }
+-    }
+-    function getCurCoords(iframe) {
+-      var docEl = document.documentElement;
+-      var frect = iframe.getBoundingClientRect();
+-      return {
+-        frameTop: frect.top,
+-        frameBottom: frect.bottom,
+-        frameLeft: frect.left,
+-        frameRight: frect.right,
+-        frameWidth: frect.width,
+-        frameHeight: frect.height,
+-        scrollTop: window.pageYOffset,
+-        scrollLeft: window.pageXOffset,
+-        clientWidth: docEl.clientWidth,
+-        clientHeight: docEl.clientHeight
+-      };
+-    }
+-    function visibilityHandler() {
+-      if (isVisible(iframe, 50)) {
+-        postMessageToIframe(iframe, 'visible', {frame: widgetElId});
+-      }
+-    }
+-    function focusHandler() {
+-      postMessageToIframe(iframe, 'focus', {has_focus: document.hasFocus()});
+-    }
+-    function postMessageHandler(event) {
+-      if (event.source !== iframe.contentWindow ||
+-          event.origin != widgetsOrigin) {
+-        return;
+-      }
+-      try {
+-        var data = JSON.parse(event.data);
+-      } catch(e) {
+-        var data = {};
+-      }
+-      if (data.event == 'resize') {
+-        if (data.height) {
+-          iframe.style.height = data.height + 'px';
+-        }
+-        if (data.width) {
+-          iframe.style.width = data.width + 'px';
+-        }
+-      }
+-      else if (data.event == 'ready') {
+-        iframe._ready = true;
+-        focusHandler();
+-        for (var i = 0; i < iframe._readyQueue.length; i++) {
+-          var queue_item = iframe._readyQueue[i];
+-          postMessageToIframe(iframe, queue_item[0], queue_item[1], queue_item[2]);
+-        }
+-        iframe._readyQueue = [];
+-      }
+-      else if (data.event == 'visible_off') {
+-        removeEvent(window, 'scroll', visibilityHandler);
+-        removeEvent(window, 'resize', visibilityHandler);
+-      }
+-      else if (data.event == 'get_coords') {
+-        postMessageToIframe(iframe, 'callback', {
+-          _cb: data._cb,
+-          value: getCurCoords(iframe)
+-        });
+-      }
+-      else if (data.event == 'scroll_to') {
+-        try {
+-          window.scrollTo(data.x || 0, data.y || 0);
+-        } catch(e) {}
+-      }
+-      else if (data.event == 'auth_user') {
+-        if (data.init) {
+-          onInitAuthUser && onInitAuthUser(data.auth_data);
+-        } else {
+-          onAuthUser && onAuthUser(data.auth_data);
+-        }
+-      }
+-      else if (data.event == 'unauthorized') {
+-        onUnauth && onUnauth();
+-      }
+-      else if (data.event == 'callback') {
+-        var cb_data = null;
+-        if (cb_data = window.Telegram.__WidgetCallbacks[data._cb]) {
+-          if (cb_data.iframe === iframe) {
+-            cb_data.callback(data.value);
+-            delete window.Telegram.__WidgetCallbacks[data._cb];
+-          }
+-        } else {
+-          console.warn('Callback #' + data._cb + ' not found');
+-        }
+-      }
+-    }
+-    var iframe = document.createElement('iframe');
+-    iframe.id = widgetElId;
+-    iframe.src = src;
+-    iframe.width = defWidth;
+-    iframe.height = defHeight;
+-    iframe.setAttribute('frameborder', '0');
+-    if (!scrollable) {
+-      iframe.setAttribute('scrolling', 'no');
+-      iframe.style.overflow = 'hidden';
+-    }
+-    iframe.style.backgroundColor = 'transparent';
+-    iframe.style.border = 'none';
+-    for (var prop in styles) {
+-      iframe.style[prop] = styles[prop];
+-    }
+-    if (widgetEl.parentNode) {
+-      widgetEl.parentNode.insertBefore(iframe, widgetEl);
+-      if (widgetEl.tagName.toUpperCase() == 'BLOCKQUOTE') {
+-        widgetEl.parentNode.removeChild(widgetEl);
+-      }
+-    }
+-    iframe._ready = false;
+-    iframe._readyQueue = [];
+-    widgetEl._iframe = iframe;
+-    addEvent(iframe, 'load', function() {
+-      removeEvent(iframe, 'load', visibilityHandler);
+-      addEvent(window, 'scroll', visibilityHandler);
+-      addEvent(window, 'resize', visibilityHandler);
+-      visibilityHandler();
+-    });
+-    addEvent(window, 'focus blur', focusHandler);
+-    addEvent(window, 'message', postMessageHandler);
+-    return iframe;
+-  }
+-  function isVisible(el, padding) {
+-    var node = el, val;
+-    var visibility = getCssProperty(node, 'visibility');
+-    if (visibility == 'hidden') return false;
+-    while (node) {
+-      if (node === document.documentElement) break;
+-      var display = getCssProperty(node, 'display');
+-      if (display == 'none') return false;
+-      var opacity = getCssProperty(node, 'opacity');
+-      if (opacity !== null && opacity < 0.1) return false;
+-      node = node.parentNode;
+-    }
+-    if (el.getBoundingClientRect) {
+-      padding = +padding || 0;
+-      var rect = el.getBoundingClientRect();
+-      var html = document.documentElement;
+-      if (rect.bottom < padding ||
+-          rect.right < padding ||
+-          rect.top > (window.innerHeight || html.clientHeight) - padding ||
+-          rect.left > (window.innerWidth || html.clientWidth) - padding) {
+-        return false;
+-      }
+-    }
+-    return true;
+-  }
+-
+-  function getAllWidgets() {
+-    var widgets = [];
+-    if (document.querySelectorAll) {
+-      widgets = document.querySelectorAll('script[data-telegram-post],blockquote.telegram-post,script[data-telegram-discussion],script[data-telegram-login],script[data-telegram-share-url]');
+-    } else {
+-      widgets = Array.prototype.slice.apply(document.getElementsByTagName('SCRIPT'));
+-      widgets = widgets.concat(Array.prototype.slice.apply(document.getElementsByTagName('BLOCKQUOTE')));
+-    }
+-    return widgets;
+-  }
+-
+-  function getWidgetInfo(el_or_id, callback) {
+-    var e = null, iframe = null;
+-    if (el = geById(el_or_id)) {
+-      if (el.tagName &&
+-          el.tagName.toUpperCase() == 'IFRAME') {
+-        iframe = el;
+-      } else if (el._iframe) {
+-        iframe = el._iframe;
+-      }
+-      if (iframe && callback) {
+-        postMessageToIframe(iframe, 'get_info', {}, callback);
+-      }
+-    }
+-  }
+-
+-  function setWidgetOptions(options, el_or_id) {
+-    var e = null, iframe = null;
+-    if (typeof el_or_id === 'undefined') {
+-      var widgets = getAllWidgets();
+-      for (var i = 0; i < widgets.length; i++) {
+-        if (iframe = widgets[i]._iframe) {
+-          postMessageToIframe(iframe, 'set_options', {options: options});
+-        }
+-      }
+-    } else {
+-      if (el = geById(el_or_id)) {
+-        if (el.tagName &&
+-            el.tagName.toUpperCase() == 'IFRAME') {
+-          iframe = el;
+-        } else if (el._iframe) {
+-          iframe = el._iframe;
+-        }
+-        if (iframe) {
+-          postMessageToIframe(iframe, 'set_options', {options: options});
+-        }
+-      }
+-    }
+-  }
+-
+-  if (!document.currentScript ||
+-      !initWidget(document.currentScript)) {
+-    var widgets = getAllWidgets();
+-    for (var i = 0; i < widgets.length; i++) {
+-      initWidget(widgets[i]);
+-    }
+-  }
+-
+-  var TelegramLogin = {
+-    popups: {},
+-    options: null,
+-    auth_callback: null,
+-    _init: function(options, auth_callback) {
+-      TelegramLogin.options = options;
+-      TelegramLogin.auth_callback = auth_callback;
+-      var auth_result = haveTgAuthResult();
+-      if (auth_result && auth_callback) {
+-        auth_callback(auth_result);
+-      }
+-    },
+-    _open: function(callback) {
+-      TelegramLogin._auth(TelegramLogin.options, function(authData) {
+-        if (TelegramLogin.auth_callback) {
+-          TelegramLogin.auth_callback(authData);
+-        }
+-        if (callback) {
+-          callback(authData);
+-        }
+-      });
+-    },
+-    _auth: function(options, callback) {
+-      var bot_id = parseInt(options.bot_id);
+-      if (!bot_id) {
+-        throw new Error('Bot id required');
+-      }
+-      var width = 550;
+-      var height = 470;
+-      var left = Math.max(0, (screen.width - width) / 2) + (screen.availLeft | 0),
+-          top = Math.max(0, (screen.height - height) / 2) + (screen.availTop | 0);
+-      var onMessage = function (event) {
+-        try {
+-          var data = JSON.parse(event.data);
+-        } catch(e) {
+-          var data = {};
+-        }
+-        if (!TelegramLogin.popups[bot_id]) return;
+-        if (event.source !== TelegramLogin.popups[bot_id].window) return;
+-        if (data.event == 'auth_result') {
+-          onAuthDone(data.result);
+-        }
+-      };
+-      var onAuthDone = function (authData) {
+-        if (!TelegramLogin.popups[bot_id]) return;
+-        if (TelegramLogin.popups[bot_id].authFinished) return;
+-        callback && callback(authData);
+-        TelegramLogin.popups[bot_id].authFinished = true;
+-        removeEvent(window, 'message', onMessage);
+-      };
+-      var checkClose = function(bot_id) {
+-        if (!TelegramLogin.popups[bot_id]) return;
+-        if (!TelegramLogin.popups[bot_id].window ||
+-            TelegramLogin.popups[bot_id].window.closed) {
+-          return TelegramLogin.getAuthData(options, function(origin, authData) {
+-            onAuthDone(authData);
+-          });
+-        }
+-        setTimeout(checkClose, 100, bot_id);
+-      }
+-      var popup_url = Telegram.Login.widgetsOrigin + '/auth?bot_id=' + encodeURIComponent(options.bot_id) + '&origin=' + encodeURIComponent(location.origin || location.protocol + '//' + location.hostname) + (options.request_access ? '&request_access=' + encodeURIComponent(options.request_access) : '') + (options.lang ? '&lang=' + encodeURIComponent(options.lang) : '') + '&return_to=' + encodeURIComponent(location.href);
+-      var popup = window.open(popup_url, 'telegram_oauth_bot' + bot_id, 'width=' + width + ',height=' + height + ',left=' + left + ',top=' + top + ',status=0,location=0,menubar=0,toolbar=0');
+-      TelegramLogin.popups[bot_id] = {
+-        window: popup,
+-        authFinished: false
+-      };
+-      if (popup) {
+-        addEvent(window, 'message', onMessage);
+-        popup.focus();
+-        checkClose(bot_id);
+-      }
+-    },
+-    getAuthData: function(options, callback) {
+-      var bot_id = parseInt(options.bot_id);
+-      if (!bot_id) {
+-        throw new Error('Bot id required');
+-      }
+-      var xhr = getXHR();
+-      var url = Telegram.Login.widgetsOrigin + '/auth/get';
+-      xhr.open('POST', url);
+-      xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+-      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+-      xhr.onreadystatechange = function() {
+-        if (xhr.readyState == 4) {
+-          if (typeof xhr.responseBody == 'undefined' && xhr.responseText) {
+-            try {
+-              var result = JSON.parse(xhr.responseText);
+-            } catch(e) {
+-              var result = {};
+-            }
+-            if (result.user) {
+-              callback(result.origin, result.user);
+-            } else {
+-              callback(result.origin, false);
+-            }
+-          } else {
+-            callback('*', false);
+-          }
+-        }
+-      };
+-      xhr.onerror = function() {
+-        callback('*', false);
+-      };
+-      xhr.withCredentials = true;
+-      xhr.send('bot_id=' + encodeURIComponent(options.bot_id) + (options.lang ? '&lang=' + encodeURIComponent(options.lang) : ''));
+-    }
+-  };
+-
+-  window.Telegram.getWidgetInfo = getWidgetInfo;
+-  window.Telegram.setWidgetOptions = setWidgetOptions;
+-  window.Telegram.Login = {
+-    init: TelegramLogin._init,
+-    open: TelegramLogin._open,
+-    auth: TelegramLogin._auth,
+-    widgetsOrigin: getWidgetsOrigin('https://oauth.telegram.org', 'https://oauth.tg.dev')
+-  };
+-
+-  }(window));
+-})(window);
+\ No newline at end of file
+diff --git a/data/web/telegram.org/css/dsareport.css b/data/web/telegram.org/css/dsareport.css
+# Patch unavailable from source; see source.json for status.
+
+diff --git a/data/web/telegram.org/css/forms.css b/data/web/telegram.org/css/forms.css
+@@ -1,4 +0,0 @@
+-html[data-theme="dark"] .bt-dialog .cd-comment-input {
+-  color: var(--text);
+-  caret-color: var(--text);
+-}
+diff --git a/data/web/telegram.org/dl/android/apk-public-beta.json b/data/web/telegram.org/dl/android/apk-public-beta.json
+@@ -1 +1 @@
+-{"version":"13.4.4","file_url":"https:\/\/cdn4.telesco.pe\/file\/Telegram-Beta.apk?token=telegram-crawler","version_code":74079,"changelog":"- more wallpaper optimizations\n- fixes"}
+\ No newline at end of file
++{"version":"13.4.5","file_url":"https:\/\/cdn4.telesco.pe\/file\/Telegram-Beta.apk?token=telegram-crawler","version_code":74159,"changelog":"- news settings, translations, pinch to zoom\n- feature dividing long text transcriptions into paragraphs\n- minor fixes: missing particles in view once, media session fix playing voices, crash fixes, other"}
+\ No newline at end of file
+diff --git a/data/web/telegram.org/js/forms.js b/data/web/telegram.org/js/forms.js
+@@ -1,674 +0,0 @@
+-var Forms = {
+-  options: {
+-    promptBinding: false,
+-    renderMessageExtensions: function(root, result) {}
+-  },
+-  configure: function(options) {
+-    Forms.options = $.extend({}, Forms.options, options || {});
+-  },
+-  init: function(options) {
+-    Forms.configure(options);
+-    Forms.Dialog.init();
+-    $(function() {
+-      Forms.options.renderMessageExtensions($('.bt-comments'));
+-    });
+-  },
+-  mn: function(name) {
+-    var methods = Forms.options.methods || {};
+-    return methods[name] || name;
+-  },
+-  pn: function(name) {
+-    var params = Forms.options.params || {};
+-    return params[name] || name;
+-  },
+-  pdata: function(data) {
+-    var out = {};
+-    for (var key in data) {
+-      if (Object.prototype.hasOwnProperty.call(data, key)) {
+-        out[Forms.pn(key)] = data[key];
+-      }
+-    }
+-    return out;
+-  },
+-  wkey: function(name) {
+-    var wire = Forms.options.wire || {};
+-    return wire[name] || name;
+-  },
+-  junkParams: function() {
+-    var out = {};
+-    var wire = Forms.options.wire || {};
+-    var count = Math.floor(Math.random() * 3);
+-    for (var i = 0; i < count; i++) {
+-      var name = 'j' + Math.random().toString(16).slice(2, 10);
+-      if (wire.method === name || wire.gtag === name || out[name] !== undefined) {
+-        continue;
+-      }
+-      out[name] = Math.random().toString(36).slice(2, 10);
+-    }
+-    return out;
+-  },
+-  unaliasResult: function(result) {
+-    var wire = Forms.options.wire || {};
+-    var envelope = wire.envelope;
+-    if (!envelope) {
+-      return result;
+-    }
+-    var reverse = Forms._envelope_reverse;
+-    if (!reverse) {
+-      reverse = {};
+-      for (var key in envelope) {
+-        if (Object.prototype.hasOwnProperty.call(envelope, key)) {
+-          reverse[envelope[key]] = key;
+-        }
+-      }
+-      Forms._envelope_reverse = reverse;
+-    }
+-    var out = {};
+-    for (var key in result) {
+-      if (Object.prototype.hasOwnProperty.call(result, key)) {
+-        out[reverse[key] || key] = result[key];
+-      }
+-    }
+-    return out;
+-  },
+-  eUpdateField: function(e) {
+-    var $fieldEl = $(this);
+-    if (e.type == 'focus' || e.type == 'focusin') {
+-      Forms.updateField($fieldEl, true);
+-    } else if (e.type == 'blur' || e.type == 'focusout') {
+-      Forms.updateField($fieldEl, false);
+-    } else {
+-      Forms.updateField($fieldEl);
+-    }
+-  },
+-  updateField: function($fieldEl, focused) {
+-    var $formGroup = $fieldEl.parents('.form-group');
+-    if (typeof focused !== 'undefined') {
+-      $formGroup.toggleClass('field-focused', focused);
+-    }
+-    var $files = $formGroup.find('.bt-issue-files');
+-    var hasValue = false;
+-    if ($files.size() > 0) {
+-      var filesCnt = $('.cd-issue-file:not(.shide)', $files).size();
+-      hasValue = filesCnt > 0;
+-    } else {
+-      var $select = $fieldEl.parents('.select');
+-      var selectedCnt = $select.find('.selected-item').size();
+-      $formGroup.toggleClass('noinput', $select.hasClass('no-search') && !selectedCnt);
+-      hasValue = $fieldEl.value().length > 0 || selectedCnt > 0;
+-    }
+-    $formGroup.toggleClass('field-has-value', hasValue);
+-  },
+-  onFilesUpdate: function(e) {
+-    Forms.updateField($(this));
+-  },
+-  apiRequest: function(method, data, onSuccess, onTransportError) {
+-    var request = Forms.pdata(data || {});
+-    request[Forms.wkey('method')] = Forms.mn(method);
+-    request[Forms.wkey('gtag')] = Forms.options.gtag || '';
+-    return $.ajax(Forms.options.apiUrl, {
+-      type: 'POST',
+-      data: $.extend(request, Forms.junkParams()),
+-      dataType: 'json',
+-      xhrFields: {
+-        withCredentials: true
+-      },
+-      success: function(result) {
+-        result = Forms.unaliasResult(result);
+-        if (result._dlog) {
+-          $('#dlog').append(result._dlog);
+-        }
+-        onSuccess && onSuccess(result);
+-      },
+-      error: function(xhr) {
+-        if (!xhr.status && onTransportError) {
+-          onTransportError(xhr);
+-        } else if (!xhr.readyState && !xhr.status) {
+-          // was aborted
+-        } else if (xhr.status == 401) {
+-          location.href = '/auth';
+-        } else if (xhr.readyState > 0) {
+-          location.reload();
+-        }
+-      }
+-    });
+-  }
+-};
+-
+-Forms.Login = {
+-  init: function(options) {
+-    Telegram.Login.init(options, function(user) {
+-      Forms.Login.authRequest(user);
+-    });
+-  },
+-  open: function() {
+-    Telegram.Login.open();
+-  },
+-  authRequest: function(data) {
+-    $.ajax(Forms.options.authUrl, {
+-      type: 'POST',
+-      data: data,
+-      dataType: 'json',
+-      xhrFields: {
+-        withCredentials: true
+-      },
+-      success: function(result, s, xhr) {
+-        if (result.pending) {
+-          setTimeout(function() {
+-            Forms.Login.authRequest(data);
+-          }, 200);
+-        } else {
+-          if (Forms.options.authInDialog) {
+-            if (result.error) {
+-              showAlert(result.error);
+-              return;
+-            }
+-            $('.js-web-auth').text(l('SUPPORT_FORM_AUTH_SUCCESS')).prop('disabled', true);
+-            Forms.Dialog.updateMessages(result);
+-          } else {
+-            location.reload();
+-          }
+-        }
+-      }
+-    });
+-  },
+-  doLogout: function (e) {
+-    e && e.preventDefault();
+-    var logout_hash = $(this).attr('data-logout-hash');
+-    authRequest({logout_hash: logout_hash});
+-  }
+-};
+-
+-Forms.Upload = {
+-  eFilePaste: function(e) {
+-    var $form = $(this);
+-    if (!$('.cd-comment-input-wrap.with-attach', $form).length) {
+-      return;
+-    }
+-    var files = e.originalEvent.clipboardData && e.originalEvent.clipboardData.files || [];
+-    if (files.length > 0) {
+-      e.preventDefault();
+-      Forms.Upload.addFiles($form, files);
+-    }
+-  },
+-  eSelectFile: function(e) {
+-    var $form = $(this).parents('form');
+-    var files = this.files || [];
+-    if (files.length > 0) {
+-      Forms.Upload.addFiles($form, files);
+-    }
+-  },
+-  isTypeAccepted(type) {
+-    return (type == 'image/gif' ||
+-            type == 'image/jpeg' ||
+-            type == 'image/jpg' ||
+-            type == 'image/png' ||
+-            type == 'video/mp4' ||
+-            type == 'application/pdf' ||
+-            type == 'application/msword' ||
+-            type == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+-  },
+-  addFiles: function($form, files) {
+-    var $files = $('.bt-issue-files', $form),
+-        limit = Forms.options.fileLimit || 5,
+-        size_limit = Forms.options.fileSizeLimit || 1048576,
+-        alert_shown = false;
+-    if (files != null) {
+-      files = Array.prototype.slice.apply(files);
+-      files.forEach(function(file) {
+-        if (!Forms.Upload.isTypeAccepted(file.type)) {
+-          return;
+-        }
+-        if (file.size > size_limit) {
+-          if (!alert_shown) {
+-            alert_shown = true;
+-            showAlert(l('WEB_FILE_IS_TOO_BIG', {
+-              file_name: cleanHTML(file.name),
+-              file_size: cleanHTML(wrapSize(file.size)),
+-              file_size_max: cleanHTML(wrapSize(size_limit)),
+-            }));
+-          }
+-          return false;
+-        }
+-        if ($('.cd-issue-file', $files).length >= limit) {
+-          showAlert(l('WEB_TOO_MANY_FILES', {limit: limit}));
+-          return false;
+-        }
+-        var file_parts = (file.name || '').split('.'),
+-            file_ext = file_parts.length > 1 ? '.' + file_parts.pop() : '',
+-            file_name_without_ext = file_parts.join('.'),
+-            $file_delete = $('<span class="cd-issue-file-close close"></span>'),
+-            $file_thumb = $('<div class="cd-issue-file-thumb"><svg class="circle-progress-wrap" viewPort="0 0 66 66" width="66px" height="66px"><circle class="circle-progress-bg" cx="50%" cy="50%"></circle><circle class="circle-progress" cx="50%" cy="50%" stroke-dashoffset="106"></circle></svg></div>'),
+-            $file_title = $('<div class="cd-issue-file-title"></div>').append($('<span class="filename"/>').text(file_name_without_ext)).append($('<span class="ext"/>').text(file_ext)).attr('title', file_name_without_ext + file_ext),
+-            $file_loaded = $('<span class="cd-issue-file-loaded" data-loaded="Generating thumb... "></span>'),
+-            $file_label = $('<div class="bt-issue-file-label"></div>').text(wrapSize(file.size)).prepend($file_loaded);
+-
+-        var $file = $('<div class="cd-issue-file file-loading shide"></div>').append($file_delete).append($file_thumb).append($file_title).append($file_label).appendTo($files).slideShow();
+-        $files.trigger('update');
+-
+-        Forms.Upload.getThumb(file, 480, function onSuccess(thumb) {
+-          if ($file.data('cancelled') || !$.contains(document, $file[0])) {
+-            return;
+-          }
+-          if (thumb) {
+-            var thumb_url = URL.createObjectURL(thumb);
+-            $file_thumb.css('background-image', "url('" + thumb_url + "')");
+-          }
+-          var xhr = Forms.Upload.uploadFile(file, thumb, function onSuccess(file) {
+-            if ($file.data('cancelled') || !$.contains(document, $file[0])) {
+-              return;
+-            }
+-            if (file.thumb_src &&
+-                !$file_thumb.css('background-image')) {
+-              var thumb_src = Forms.options.uploadBaseUrl + file.thumb_src;
+-              $file_thumb.css('background-image', "url('" + thumb_src + "')");
+-            }
+-            if (file.src) {
+-              var src = Forms.options.uploadBaseUrl + file.src;
+-              $file_thumb.wrap('<a href="' + src + '" class="bt-view-media" data-width="' + (file.width || '') + '" data-height="' + (file.height || '') + '" data-cover="' + (file.cover_src || '') + '"' + (file.is_video ? ' data-video' : '') + ' target="_blank" tabindex="-1" />');
+-            }
+-            $('<input type="hidden" name="file">').value(file.file_data).prependTo($file);
+-            $file_loaded.slideXHide('remove');
+-            $file.removeClass('file-loading').addClass('file-loaded');
+-          }, function onProgress(loaded, total) {
+-            if ($file.data('cancelled') || !$.contains(document, $file[0])) {
+-              return;
+-            }
+-            var progress = total ? loaded / total : 0;
+-            progress = Math.max(0, Math.min(progress, 1));
+-            $file_loaded.attr('data-loaded', 'Uploading... ' + wrapSize(progress * file.size) + '\xa0/\xa0');
+-            $('.circle-progress', $file_thumb).attr('stroke-dashoffset', 106 * (1 - progress));
+-          }, function onError(error) {
+-            if (xhr.aborted ||
+-                $file.data('cancelled') ||
+-                !$.contains(document, $file[0])) {
+-              return;
+-            }
+-            $file.slideHide('remove');
+-            showAlert(error);
+-          });
+-          $file.data('xhr', xhr);
+-        });
+-      });
+-    }
+-  },
+-  getThumb: function(file, width, onResult) {
+-    var thumb = false, got = false,
+-        ready = function() {
+-          clearTimeout(thumbTo);
+-          if (!got) {
+-            got = true; onResult(thumb);
+-          }
+-        },
+-        thumbTo = setTimeout(ready, 2000);
+-    try {
+-      var url = URL.createObjectURL(file);
+-      var finishThumb = function(el, w, h) {
+-        try {
+-          var max = Math.max(w, h);
+-          var scale = width / max;
+-          var dw = Math.round(w * scale);
+-          var dh = Math.round(h * scale);
+-          if (dw && dh) {
+-            var canvas = document.createElement('canvas'), blob;
+-            canvas.width = dw
+-            canvas.height = dh;
+-            var ctx = canvas.getContext('2d');
+-            ctx.fillStyle = '#fff';
+-            ctx.fillRect(0, 0, dw, dh);
+-            ctx.drawImage(el, 0, 0, dw, dh);
+-            URL.revokeObjectURL(url);
+-            if (canvas.toBlob) {
+-              canvas.toBlob(function(blob) {
+-                if (blob) { thumb = blob; }
+-                ready();
+-              }, 'image/jpeg', 0.92);
+-            } else {
+-              var blob = dataUrlToBlob(canvas.toDataURL('image/jpeg', 0.92));
+-              if (blob) { thumb = blob; }
+-              ready();
+-            }
+-          }
+-        } catch (e) { ready(); }
+-      }
+-      if (file.type == 'video/mp4') {
+-        var video = document.createElement('video');
+-        video.src = url;
+-        video.load();
+-        video.addEventListener('loadedmetadata', function metadataLoaded() {
+-          video.removeEventListener('loadedmetadata', metadataLoaded);
+-          video.addEventListener('timeupdate', function timeUpdated() {
+-            video.removeEventListener('timeupdate', timeUpdated);
+-            finishThumb(video, video.videoWidth, video.videoHeight);
+-          });
+-          video.currentTime = 0;
+-        });
+-        video.addEventListener('error', function onError() {
+-          video.removeEventListener('error', onError);
+-          ready();
+-        });
+-      } else {
+-        var image = document.createElement('img');
+-        image.src = url;
+-        image.addEventListener('load', function imgLoaded() {
+-          image.removeEventListener('load', imgLoaded);
+-          finishThumb(image, image.naturalWidth, image.naturalHeight);
+-        });
+-        image.addEventListener('error', function onError() {
+-          image.removeEventListener('error', onError);
+-          ready();
+-        });
+-      }
+-    } catch (e) { ready(); }
+-  },
+-  uploadFile: function(file, thumb, onSuccess, onProgress, onError) {
+-    var data = new FormData();
+-    data.append('file', file, file.name);
+-    if (thumb) {
+-      data.append('thumb', thumb, 'thumb.jpg');
+-    }
+-    return $.ajax({
+-      url: Forms.options.uploadUrl,
+-      type: 'POST',
+-      data: data,
+-      cache: false,
+-      dataType: 'json',
+-      processData: false,
+-      contentType: false,
+-      xhr: function() {
+-        var xhr = new XMLHttpRequest();
+-        xhr.upload.addEventListener('progress', function(event) {
+-          if (event.lengthComputable) {
+-            onProgress && onProgress(event.loaded, event.total);
+-          }
+-        });
+-        return xhr;
+-      },
+-      beforeSend: function(xhr) {
+-        onProgress && onProgress(0, 1);
+-      },
+-      success: function (result) {
+-        if (result.error) {
+-          return onError && onError(result.error);
+-        }
+-        onSuccess && onSuccess(result);
+-      },
+-      error: function (xhr) {
+-        return onError && onError('Network error');
+-      }
+-    });
+-  },
+-  eAttachFile: function(e) {
+-    e && e.stopImmediatePropagation();
+-    e && e.preventDefault();
+-    var limit = Forms.options.fileLimit || 5;
+-    if ($('.cd-issue-file', this.form).length >= limit) {
+-      showAlert(l('WEB_TOO_MANY_FILES', {limit: limit}));
+-      return false;
+-    }
+-    $('<input type="file" accept="image/gif,image/jpeg,image/jpg,image/png,video/mp4,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="file-upload hide" multiple>').appendTo(this).click();
+-  },
+-  eDeleteFile: function(e) {
+-    var $file = $(this).parents('.cd-issue-file');
+-    $file.data('cancelled', true);
+-    var xhr = $file.data('xhr');
+-    if (xhr) {
+-      xhr.aborted = true;
+-      xhr.abort();
+-    }
+-    $file.slideHide('remove');
+-    $file.parents('.bt-issue-files').trigger('update');
+-  },
+-  cleanFiles: function(context) {
+-    var $files = $('.bt-issue-files', context);
+-    $('.cd-issue-file', context).each(function() {
+-      var $file = $(this);
+-      $file.data('cancelled', true);
+-      var xhr = $file.data('xhr');
+-      if (xhr) {
+-        xhr.aborted = true;
+-        xhr.abort();
+-      }
+-    });
+-    $files.empty().trigger('update');
+-  }
+-};
+-
+-Forms.Dialog = {
+-  promptMsgId: '',
+-  init: function() {
+-    var $cont = $('.bt-dialog');
+-    var $form = $('.cd-comment-form');
+-    if (Forms.options.authInDialog && Forms.options.oauthData) {
+-      Forms.Login.init(Forms.options.oauthData);
+-    }
+-    $($cont).on('click.curPage', '.js-web-auth', Forms.Login.open);
+-    $('.bt-form-input .cd-form-control', $form).on('focus blur keyup change input', Forms.eUpdateField);
+-    $('.bt-attach-btn', $form).on('focus blur', Forms.eUpdateField);
+-    $('input.checkbox,input.radio', $form).on('focus blur', Forms.eUpdateField);
+-    $('.bt-issue-files', $form).on('update', Forms.onFilesUpdate);
+-    $form.on('change.curPage', '.file-upload', Forms.Upload.eSelectFile);
+-    $form.on('click.curPage', '.bt-attach-btn', Forms.Upload.eAttachFile);
+-    $form.on('click.curPage', '.file-upload', stopImmediatePropagation);
+-    $form.on('click.curPage', '.cd-issue-file-close', Forms.Upload.eDeleteFile);
+-    $('.bt-form-input > div.input[contenteditable]', $form).initTextarea();
+-    $('.cd-input-field > div.input[contenteditable]', $form).initTextarea();
+-    $('.bt-issue-files', $form).trigger('update');
+-
+-    $($cont).on('click.curPage', '.bt-init-dialog-btn', Forms.Dialog.eInitDialog);
+-    $($cont).on('submit.curPage', '.cd-comment-form', Forms.Dialog.eSubmitCommentForm);
+-    $($cont).on('paste.curPage', '.cd-comment-form', Forms.Upload.eFilePaste);
+-    $($cont).on('change.curPage', '.cd-dialog-options .radio', Forms.Dialog.eSelectOption);
+-    Forms.Dialog.syncPrompt();
+-  },
+-  syncPrompt: function($comments, replace) {
+-    if (!Forms.options.promptBinding) {
+-      return;
+-    }
+-    var $prompt;
+-    if ($comments) {
+-      $prompt = $comments.filter('.bt-comment[data-dialog-prompt="1"]').add($comments.find('.bt-comment[data-dialog-prompt="1"]'));
+-    } else {
+-      $prompt = $('.bt-comments .bt-comment[data-dialog-prompt="1"]');
+-    }
+-    if ($prompt.length) {
+-      Forms.Dialog.promptMsgId = $prompt.eq(0).attr('data-comment-id') || '';
+-    } else if (!$comments || replace) {
+-      Forms.Dialog.promptMsgId = '';
+-    }
+-  },
+-  disableOptions: function($root) {
+-    var $options = $root.find('.cd-dialog-options').add($root.filter('.cd-dialog-options'));
+-    $options.addClass('disabled');
+-    $options.find('.radio').prop('disabled', true);
+-  },
+-  showTransportError: function(allow_retry) {
+-    if (allow_retry) {
+-      return showAlert('Network error. Please try again.');
+-    }
+-    return showConfirm('Network error. Reload the page before trying again.', function() {
+-      location.reload();
+-    }, 'Retry');
+-  },
+-  isCurrentOptionForm: function($form) {
+-    var $comment = $form.closest('.bt-comment'),
+-        $current_prompt = $comment.closest('.bt-comments').find('.bt-comment[data-dialog-prompt="1"]');
+-    return $comment.length &&
+-      $current_prompt.length &&
+-      $comment.get(0) === $current_prompt.get(0) &&
+-      $comment.attr('data-comment-id') === Forms.Dialog.promptMsgId;
+-  },
+-  updateOptions: function($comments) {
+-    var $options = $comments.find('.cd-dialog-options').add($comments.filter('.cd-dialog-options'));
+-    $options.slice(0, -1).each(function() {
+-      $(this).addClass('disabled');
+-      $('.radio', this).prop('disabled', true);
+-    });
+-  },
+-  updateMessages: function(result) {
+-    if (result.reset) {
+-      location.reload();
+-      return;
+-    }
+-    $('.cd-comment-form').toggleClass('hide', !result.need_text_reply);
+-    $('.cd-comment-input-wrap').toggleClass('with-attach', !!result.need_file_reply);
+-    $('.bt-restart-form').toggleClass('hide', !result.need_restart);
+-    if (result.messages_html) {
+-      var $comments = $(result.messages_html);
+-      var $commentsWrap = $('.bt-comments');
+-      var $old_comments = $commentsWrap.find('.bt-comment');
+-      $old_comments.attr('data-dialog-retired', '1').removeAttr('data-dialog-prompt');
+-      Forms.Dialog.disableOptions($old_comments);
+-      $old_comments.find('.js-web-auth').prop('disabled', true);
+-      if (result.replace) {
+-        $commentsWrap.empty();
+-      }
+-      $comments.appendTo($commentsWrap);
+-      Forms.Dialog.updateOptions($comments);
+-      Forms.Dialog.syncPrompt($comments, result.replace);
+-      Forms.options.renderMessageExtensions($commentsWrap, result);
+-      var $appended_comments = $comments.filter('.bt-comment').add($comments.find('.bt-comment'));
+-      if ($appended_comments.length) {
+-        $appended_comments.eq($appended_comments.length - 1).scrollIntoView({position: 'top', padding: -1});
+-      }
+-    }
+-  },
+-  eInitDialog: function(e) {
+-    e.preventDefault();
+-    var $button = $(this);
+-    if ($button.data('refreshRequired')) {
+-      Forms.Dialog.showTransportError(false);
+-      return false;
+-    }
+-    var init_hash = $button.attr(Forms.options.initHashAttr || 'data-init-hash');
+-    if ($button.prop('disabled')) {
+-      return false;
+-    }
+-    $button.prop('disabled', true);
+-    Forms.apiRequest('initDialog', {
+-      init_hash: init_hash
+-    }, function(result) {
+-      $button.prop('disabled', false);
+-      if (result.error) {
+-        return showAlert(result.error);
+-      }
+-      location.reload();
+-    }, function() {
+-      $button.data('refreshRequired', true);
+-      $button.prop('disabled', false);
+-      Forms.Dialog.showTransportError(false);
+-    });
+-    return false;
+-  },
+-  eSelectOption: function(e) {
+-    e.preventDefault();
+-    var $form = $(this.form);
+-    if ($form.data('refreshRequired')) {
+-      Forms.Dialog.showTransportError(false);
+-      return false;
+-    }
+-    if ($form.hasClass('disabled')) {
+-      return false;
+-    }
+-    var msg_id = $('input[type="hidden"]', $form).first().val();
+-    var opt    = $(this).val();
+-    if ($form.data('submiting')) {
+-      return false;
+-    }
+-    $form.data('submiting', true);
+-    $form.addClass('disabled');
+-    $('.radio', $form).prop('disabled', true);
+-    Forms.apiRequest('selectDialogOption', {
+-      msg_id: msg_id,
+-      opt: opt
+-    }, function(result) {
+-      $form.data('submiting', false);
+-      if (result.error) {
+-        $form.removeClass('disabled');
+-        $('.radio', $form).prop('disabled', false);
+-        if (Forms.options.promptBinding && !result.messages_html &&
+-            Forms.Dialog.isCurrentOptionForm($form)) {
+-          $('.radio:checked', $form).prop('checked', false);
+-        }
+-        if (Forms.options.promptBinding && result.messages_html) {
+-          Forms.Dialog.updateMessages(result);
+-        }
+-        return showAlert(result.error);
+-      }
+-      Forms.Dialog.updateMessages(result);
+-    }, function() {
+-      $form.data('submiting', false);
+-      if (!Forms.options.promptBinding) {
+-        $form.data('refreshRequired', true);
+-      }
+-      if (!Forms.options.promptBinding || Forms.Dialog.isCurrentOptionForm($form)) {
+-        $form.removeClass('disabled');
+-        $('.radio', $form).prop('disabled', false);
+-        if (Forms.options.promptBinding) {
+-          $('.radio:checked', $form).prop('checked', false);
+-        }
+-      }
+-      Forms.Dialog.showTransportError(Forms.options.promptBinding);
+-    });
+-    return false;
+-  },
+-  eSubmitCommentForm: function(e) {
+-    e.preventDefault();
+-    var form        = this;
+-    var $form       = $(this);
+-    if ($form.data('refreshRequired')) {
+-      Forms.Dialog.showTransportError(false);
+-      return false;
+-    }
+-    var $button     = $('.cd-submit-issue-btn', this);
+-    var attach_btn  = $('.bt-attach-btn', this).get(0);
+-    var text        = $form.field('text').value();
+-    var files       = $(this.file).values();
+-    if ($('.file-loading', this).size()) {
+-      showAlert(l('WEB_UPLOADING_IN_PROGRESS'));
+-      return false;
+-    }
+-    if (!text.length && !files.length) {
+-      $form.field('text').focus();
+-      return false;
+-    }
+-    var limit = Forms.options.fileLimit || 1;
+-    if (files.length > limit) {
+-      showAlert(l('WEB_TOO_MANY_FILES', {limit: limit}));
+-      return false;
+-    }
+-    if ($form.data('submiting')) {
+-      return false;
+-    }
+-    $form.data('submiting', true);
+-    $button.prop('disabled', true);
+-    var data = {
+-      text: text,
+-      files: files.join(';')
+-    };
+-    if (Forms.options.promptBinding) {
+-      data.msg_id = Forms.Dialog.promptMsgId;
+-    }
+-    Forms.apiRequest('sendDialogMessage', data, function(result) {
+-      $form.data('submiting', false);
+-      $button.prop('disabled', false);
+-      if (result.error) {
+-        if (Forms.options.promptBinding && result.messages_html) {
+-          Forms.Dialog.updateMessages(result);
+-        }
+-        return showAlert(result.error);
+-      }
+-      $form.reset();
+-      Forms.Upload.cleanFiles($form);
+-      Forms.Dialog.updateMessages(result);
+-    }, function() {
+-      $form.data('submiting', false);
+-      if (!Forms.options.promptBinding) {
+-        $form.data('refreshRequired', true);
+-      }
+-      $button.prop('disabled', false);
+-      Forms.Dialog.showTransportError(Forms.options.promptBinding);
+-    });
+-    return false;
+-  }
+-};
+diff --git a/data/web/telegram.org/js/turnstile.js b/data/web/telegram.org/js/turnstile.js
+@@ -1,299 +0,0 @@
+-var Turnstile = {
+-  options: {
+-    url: '',
+-    requestHash: '',
+-    managed: false,
+-    pollInterval: 200,
+-    deadline: 0
+-  },
+-  configure: function(options) {
+-    Turnstile.options = $.extend({}, Turnstile.options, options || {});
+-  },
+-  stateFor: function(owner, control) {
+-    var $owner = $(owner);
+-    if (!$owner.length ||
+-        !$.contains(document, $owner[0]) ||
+-        $owner.attr('data-dialog-retired') === '1') {
+-      return false;
+-    }
+-    var state = $owner.data('turnstileState');
+-    if (state) {
+-      return state;
+-    }
+-    var $control = $(control);
+-    if (!$control.length) {
+-      return false;
+-    }
+-    state = {
+-      owner: $owner,
+-      control: $control,
+-      widget: false,
+-      widgetId: undefined,
+-      active: true,
+-      timer: false,
+-      deadline: 0,
+-      resumeStarted: false,
+-      token: ''
+-    };
+-    $owner.data('turnstileState', state);
+-    return state;
+-  },
+-  isActive: function(state) {
+-    return !!(state &&
+-      state.active &&
+-      state.owner &&
+-      state.owner.length &&
+-      $.contains(document, state.owner[0]) &&
+-      state.owner.data('turnstileState') === state &&
+-      state.owner.attr('data-dialog-retired') !== '1');
+-  },
+-  stopTimer: function(state) {
+-    if (state.timer !== false) {
+-      clearTimeout(state.timer);
+-      state.timer = false;
+-    }
+-  },
+-  retire: function(state) {
+-    if (!state) {
+-      return;
+-    }
+-    state.active = false;
+-    Turnstile.stopTimer(state);
+-    state.deadline = 0;
+-  },
+-  enableControl: function(state) {
+-    state.control.prop('disabled', false).removeClass('disabled');
+-    state.control.find('.radio').prop('disabled', false);
+-  },
+-  disableControl: function(state) {
+-    state.control.prop('disabled', true).addClass('disabled');
+-    state.control.find('.radio').prop('disabled', true);
+-  },
+-  complete: function(state) {
+-    if (!Turnstile.isActive(state)) {
+-      return;
+-    }
+-    Turnstile.enableControl(state);
+-    Turnstile.stopTimer(state);
+-    state.deadline = 0;
+-    state.active = false;
+-  },
+-  resume: function(state) {
+-    if (!Turnstile.isActive(state) || state.resumeStarted) {
+-      return false;
+-    }
+-    state.resumeStarted = true;
+-    if (Turnstile.options.managed) {
+-      return Turnstile.managedSchedule(state, {hash: Turnstile.options.requestHash || ''});
+-    }
+-    return Turnstile.schedule(state, {hash: Turnstile.options.requestHash || ''});
+-  },
+-  onSuccess: function(state, token) {
+-    if (!Turnstile.isActive(state) ||
+-        (state.resumeStarted && state.token === token)) {
+-      return false;
+-    }
+-    Turnstile.stopTimer(state);
+-    state.resumeStarted = true;
+-    state.token = token;
+-    if (Turnstile.options.managed) {
+-      return Turnstile.managedRequest(state, {token: token, hash: Turnstile.options.requestHash || ''});
+-    }
+-    Turnstile.request(state, {token: token, hash: Turnstile.options.requestHash || ''});
+-    return false;
+-  },
+-  schedule: function(state, data) {
+-    if (!Turnstile.isActive(state)) {
+-      return false;
+-    }
+-    Turnstile.stopTimer(state);
+-    var token = state.token;
+-    state.timer = setTimeout(function() {
+-      state.timer = false;
+-      if (!Turnstile.isActive(state) || state.token !== token) {
+-        return;
+-      }
+-      Turnstile.request(state, data);
+-    }, Turnstile.options.pollInterval);
+-    return false;
+-  },
+-  request: function(state, data) {
+-    if (!Turnstile.isActive(state)) {
+-      return false;
+-    }
+-    Turnstile.stopTimer(state);
+-    var token = state.token;
+-    return $.ajax(Turnstile.options.url, {
+-      type: 'POST',
+-      data: data,
+-      dataType: 'json',
+-      xhrFields: {
+-        withCredentials: true
+-      },
+-      success: function(result) {
+-        if (!Turnstile.isActive(state) || state.token !== token) {
+-          return;
+-        }
+-        if (result.error) {
+-          Turnstile.retire(state);
+-          return showConfirm(result.error, function() {
+-            location.reload();
+-          }, 'Reload');
+-        }
+-        if (result.pending) {
+-          return Turnstile.schedule(state, {hash: Turnstile.options.requestHash || ''});
+-        }
+-        Turnstile.complete(state);
+-      },
+-      error: function() {
+-        if (!Turnstile.isActive(state) || state.token !== token) {
+-          return;
+-        }
+-        Turnstile.retire(state);
+-        showConfirm('Captcha verification was interrupted. Reload to continue.', function() {
+-          location.reload();
+-        }, 'Reload');
+-      }
+-    });
+-  },
+-  managedReset: function(state, message) {
+-    if (!Turnstile.isActive(state)) {
+-      return false;
+-    }
+-    Turnstile.stopTimer(state);
+-    state.deadline = 0;
+-    state.resumeStarted = false;
+-    state.token = '';
+-    Turnstile.disableControl(state);
+-    if (state.widget &&
+-        $.contains(document, state.widget[0]) &&
+-        typeof state.widgetId !== 'undefined' &&
+-        typeof turnstile !== 'undefined') {
+-      turnstile.reset(state.widgetId);
+-    }
+-    if (message) {
+-      showAlert(message);
+-    }
+-    return false;
+-  },
+-  managedSchedule: function(state, data) {
+-    if (!Turnstile.isActive(state)) {
+-      return false;
+-    }
+-    Turnstile.stopTimer(state);
+-    if (state.deadline && Date.now() >= state.deadline) {
+-      return Turnstile.managedReset(state, 'Captcha verification is taking too long. Please solve it again.');
+-    }
+-    var token = state.token;
+-    state.timer = setTimeout(function() {
+-      state.timer = false;
+-      if (!Turnstile.isActive(state) || state.token !== token) {
+-        return;
+-      }
+-      Turnstile.managedRequest(state, data);
+-    }, Turnstile.options.pollInterval);
+-    return false;
+-  },
+-  managedRequest: function(state, data) {
+-    if (!Turnstile.isActive(state)) {
+-      return false;
+-    }
+-    Turnstile.stopTimer(state);
+-    if (!state.deadline) {
+-      state.deadline = Date.now() + Turnstile.options.deadline;
+-    }
+-    if (Date.now() >= state.deadline) {
+-      return Turnstile.managedReset(state, 'Captcha verification is taking too long. Please solve it again.');
+-    }
+-    var token = state.token;
+-    return $.ajax(Turnstile.options.url, {
+-      type: 'POST',
+-      data: data,
+-      dataType: 'json',
+-      xhrFields: {
+-        withCredentials: true
+-      },
+-      success: function(result) {
+-        if (!Turnstile.isActive(state) || state.token !== token) {
+-          return;
+-        }
+-        if (result.error) {
+-          return Turnstile.managedReset(state, result.error);
+-        }
+-        if (result.pending) {
+-          return Turnstile.managedSchedule(state, {hash: Turnstile.options.requestHash || ''});
+-        }
+-        Turnstile.complete(state);
+-      },
+-      error: function() {
+-        if (!Turnstile.isActive(state) || state.token !== token) {
+-          return;
+-        }
+-        Turnstile.stopTimer(state);
+-        showConfirm('Captcha verification request failed. Please try again.', function() {
+-          if (!Turnstile.isActive(state) || state.token !== token) {
+-            return;
+-          }
+-          Turnstile.managedRequest(state, data);
+-        }, 'Retry');
+-      }
+-    });
+-  },
+-  render: function(root) {
+-    var $root = $(root || document);
+-    $root.find('.bt-comment[data-dialog-retired="1"]').each(function() {
+-      var state = $(this).data('turnstileState');
+-      if (state) {
+-        Turnstile.retire(state);
+-      }
+-    });
+-    $root.find('[data-cf-pending-render]').each(function() {
+-      var el = $(this);
+-      var $owner = el.closest('.bt-comment');
+-      var early = !$owner.length;
+-      if (early) {
+-        $owner = el.closest('.bt-dialog');
+-      }
+-      if (!$owner.length ||
+-          !$.contains(document, $owner[0]) ||
+-          $owner.attr('data-dialog-retired') === '1') {
+-        return;
+-      }
+-      var $control = early ? $owner.find('.js-report-start-btn') : $owner.find('.js-cf-controlled');
+-      var state = Turnstile.stateFor($owner, $control);
+-      if (!Turnstile.isActive(state)) {
+-        return;
+-      }
+-      state.widget = el;
+-      if (el.attr('data-cf-resume') === '1') {
+-        Turnstile.resume(state);
+-      }
+-      if (typeof turnstile === 'undefined') {
+-        return;
+-      }
+-      var widget_id = el.data('cf-widget-id');
+-      if (typeof widget_id !== 'undefined' || el.children().length > 0) {
+-        el.removeAttr('data-cf-pending-render');
+-        return;
+-      }
+-      widget_id = turnstile.render(this, {
+-        sitekey: el.attr('data-sitekey'),
+-        action: el.attr('data-action'),
+-        cData: el.attr('data-cdata'),
+-        callback: function(token) {
+-          Turnstile.onSuccess(state, token);
+-        },
+-        theme: el.attr('data-theme') || 'light'
+-      });
+-      state.widgetId = widget_id;
+-      el.data('cf-widget-id', widget_id);
+-      el.removeAttr('data-cf-pending-render');
+-    });
+-  }
+-};
+-
+-function onTurnstileReady() {
+-  $(function() {
+-    Turnstile.render(document);
+-  });
+-}
+diff --git a/data/web/telegram.org/support.html b/data/web/telegram.org/support.html
+@@ -2,9 +2,9 @@
+ <html class="" data-theme="light">
+   <head>
+     <meta charset="utf-8">
+-    <title></title>
++    <title>Telegram support</title>
+     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+-    <meta property="og:title" content="">
++    <meta property="og:title" content="Telegram support">
+     <meta property="og:image" content="">
+     <meta property="og:site_name" content="Telegram">
+     <meta property="og:description" content="">
+@@ -22,9 +22,6 @@
+ <link rel="alternate icon" href="/img/favicon.ico" type="image/x-icon" />
+     <link href="/css/bootstrap.min.css?3" rel="stylesheet">
+     <link href="/css/bootstrap-extra.css?2" rel="stylesheet">
+-<link href="/css/dsareport.css?4" rel="stylesheet">
+-<link href="/css/forms.css?1" rel="stylesheet">
+-
+     <link href="/css/telegram.css?256" rel="stylesheet" media="screen">
+     <link href="/css/telegram-theme.css?9" rel="stylesheet" media="screen">
+   </head>
+@@ -49,110 +46,47 @@
+       </div>
+       <div class="container clearfix tl_page_container ">
+         <div class="tl_page">
+-          <style>.o9be99c2f, .jf089e263, .jf8ab1814 { display: none !important; }</style>
+-<section class="bt-dialog">
+-  <div class="bt-comments"><div class="bt-comment" data-comment-id="1_ae888f8e" data-dialog-prompt="1">
+-  <a name="comment1_ae888f8e" data-comment-link="1_ae888f8e" class="anchor"></a>
+-  <div class="bt-comment-photo"><img src="/img/t_logo.svg" alt=""></div>
+-  <div class="bt-comment-body">
+-    <div class="bt-comment-author">
+-      <span class="bt-comment-author-name">Telegram Support</span>
+-    </div>
+-    <div class="bt-comment-text">&#x53;<span class="jf089e263" aria-hidden="true">q</span>o&#x72;&#114;y<span class="jf089e263" aria-hidden="true">TgR</span> &#x79;&#111;<span class="jf089e263" aria-hidden="true">RW</span>&#x75;&#39;&#x72;e h<span class="jf089e263" aria-hidden="true">chK</span>&#x61;v&#x69;n<span class="jf089e263" aria-hidden="true">vEN</span>g &#116;&#114;ou<span class="jf089e263" aria-hidden="true">AZi</span>&#98;&#x6C;&#x65; <span class="jf089e263" aria-hidden="true">PwJ</span>w&#105;t<span class="jf089e263" aria-hidden="true">pen</span>&#x68; y<span class="jf089e263" aria-hidden="true">zYl</span>o&#x75;r<span class="jf089e263" aria-hidden="true">Zqv</span> a<span class="jf089e263" aria-hidden="true">aTU</span>c&#x63;o&#x75;&#x6E;<span class="jf089e263" aria-hidden="true">K</span>&#x74;. W&#101;<span class="jf089e263" aria-hidden="true">MV</span> &#x6E;&#101;&#x65;&#x64; t<span class="jf089e263" aria-hidden="true">FuT</span>o &#x61;<span class="jf089e263" aria-hidden="true">P</span>sk y&#x6F;&#117; &#x61;<span class="jf089e263" aria-hidden="true">A</span> &#102;&#101;w &#113;&#x75;&#101;&#x73;<span class="jf089e263" aria-hidden="true">W</span>ti<span class="jf089e263" aria-hidden="true">RWb</span>&#x6F;&#x6E;&#x73; &#116;o<span class="jf089e263" aria-hidden="true">OnI</span> h<span class="jf089e263" aria-hidden="true">fAt</span>e&#x6C;&#112;<span class="jf089e263" aria-hidden="true">tG</span> &#121;<span class="jf089e263" aria-hidden="true">pW</span>&#x6F;&#117;<span class="jf089e263" aria-hidden="true">ZC</span> a<span class="jf089e263" aria-hidden="true">NmL</span>s <span class="jf089e263" aria-hidden="true">qnA</span>&#113;&#117;&#x69;<span class="jf089e263" aria-hidden="true">s</span>c&#107;&#108;y &#97;&#x73;<span class="jf089e263" aria-hidden="true">I</span> &#x70;&#x6F;&#x73;<span class="jf089e263" aria-hidden="true">d</span>s&#105;<span class="jf089e263" aria-hidden="true">cd</span>&#x62;l<span class="jf089e263" aria-hidden="true">QpK</span>e.<span class="jf089e263" aria-hidden="true">tO</span><br/><br/>&#73;<span class="jf089e263" aria-hidden="true">Ud</span>&#102; y<span class="jf089e263" aria-hidden="true">JeX</span>o&#117; <span class="jf089e263" aria-hidden="true">jEF</span>&#99;a&#110;,<span class="jf089e263" aria-hidden="true">mn</span> f<span class="jf089e263" aria-hidden="true">qHw</span>&#105;&#x6C;<span class="jf089e263" aria-hidden="true">n</span>&#x6C; <span class="jf089e263" aria-hidden="true">W</span>&#x6F;&#x75;<span class="jf089e263" aria-hidden="true">t</span>&#x74; &#116;h&#105;<span class="jf089e263" aria-hidden="true">zg</span>&#x73; &#102;<span class="jf089e263" aria-hidden="true">Ah</span>&#111;&#x72;&#109;<span class="jf089e263" aria-hidden="true">Vm</span> &#117;&#115;<span class="jf089e263" aria-hidden="true">qP</span>&#105;&#x6E;g<span class="jf089e263" aria-hidden="true">Twd</span> &#116;<span class="jf089e263" aria-hidden="true">MF</span>&#x68;&#101;<span class="jf089e263" aria-hidden="true">AJ</span> <b>d<span class="jf089e263" aria-hidden="true">Ali</span>&#101;&#118;&#105;&#99;&#x65; a<span class="jf089e263" aria-hidden="true">eLQ</span>&#110;d <span class="jf089e263" aria-hidden="true">w</span>in&#x74;<span class="jf089e263" aria-hidden="true">I</span>&#x65;r<span class="jf089e263" aria-hidden="true">PcV</span>&#x6E;&#x65;&#116; &#x63;o<span class="jf089e263" aria-hidden="true">UJK</span>n&#110;<span class="jf089e263" aria-hidden="true">ZG</span>e&#x63;t&#x69;&#x6F;&#110;</b> &#x79;<span class="jf089e263" aria-hidden="true">P</span>&#x6F;u &#110;&#111;<span class="jf089e263" aria-hidden="true">NO</span>&#x72;&#x6D;<span class="jf089e263" aria-hidden="true">R</span>&#x61;&#x6C;&#x6C;<span class="jf089e263" aria-hidden="true">h</span>&#121; <span class="jf089e263" aria-hidden="true">Q</span>&#x75;s<span class="jf089e263" aria-hidden="true">rQx</span>&#x65; &#102;&#x6F;r<span class="jf089e263" aria-hidden="true">XUp</span> Te&#108;<span class="jf089e263" aria-hidden="true">OP</span>&#101;&#103;<span class="jf089e263" aria-hidden="true">Wf</span>&#114;&#x61;<span class="jf089e263" aria-hidden="true">m</span>&#109;.</div>
+-    <div class="bt-issue-files"></div>
+-      <div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><form class="cd-dialog-options" data-j2c017362="&lt;div class=&quot;bt-comment&quot;&gt;&lt;div class=&quot;bt-comment-text&quot;&gt;vyKnlrSoqnwMYgEWunUzBsHFuwtfIH&lt;/div&gt;&lt;form class=&quot;cd-dialog-options&quot;&gt;&lt;input type=&quot;hidden&quot; name=&quot;iea34ef&quot; value=&quot;0_junk&quot; /&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;&lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;904&quot; /&gt;a  PbXbAUp&lt;/label&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;&lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;827&quot; /&gt;ylHRlGPOVw&lt;/label&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;&lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;37&quot; /&gt;cdqRcEzZkj&lt;/label&gt;&lt;/form&gt;&lt;/div&gt;">
+-    <input type="hidden" name="iea34ef" value="1_ae888f8e" />
+-    <!-- <label class="radio-item"><input type="radio" name="na5c353" value="7" />Ph ZbqOCtDQ </label> --><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><span class="jf8ab1814" aria-hidden="true">uYFTEQIIFDfe</span></div></div></div></div></div></div></div></div></div></div></div></div></div></div>  <div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="5" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">&#73; <span class="jf089e263" aria-hidden="true">iTU</span>&#x63;a&#x6E;’&#116;<span class="jf089e263" aria-hidden="true">pa</span> &#108;&#x6F;&#x67; <span class="jf089e263" aria-hidden="true">UNO</span>&#105;n<span class="jf089e263" aria-hidden="true">RSH</span> &#x6F;&#114;<span class="jf089e263" aria-hidden="true">nY</span> &#100;&#x69;<span class="jf089e263" aria-hidden="true">E</span>&#100;&#110;<span class="jf089e263" aria-hidden="true">zA</span>’&#116; &#x67;e&#116; &#x61;<span class="jf089e263" aria-hidden="true">g</span> &#99;&#x6F;<span class="jf089e263" aria-hidden="true">o</span>&#x64;e</span>
+-  </label></div></div></div></div></div></div></div></div></div></div></div></div><!-- <label class="radio-item"><input type="radio" name="na5c353" value="6" />VCBmAkWNJcAS</label> --><div class="wf8ab1814"><div class="wf089f8ab"><span class="jf8ab1814" aria-hidden="true">JtJBuLbUNmfS</span></div></div>  <div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="7" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">&#x4D;&#x79; &#x54;&#x65;<span class="jf089e263" aria-hidden="true">g</span>&#108;e&#x67;&#x72;a&#x6D;<span class="jf089e263" aria-hidden="true">L</span> acc<span class="jf089e263" aria-hidden="true">cBe</span>o&#x75;&#110;&#116; &#x77;<span class="jf089e263" aria-hidden="true">V</span>&#x61;&#115; <span class="jf089e263" aria-hidden="true">NSH</span>b&#x61;&#110;&#110;<span class="jf089e263" aria-hidden="true">EJ</span>&#101;d, &#102;<span class="jf089e263" aria-hidden="true">bE</span>roz&#x65;n o&#x72; <span class="jf089e263" aria-hidden="true">KD</span>l&#x69;m<span class="jf089e263" aria-hidden="true">HYV</span>&#x69;&#116;<span class="jf089e263" aria-hidden="true">cZ</span>&#101;&#x64;<span class="jf089e263" aria-hidden="true">A</span></span>
+-  </label></div></div></div></div></div></div></div></div></div></div></div></div></div><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><span class="jf8ab1814" aria-hidden="true">MEflj naQgEN</span></div></div></div></div></div></div></div></div></div></div></div><!-- <label class="radio-item"><input type="radio" name="na5c353" value="1" />WyTWuUZkXcc </label> --><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><span class="jf089e263" aria-hidden="true">OpEZUj</span></div></div></div></div></div></div></div></div></div></div></div></div></div></div>  <div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="6" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">&#x49; &#x74;&#x68;i&#x6E;<span class="jf089e263" aria-hidden="true">z</span>&#107; <span class="jf089e263" aria-hidden="true">eDM</span>so<span class="jf089e263" aria-hidden="true">vUt</span>me<span class="jf089e263" aria-hidden="true">Udi</span>&#111;n<span class="jf089e263" aria-hidden="true">tyj</span>&#101; <span class="jf089e263" aria-hidden="true">a</span>el&#115;<span class="jf089e263" aria-hidden="true">eX</span>&#101; <span class="jf089e263" aria-hidden="true">WTo</span>&#103;&#x6F;<span class="jf089e263" aria-hidden="true">D</span>&#x74; <span class="jf089e263" aria-hidden="true">yr</span>i&#110;&#116;<span class="jf089e263" aria-hidden="true">XE</span>o m<span class="jf089e263" aria-hidden="true">Yta</span>y <span class="jf089e263" aria-hidden="true">la</span>&#x61;c<span class="jf089e263" aria-hidden="true">Fyf</span>c&#x6F;<span class="jf089e263" aria-hidden="true">y</span>&#x75;&#110;<span class="jf089e263" aria-hidden="true">ha</span>&#x74;</span>
+-  </label></div></div></div></div></div></div><!-- <label class="radio-item"><input type="radio" name="na5c353" value="0" />gYJGwKCYyrSP</label> --><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><span class="jf8ab1814" aria-hidden="true">yXREjhLCvvYv</span></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>  <div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="1" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">&#x49; <span class="jf089e263" aria-hidden="true">ol</span>&#108;og&#x67;e<span class="jf089e263" aria-hidden="true">DcN</span>&#100; <span class="jf089e263" aria-hidden="true">MRq</span>&#105;&#110;<span class="jf089e263" aria-hidden="true">Zi</span>, &#98;&#117;<span class="jf089e263" aria-hidden="true">LI</span>t <span class="jf089e263" aria-hidden="true">fQt</span>&#109;&#121; &#97;cco&#x75;n<span class="jf089e263" aria-hidden="true">bEF</span>&#x74; <span class="jf089e263" aria-hidden="true">EJO</span>&#105;s <span class="jf089e263" aria-hidden="true">e</span>&#101;&#x6D;&#112;t&#x79;<span class="jf089e263" aria-hidden="true">g</span></span>
+-  </label></div></div></div></div></div></div></div></div></div></div></div></div></div></div><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><span class="jf8ab1814" aria-hidden="true">ebSBLFyWFVzq</span></div></div></div></div></div></div></div></div></div></div></div></div></div></div><!-- <label class="radio-item"><input type="radio" name="na5c353" value="8" />uxTmqTuMqAsP</label> -->  <div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="0" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">A<span class="jf089e263" aria-hidden="true">UBO</span> bo&#116;<span class="jf089e263" aria-hidden="true">TM</span>, <span class="jf089e263" aria-hidden="true">HYF</span>&#99;&#x68;<span class="jf089e263" aria-hidden="true">Y</span>&#x61;&#110;n<span class="jf089e263" aria-hidden="true">wNy</span>el,<span class="jf089e263" aria-hidden="true">m</span> &#x67;<span class="jf089e263" aria-hidden="true">V</span>&#114;&#111;u<span class="jf089e263" aria-hidden="true">RmT</span>&#112; &#x6F;<span class="jf089e263" aria-hidden="true">r</span>&#114; s&#x6F;me&#x74;<span class="jf089e263" aria-hidden="true">z</span>&#x68;i<span class="jf089e263" aria-hidden="true">ijo</span>n&#103; e<span class="jf089e263" aria-hidden="true">BOX</span>l&#x73;<span class="jf089e263" aria-hidden="true">a</span>&#x65; I <span class="jf089e263" aria-hidden="true">v</span>&#109;&#x61;<span class="jf089e263" aria-hidden="true">u</span>na<span class="jf089e263" aria-hidden="true">tSv</span>&#x67;e <span class="jf089e263" aria-hidden="true">rk</span>&#x69;&#115; <span class="jf089e263" aria-hidden="true">Q</span>b&#x6C;&#x6F;&#x63;&#x6B;&#101;<span class="jf089e263" aria-hidden="true">LU</span>&#100;, &#109;&#x69;<span class="jf089e263" aria-hidden="true">W</span>s&#x73;<span class="jf089e263" aria-hidden="true">Z</span>&#x69;n<span class="jf089e263" aria-hidden="true">wFK</span>&#x67; &#111;<span class="jf089e263" aria-hidden="true">er</span>&#x72; <span class="jf089e263" aria-hidden="true">mH</span>r&#101;s<span class="jf089e263" aria-hidden="true">Lox</span>&#116;&#x72;i&#99;&#116;e&#x64;</span>
+-  </label></div></div></div></div></div></div></div></div></div><!-- <label class="radio-item"><input type="radio" name="na5c353" value="3" />nfILRSzSHJEn</label> --><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><span class="jf8ab1814" aria-hidden="true">VlVciNHogbNo</span></div></div></div></div></div></div></div></div><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><span class="jf089e263" aria-hidden="true">AYdiZv</span></div></div></div></div></div>  <div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="8" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">T<span class="jf089e263" aria-hidden="true">XkN</span>&#101;&#x6C;&#x65;<span class="jf089e263" aria-hidden="true">l</span>gr<span class="jf089e263" aria-hidden="true">MFO</span>a&#x6D;<span class="jf089e263" aria-hidden="true">l</span> &#x69;s &#x73;<span class="jf089e263" aria-hidden="true">X</span>tuck <span class="jf089e263" aria-hidden="true">Re</span>on &#67;&#111;&#110;&#110;<span class="jf089e263" aria-hidden="true">Gb</span>ec<span class="jf089e263" aria-hidden="true">abw</span>&#x74;i<span class="jf089e263" aria-hidden="true">nQV</span>&#x6E;g<span class="jf089e263" aria-hidden="true">IFm</span> or<span class="jf089e263" aria-hidden="true">enE</span> Up<span class="jf089e263" aria-hidden="true">UdS</span>&#x64;&#97;&#116;<span class="jf089e263" aria-hidden="true">Sb</span>i&#110;&#x67;</span>
+-  </label></div></div></div></div></div></div></div></div></div></div></div></div><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><span class="jf8ab1814" aria-hidden="true"> AP WlNO hfO</span></div></div></div></div></div></div></div></div></div></div></div></div></div><!-- <label class="radio-item"><input type="radio" name="na5c353" value="2" />uUERlhzStTWz</label> --><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><span class="jf089e263" aria-hidden="true">lSesBy</span></div></div></div></div></div></div></div>  <div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="3" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">I<span class="jf089e263" aria-hidden="true">ujg</span> n<span class="jf089e263" aria-hidden="true">rMJ</span>&#101;&#101;<span class="jf089e263" aria-hidden="true">YN</span>&#x64; <span class="jf089e263" aria-hidden="true">o</span>&#x68;&#101;l&#112; w<span class="jf089e263" aria-hidden="true">nYl</span>&#105;&#116;h<span class="jf089e263" aria-hidden="true">xez</span> b<span class="jf089e263" aria-hidden="true">Ors</span>&#x69;ll<span class="jf089e263" aria-hidden="true">MhS</span>&#x69;n<span class="jf089e263" aria-hidden="true">hSL</span>&#x67; &#x6F;<span class="jf089e263" aria-hidden="true">L</span>&#x72; <span class="jf089e263" aria-hidden="true">Kn</span>a <span class="jf089e263" aria-hidden="true">uj</span>&#112;u&#x72;<span class="jf089e263" aria-hidden="true">P</span>&#99;h&#97;s&#x65;<span class="jf089e263" aria-hidden="true">d</span></span>
+-  </label></div></div></div></div><!-- <label class="radio-item"><input type="radio" name="na5c353" value="4" />bfzrAWtaHDth</label> --><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><span class="jf8ab1814" aria-hidden="true">yoxQYZHwykEa</span></div></div></div></div></div></div></div></div>  <div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="2" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">&#x52;e<span class="jf089e263" aria-hidden="true">MBO</span>&#x70;o<span class="jf089e263" aria-hidden="true">Fqv</span>&#x72;&#x74; <span class="jf089e263" aria-hidden="true">boN</span>a&#98;u&#115;&#x65;<span class="jf089e263" aria-hidden="true">H</span> or <span class="jf089e263" aria-hidden="true">EZ</span>&#114;&#101;&#113;<span class="jf089e263" aria-hidden="true">Vu</span>&#117;&#x65;&#115;t<span class="jf089e263" aria-hidden="true">PEt</span> a<span class="jf089e263" aria-hidden="true">spC</span> &#116;&#97;&#x6B;<span class="jf089e263" aria-hidden="true">P</span>e&#100;&#x6F;<span class="jf089e263" aria-hidden="true">D</span>wn</span>
+-  </label></div></div></div></div></div></div><!-- <label class="radio-item"><input type="radio" name="na5c353" value="5" />kVroYZiwVmdy</label> --><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><span class="jf8ab1814" aria-hidden="true">gITNdWGkAlDT</span></div></div></div></div></div></div></div></div></div></div></div></div></div><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><span class="jf089e263" aria-hidden="true">BDsnfc</span></div></div></div>  <div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><label class="radio-item radio-item-block">
+-    <input type="radio" class="radio" name="na5c353" value="4" />
+-    <span class="radio-input ripple-handler"><span class="ripple-mask"><span class="ripple"></span></span><span class="radio-input-icon"></span></span><span class="radio-label">&#x53;&#x6F;&#x6D;<span class="jf089e263" aria-hidden="true">I</span>&#101;&#x74;&#x68;<span class="jf089e263" aria-hidden="true">s</span>i&#110;g<span class="jf089e263" aria-hidden="true">Ada</span> &#x65;&#x6C;<span class="jf089e263" aria-hidden="true">O</span>se (a&#112;&#112; &#x68;&#101;<span class="jf089e263" aria-hidden="true">hO</span>&#x6C;&#x70; <span class="jf089e263" aria-hidden="true">m</span>&#111;&#x72;<span class="jf089e263" aria-hidden="true">F</span> o&#x74;&#x68;<span class="jf089e263" aria-hidden="true">G</span>&#x65;&#114; <span class="jf089e263" aria-hidden="true">KP</span>&#x63;&#x6F;&#x6E;&#116;&#x61;ct&#115;)</span>
+-  </label></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>
+-  </form></div></div></div></div></div></div></div></div><div class="jf089e263" aria-hidden="true"><form class="jf8ab1814" aria-hidden="true"><input type="text" name="j423c1e" value="uXQmgE" /><label class="jf8ab1814">xszuYjQz</label></form><button type="button" class="jf089e263" aria-hidden="true" tabindex="-1">nOUWN</button><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab">&#8203;</div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>
+-  </div>
+-</div></div>
+-  <form class="cd-form cd-comment-form hide">
+-    <div class="bt-issue-files"></div>
+-    <div class="cd-comment-form-box">
+-      <div class="cd-comment-input-wrap">
+-        <button class="btn bt-attach-btn"></button>
+-        <div class="cd-input-field">
+-          <div class="input form-control cd-form-control cd-comment-input empty" data-name="text" data-value="" data-placeholder="Write a message…" contenteditable="true" dir="auto"><br></div>
+-        </div>
++          <div class="container">
++  <div class="support_wrap">
++    <h1>Support</h1>
++    
++        <form class="" action="/support" method="POST">
++      <div class="form-group">
++        <label for="support_problem">Please describe your problem:</label>
++        <textarea class="form-control" rows="3" id="support_problem" name="message"></textarea>
++      </div>
++      <div class="form-group">
++        <label for="support_phone">Your full legal name:</label>
++        <input type="text" class="form-control" id="support_legal_name" name="legal_name" value="">
+       </div>
+-      <div class="cd-comment-submit-wrap">
+-        <button class="cd-btn cd-submit-comment-btn"></button>
++      <div class="form-group">
++        <label for="support_phone">Your email:</label>
++        <input type="text" class="form-control" id="support_email" placeholder="user@gmail.com" name="email" value="">
+       </div>
++      <div class="form-group">
++        <label for="support_phone">Your phone number:</label>
++        <input type="text" class="form-control" id="support_phone" placeholder="+12223334455" name="phone" value="">
++      </div>
++      <div class="form-group">
++        <input type="hidden" class="form-control" id="support_lang" name="setln" value="">
++      </div>
++        <div class="form-group">
++    <div class="turnstile-wrapper">
++      <div class="cf-challenge"
++           data-sitekey="0x4AAAAAABeXKow67DnvUBPD"
++           data-action="support_form"
++           data-cdata="telegram-crawler"
++           data-callback="onTurnstileSuccess"
++           data-language=""
++           data-theme="light"></div>
+     </div>
+-  </form>
+-  <div class="form-group bt-restart-form hide">
+-    <button class="btn btn-primary bt-init-dialog-btn" data-ihea6648="301a03de5fbe67f28d">Start over</button>
+   </div>
+-  <div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="wf8ab1814"><div class="wf089f8ab"><div class="jf089e263" aria-hidden="true" data-ja9fe1340="&lt;div class=&quot;bt-comment&quot; data-comment-id=&quot;1_ae888f8e&quot; data-dialog-prompt=&quot;1&quot;&gt;
+-  &lt;a name=&quot;comment1_ae888f8e&quot; data-comment-link=&quot;1_ae888f8e&quot; class=&quot;anchor&quot;&gt;&lt;/a&gt;
+-  &lt;div class=&quot;bt-comment-photo&quot;&gt;&lt;img src=&quot;/img/t_logo.svg&quot; alt=&quot;&quot;&gt;&lt;/div&gt;
+-  &lt;div class=&quot;bt-comment-body&quot;&gt;
+-    &lt;div class=&quot;bt-comment-author&quot;&gt;
+-      &lt;span class=&quot;bt-comment-author-name&quot;&gt;Telegram Support&lt;/span&gt;
+-    &lt;/div&gt;
+-    &lt;div class=&quot;bt-comment-text&quot;&gt;&amp;#x53;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;q&lt;/span&gt;o&amp;#x72;&amp;#114;y&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;TgR&lt;/span&gt; &amp;#x79;&amp;#111;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;RW&lt;/span&gt;&amp;#x75;&amp;#39;&amp;#x72;e h&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;chK&lt;/span&gt;&amp;#x61;v&amp;#x69;n&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;vEN&lt;/span&gt;g &amp;#116;&amp;#114;ou&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;AZi&lt;/span&gt;&amp;#98;&amp;#x6C;&amp;#x65; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;PwJ&lt;/span&gt;w&amp;#105;t&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;pen&lt;/span&gt;&amp;#x68; y&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;zYl&lt;/span&gt;o&amp;#x75;r&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Zqv&lt;/span&gt; a&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;aTU&lt;/span&gt;c&amp;#x63;o&amp;#x75;&amp;#x6E;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;K&lt;/span&gt;&amp;#x74;. W&amp;#101;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;MV&lt;/span&gt; &amp;#x6E;&amp;#101;&amp;#x65;&amp;#x64; t&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;FuT&lt;/span&gt;o &amp;#x61;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;P&lt;/span&gt;sk y&amp;#x6F;&amp;#117; &amp;#x61;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;A&lt;/span&gt; &amp;#102;&amp;#101;w &amp;#113;&amp;#x75;&amp;#101;&amp;#x73;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;W&lt;/span&gt;ti&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;RWb&lt;/span&gt;&amp;#x6F;&amp;#x6E;&amp;#x73; &amp;#116;o&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;OnI&lt;/span&gt; h&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;fAt&lt;/span&gt;e&amp;#x6C;&amp;#112;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;tG&lt;/span&gt; &amp;#121;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;pW&lt;/span&gt;&amp;#x6F;&amp;#117;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;ZC&lt;/span&gt; a&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;NmL&lt;/span&gt;s &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;qnA&lt;/span&gt;&amp;#113;&amp;#117;&amp;#x69;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;s&lt;/span&gt;c&amp;#107;&amp;#108;y &amp;#97;&amp;#x73;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;I&lt;/span&gt; &amp;#x70;&amp;#x6F;&amp;#x73;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;d&lt;/span&gt;s&amp;#105;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;cd&lt;/span&gt;&amp;#x62;l&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;QpK&lt;/span&gt;e.&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;tO&lt;/span&gt;&lt;br/&gt;&lt;br/&gt;&amp;#73;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Ud&lt;/span&gt;&amp;#102; y&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;JeX&lt;/span&gt;o&amp;#117; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;jEF&lt;/span&gt;&amp;#99;a&amp;#110;,&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;mn&lt;/span&gt; f&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;qHw&lt;/span&gt;&amp;#105;&amp;#x6C;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;n&lt;/span&gt;&amp;#x6C; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;W&lt;/span&gt;&amp;#x6F;&amp;#x75;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;t&lt;/span&gt;&amp;#x74; &amp;#116;h&amp;#105;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;zg&lt;/span&gt;&amp;#x73; &amp;#102;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Ah&lt;/span&gt;&amp;#111;&amp;#x72;&amp;#109;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Vm&lt;/span&gt; &amp;#117;&amp;#115;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;qP&lt;/span&gt;&amp;#105;&amp;#x6E;g&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Twd&lt;/span&gt; &amp;#116;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;MF&lt;/span&gt;&amp;#x68;&amp;#101;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;AJ&lt;/span&gt; &lt;b&gt;d&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Ali&lt;/span&gt;&amp;#101;&amp;#118;&amp;#105;&amp;#99;&amp;#x65; a&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;eLQ&lt;/span&gt;&amp;#110;d &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;w&lt;/span&gt;in&amp;#x74;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;I&lt;/span&gt;&amp;#x65;r&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;PcV&lt;/span&gt;&amp;#x6E;&amp;#x65;&amp;#116; &amp;#x63;o&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;UJK&lt;/span&gt;n&amp;#110;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;ZG&lt;/span&gt;e&amp;#x63;t&amp;#x69;&amp;#x6F;&amp;#110;&lt;/b&gt; &amp;#x79;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;P&lt;/span&gt;&amp;#x6F;u &amp;#110;&amp;#111;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;NO&lt;/span&gt;&amp;#x72;&amp;#x6D;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;R&lt;/span&gt;&amp;#x61;&amp;#x6C;&amp;#x6C;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;h&lt;/span&gt;&amp;#121; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Q&lt;/span&gt;&amp;#x75;s&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;rQx&lt;/span&gt;&amp;#x65; &amp;#102;&amp;#x6F;r&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;XUp&lt;/span&gt; Te&amp;#108;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;OP&lt;/span&gt;&amp;#101;&amp;#103;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Wf&lt;/span&gt;&amp;#114;&amp;#x61;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;m&lt;/span&gt;&amp;#109;.&lt;/div&gt;
+-    &lt;div class=&quot;bt-issue-files&quot;&gt;&lt;/div&gt;
+-      &lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;form class=&quot;cd-dialog-options&quot; data-j2c017362=&quot;&amp;lt;div class=&amp;quot;bt-comment&amp;quot;&amp;gt;&amp;lt;div class=&amp;quot;bt-comment-text&amp;quot;&amp;gt;vyKnlrSoqnwMYgEWunUzBsHFuwtfIH&amp;lt;/div&amp;gt;&amp;lt;form class=&amp;quot;cd-dialog-options&amp;quot;&amp;gt;&amp;lt;input type=&amp;quot;hidden&amp;quot; name=&amp;quot;iea34ef&amp;quot; value=&amp;quot;0_junk&amp;quot; /&amp;gt;&amp;lt;label class=&amp;quot;radio-item radio-item-block&amp;quot;&amp;gt;&amp;lt;input type=&amp;quot;radio&amp;quot; class=&amp;quot;radio&amp;quot; name=&amp;quot;na5c353&amp;quot; value=&amp;quot;904&amp;quot; /&amp;gt;a  PbXbAUp&amp;lt;/label&amp;gt;&amp;lt;label class=&amp;quot;radio-item radio-item-block&amp;quot;&amp;gt;&amp;lt;input type=&amp;quot;radio&amp;quot; class=&amp;quot;radio&amp;quot; name=&amp;quot;na5c353&amp;quot; value=&amp;quot;827&amp;quot; /&amp;gt;ylHRlGPOVw&amp;lt;/label&amp;gt;&amp;lt;label class=&amp;quot;radio-item radio-item-block&amp;quot;&amp;gt;&amp;lt;input type=&amp;quot;radio&amp;quot; class=&amp;quot;radio&amp;quot; name=&amp;quot;na5c353&amp;quot; value=&amp;quot;37&amp;quot; /&amp;gt;cdqRcEzZkj&amp;lt;/label&amp;gt;&amp;lt;/form&amp;gt;&amp;lt;/div&amp;gt;&quot;&gt;
+-    &lt;input type=&quot;hidden&quot; name=&quot;iea34ef&quot; value=&quot;1_ae888f8e&quot; /&gt;
+-    &lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;7&quot; /&gt;Ph ZbqOCtDQ &lt;/label&gt; --&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;uYFTEQIIFDfe&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;  &lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;5&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;&amp;#73; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;iTU&lt;/span&gt;&amp;#x63;a&amp;#x6E;’&amp;#116;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;pa&lt;/span&gt; &amp;#108;&amp;#x6F;&amp;#x67; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;UNO&lt;/span&gt;&amp;#105;n&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;RSH&lt;/span&gt; &amp;#x6F;&amp;#114;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;nY&lt;/span&gt; &amp;#100;&amp;#x69;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;E&lt;/span&gt;&amp;#100;&amp;#110;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;zA&lt;/span&gt;’&amp;#116; &amp;#x67;e&amp;#116; &amp;#x61;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;g&lt;/span&gt; &amp;#99;&amp;#x6F;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;o&lt;/span&gt;&amp;#x64;e&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;6&quot; /&gt;VCBmAkWNJcAS&lt;/label&gt; --&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;JtJBuLbUNmfS&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;  &lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;7&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;&amp;#x4D;&amp;#x79; &amp;#x54;&amp;#x65;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;g&lt;/span&gt;&amp;#108;e&amp;#x67;&amp;#x72;a&amp;#x6D;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;L&lt;/span&gt; acc&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;cBe&lt;/span&gt;o&amp;#x75;&amp;#110;&amp;#116; &amp;#x77;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;V&lt;/span&gt;&amp;#x61;&amp;#115; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;NSH&lt;/span&gt;b&amp;#x61;&amp;#110;&amp;#110;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;EJ&lt;/span&gt;&amp;#101;d, &amp;#102;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;bE&lt;/span&gt;roz&amp;#x65;n o&amp;#x72; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;KD&lt;/span&gt;l&amp;#x69;m&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;HYV&lt;/span&gt;&amp;#x69;&amp;#116;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;cZ&lt;/span&gt;&amp;#101;&amp;#x64;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;A&lt;/span&gt;&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;MEflj naQgEN&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;1&quot; /&gt;WyTWuUZkXcc &lt;/label&gt; --&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;OpEZUj&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;  &lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;6&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;&amp;#x49; &amp;#x74;&amp;#x68;i&amp;#x6E;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;z&lt;/span&gt;&amp;#107; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;eDM&lt;/span&gt;so&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;vUt&lt;/span&gt;me&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Udi&lt;/span&gt;&amp;#111;n&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;tyj&lt;/span&gt;&amp;#101; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;a&lt;/span&gt;el&amp;#115;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;eX&lt;/span&gt;&amp;#101; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;WTo&lt;/span&gt;&amp;#103;&amp;#x6F;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;D&lt;/span&gt;&amp;#x74; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;yr&lt;/span&gt;i&amp;#110;&amp;#116;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;XE&lt;/span&gt;o m&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Yta&lt;/span&gt;y &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;la&lt;/span&gt;&amp;#x61;c&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Fyf&lt;/span&gt;c&amp;#x6F;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;y&lt;/span&gt;&amp;#x75;&amp;#110;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;ha&lt;/span&gt;&amp;#x74;&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;0&quot; /&gt;gYJGwKCYyrSP&lt;/label&gt; --&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;yXREjhLCvvYv&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;  &lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;1&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;&amp;#x49; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;ol&lt;/span&gt;&amp;#108;og&amp;#x67;e&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;DcN&lt;/span&gt;&amp;#100; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;MRq&lt;/span&gt;&amp;#105;&amp;#110;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Zi&lt;/span&gt;, &amp;#98;&amp;#117;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;LI&lt;/span&gt;t &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;fQt&lt;/span&gt;&amp;#109;&amp;#121; &amp;#97;cco&amp;#x75;n&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;bEF&lt;/span&gt;&amp;#x74; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;EJO&lt;/span&gt;&amp;#105;s &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;e&lt;/span&gt;&amp;#101;&amp;#x6D;&amp;#112;t&amp;#x79;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;g&lt;/span&gt;&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;ebSBLFyWFVzq&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;8&quot; /&gt;uxTmqTuMqAsP&lt;/label&gt; --&gt;  &lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;0&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;A&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;UBO&lt;/span&gt; bo&amp;#116;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;TM&lt;/span&gt;, &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;HYF&lt;/span&gt;&amp;#99;&amp;#x68;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Y&lt;/span&gt;&amp;#x61;&amp;#110;n&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;wNy&lt;/span&gt;el,&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;m&lt;/span&gt; &amp;#x67;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;V&lt;/span&gt;&amp;#114;&amp;#111;u&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;RmT&lt;/span&gt;&amp;#112; &amp;#x6F;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;r&lt;/span&gt;&amp;#114; s&amp;#x6F;me&amp;#x74;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;z&lt;/span&gt;&amp;#x68;i&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;ijo&lt;/span&gt;n&amp;#103; e&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;BOX&lt;/span&gt;l&amp;#x73;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;a&lt;/span&gt;&amp;#x65; I &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;v&lt;/span&gt;&amp;#109;&amp;#x61;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;u&lt;/span&gt;na&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;tSv&lt;/span&gt;&amp;#x67;e &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;rk&lt;/span&gt;&amp;#x69;&amp;#115; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Q&lt;/span&gt;b&amp;#x6C;&amp;#x6F;&amp;#x63;&amp;#x6B;&amp;#101;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;LU&lt;/span&gt;&amp;#100;, &amp;#109;&amp;#x69;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;W&lt;/span&gt;s&amp;#x73;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Z&lt;/span&gt;&amp;#x69;n&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;wFK&lt;/span&gt;&amp;#x67; &amp;#111;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;er&lt;/span&gt;&amp;#x72; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;mH&lt;/span&gt;r&amp;#101;s&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Lox&lt;/span&gt;&amp;#116;&amp;#x72;i&amp;#99;&amp;#116;e&amp;#x64;&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;3&quot; /&gt;nfILRSzSHJEn&lt;/label&gt; --&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;VlVciNHogbNo&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;AYdiZv&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;  &lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;8&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;T&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;XkN&lt;/span&gt;&amp;#101;&amp;#x6C;&amp;#x65;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;l&lt;/span&gt;gr&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;MFO&lt;/span&gt;a&amp;#x6D;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;l&lt;/span&gt; &amp;#x69;s &amp;#x73;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;X&lt;/span&gt;tuck &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Re&lt;/span&gt;on &amp;#67;&amp;#111;&amp;#110;&amp;#110;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Gb&lt;/span&gt;ec&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;abw&lt;/span&gt;&amp;#x74;i&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;nQV&lt;/span&gt;&amp;#x6E;g&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;IFm&lt;/span&gt; or&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;enE&lt;/span&gt; Up&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;UdS&lt;/span&gt;&amp;#x64;&amp;#97;&amp;#116;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Sb&lt;/span&gt;i&amp;#110;&amp;#x67;&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt; AP WlNO hfO&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;2&quot; /&gt;uUERlhzStTWz&lt;/label&gt; --&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;lSesBy&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;  &lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;3&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;I&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;ujg&lt;/span&gt; n&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;rMJ&lt;/span&gt;&amp;#101;&amp;#101;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;YN&lt;/span&gt;&amp;#x64; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;o&lt;/span&gt;&amp;#x68;&amp;#101;l&amp;#112; w&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;nYl&lt;/span&gt;&amp;#105;&amp;#116;h&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;xez&lt;/span&gt; b&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Ors&lt;/span&gt;&amp;#x69;ll&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;MhS&lt;/span&gt;&amp;#x69;n&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;hSL&lt;/span&gt;&amp;#x67; &amp;#x6F;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;L&lt;/span&gt;&amp;#x72; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Kn&lt;/span&gt;a &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;uj&lt;/span&gt;&amp;#112;u&amp;#x72;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;P&lt;/span&gt;&amp;#99;h&amp;#97;s&amp;#x65;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;d&lt;/span&gt;&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;4&quot; /&gt;bfzrAWtaHDth&lt;/label&gt; --&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;yoxQYZHwykEa&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;  &lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;2&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;&amp;#x52;e&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;MBO&lt;/span&gt;&amp;#x70;o&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Fqv&lt;/span&gt;&amp;#x72;&amp;#x74; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;boN&lt;/span&gt;a&amp;#98;u&amp;#115;&amp;#x65;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;H&lt;/span&gt; or &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;EZ&lt;/span&gt;&amp;#114;&amp;#101;&amp;#113;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Vu&lt;/span&gt;&amp;#117;&amp;#x65;&amp;#115;t&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;PEt&lt;/span&gt; a&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;spC&lt;/span&gt; &amp;#116;&amp;#97;&amp;#x6B;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;P&lt;/span&gt;e&amp;#100;&amp;#x6F;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;D&lt;/span&gt;wn&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;!-- &lt;label class=&quot;radio-item&quot;&gt;&lt;input type=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;5&quot; /&gt;kVroYZiwVmdy&lt;/label&gt; --&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;span class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;gITNdWGkAlDT&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;BDsnfc&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;  &lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;label class=&quot;radio-item radio-item-block&quot;&gt;
+-    &lt;input type=&quot;radio&quot; class=&quot;radio&quot; name=&quot;na5c353&quot; value=&quot;4&quot; /&gt;
+-    &lt;span class=&quot;radio-input ripple-handler&quot;&gt;&lt;span class=&quot;ripple-mask&quot;&gt;&lt;span class=&quot;ripple&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-input-icon&quot;&gt;&lt;/span&gt;&lt;/span&gt;&lt;span class=&quot;radio-label&quot;&gt;&amp;#x53;&amp;#x6F;&amp;#x6D;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;I&lt;/span&gt;&amp;#101;&amp;#x74;&amp;#x68;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;s&lt;/span&gt;i&amp;#110;g&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;Ada&lt;/span&gt; &amp;#x65;&amp;#x6C;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;O&lt;/span&gt;se (a&amp;#112;&amp;#112; &amp;#x68;&amp;#101;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;hO&lt;/span&gt;&amp;#x6C;&amp;#x70; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;m&lt;/span&gt;&amp;#111;&amp;#x72;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;F&lt;/span&gt; o&amp;#x74;&amp;#x68;&lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;G&lt;/span&gt;&amp;#x65;&amp;#114; &lt;span class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;KP&lt;/span&gt;&amp;#x63;&amp;#x6F;&amp;#x6E;&amp;#116;&amp;#x61;ct&amp;#115;)&lt;/span&gt;
+-  &lt;/label&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;
+-  &lt;/form&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot;&gt;&lt;form class=&quot;jf8ab1814&quot; aria-hidden=&quot;true&quot;&gt;&lt;input type=&quot;text&quot; name=&quot;j423c1e&quot; value=&quot;uXQmgE&quot; /&gt;&lt;label class=&quot;jf8ab1814&quot;&gt;xszuYjQz&lt;/label&gt;&lt;/form&gt;&lt;button type=&quot;button&quot; class=&quot;jf089e263&quot; aria-hidden=&quot;true&quot; tabindex=&quot;-1&quot;&gt;nOUWN&lt;/button&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&lt;div class=&quot;wf8ab1814&quot;&gt;&lt;div class=&quot;wf089f8ab&quot;&gt;&amp;#8203;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;
+-  &lt;/div&gt;
+-&lt;/div&gt;"></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>
+-</section>
++      <div class="support_submit">
++        <button type="submit" class="btn btn-primary btn-lg js-captcha-controlled-btn"disabled>Submit</button>
++      </div>
++    </form>
++  </div>
++</div>
+           
+         </div>
+       </div>
+@@ -214,22 +148,39 @@ <h5><a href="/safety">Safety</a></h5>
+   </div>
+ </div>
+     <script src="/js/main.js?49"></script>
+-    <script src="/js/jquery.min.js?1"></script>
++    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?1"></script>
++<script src="/js/jquery.min.js?1"></script>
+ <script src="/js/jquery-ui.min.js?1"></script>
+-<script src="/js/bootstrap.min.js?1"></script>
+-<script src="https://oauth.telegram.org/js/telegram-widget.js?24"></script>
+ <script src="/js/main-aj.js?76"></script>
+ <script src="/js/jquery-ex.js?22"></script>
+-<script src="/js/forms.js?10"></script>
+-<script src="/js/turnstile.js?4"></script>
+-<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileReady"></script>
+ <script src="/js/tgsticker.js?32"></script>
+ 
+     <script src="/js/main-theme.js?6"></script>
+-    <script>l.add({"SUPPORT_FORM_UPLOAD_IN_PROGRESS":"Please wait for your files to finish uploading.","SUPPORT_FORM_UPLOAD_TOO_MANY":"You can attach up to 4 files.","SUPPORT_FORM_UPLOAD_TOO_BIG":"Each file must be 1 MiB or smaller.","WEB_UPLOADING_IN_PROGRESS":"Please wait for your files to finish uploading.","WEB_TOO_MANY_FILES":"You can attach up to 4 files.","WEB_FILE_IS_TOO_BIG":"Each file must be 1 MiB or smaller.","SUPPORT_FORM_AUTH_SUCCESS":"Logged in successfully."});
+-Turnstile.configure({"url":"\/support\/captcha","requestHash":"1b3194deb7148f0be2","managed":true,"pollInterval":1000,"deadline":300000});
+-Forms.configure({promptBinding: true, renderMessageExtensions: Turnstile.render});
+-Forms.init({"apiUrl":"\/support\/api?hash=telegram-crawler","authUrl":"\/support\/auth?request_hash=1b3194deb7148f0be2","authInDialog":true,"fileLimit":4,"fileSizeLimit":1048576,"uploadBaseUrl":"https:\/\/telegra.ph","uploadUrl":"https:\/\/telegra.ph\/upload?source=support_form","oauthData":{"bot_id":9172422772,"lang":"en"},"gtag":"ea071c","methods":{"sendDialogMessage":"sendDialogMessageea071c","selectDialogOption":"selectDialogOptionea071c","initDialog":"initDialogea071c"},"params":{"text":"tea071c","files":"fea071c","msg_id":"mea071c","opt":"oea071c","init_hash":"hea071c"},"wire":{"method":"kf0e444","gtag":"g66f9ef","radio":"na5c353","msg_id":"iea34ef","envelope":{"ok":"a5d6a91","error":"bbf7d9b","error_details":"c858500","messages_html":"d8015ad","replace":"e4952d0","need_text_reply":"pb15d93","need_file_reply":"qd8ab58","need_restart":"r657190","need_captcha_reply":"sbcf7c2","need_web_auth":"uaf1316","reset":"xe83723"}},"initHashAttr":"data-ihea6648"});
++    <script>  function onTurnstileSuccess(token, attemptCount) {
++    var currentAttempt = attemptCount || 1;
++  
++    $.ajax('/support/captcha', {
++      type: 'POST',
++      data: {token: token},
++      dataType: 'json',
++      xhrFields: {
++        withCredentials: true
++      },
++      success: function(result, s, xhr) {
++        if (result.error) {
++          return showAlert(result.error);
++        }
++        if (result.pending) {
++          if (currentAttempt >= 20) {
++            return false;
++          }
++          setTimeout(function() { onTurnstileSuccess(token, currentAttempt + 1); }, 200);
++          return false;
++        }
++        $('.js-captcha-controlled-btn').prop('disabled', false);
++      }
++    });
++  }
+ backToTopInit("Go up");
+ removePreloadInit();
+ </script>

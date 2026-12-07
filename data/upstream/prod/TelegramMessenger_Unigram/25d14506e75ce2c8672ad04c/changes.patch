@@ -1,0 +1,316 @@
+diff --git a/Telegram/Controls/ProfileGiftsCover.xaml.cs b/Telegram/Controls/ProfileGiftsCover.xaml.cs
+@@ -54,9 +54,9 @@ public float TransitionFraction
+         private void Update(float avatarTransitionFraction, UIElement titleRoot)
+         {
+             var newSize = new Vector2(ActualSize.X + 36, ActualSize.Y);
+-            var seed = _seed;
+ 
+-            var gifts = GetPinnedGifts(out long hash);
++            // Runs for every scroll step: hashing reads the list in place, and only a change builds it.
++            var hash = GetHash(GetSource(), GetWornGiftId());
+ 
+             var avatarSize = new Vector2(120, 120);
+             var centerFrame = new RectangleF((-72 + newSize.X - avatarSize.X) / 2f, (-36 + 204 - avatarSize.Y) / 2f, avatarSize.X, avatarSize.Y);
+@@ -99,7 +99,7 @@ private void GeneratePositions(float avatarTransitionFraction, UIElement titleRo
+             var newSize = new Vector2(ActualSize.X + 36, ActualSize.Y);
+             var seed = _seed;
+ 
+-            var gifts = GetPinnedGifts(out long hash);
++            var gifts = GetShownGifts(GetSource(), GetWornGiftId(), out long hash);
+ 
+             var avatarSize = new Vector2(120, 120);
+             var centerFrame = new RectangleF((-72 + newSize.X - avatarSize.X) / 2f, (-36 + 204 - avatarSize.Y) / 2f, avatarSize.X, avatarSize.Y);
+@@ -143,11 +143,13 @@ private void GeneratePositions(float avatarTransitionFraction, UIElement titleRo
+ 
+             for (int i = 0; i < Math.Max(iconPositions.Count, gifts.Count); i++)
+             {
+-                if (i >= gifts.Count || i >= iconPositions.Count || gifts[i].Gift is not SentGiftUpgraded upgraded)
++                if (i >= gifts.Count || i >= iconPositions.Count)
+                 {
+                     continue;
+                 }
+ 
++                var upgraded = gifts[i];
++
+                 OrbitGenerator.Position iconPosition = iconPositions[i];
+                 var itemDistanceFraction = Math.Max(0.0f, Math.Min(0.5f, (iconPosition.Distance - avatarSize.X / 2.0f) / 144.0f));
+                 var itemScaleFraction = OrbitGenerator.PatternScaleValueAt(fraction: Math.Min(1.0f, avatarTransitionFraction * 1.33f), t: itemDistanceFraction, reverse: false);
+@@ -159,7 +161,7 @@ private void GeneratePositions(float avatarTransitionFraction, UIElement titleRo
+ 
+                 var absolutePosition = effectivePosition.GetAbsolutePosition(centerFrame.Center);
+ 
+-                var centerColor = upgraded.Gift.Backdrop.Colors.CenterColor.ToColor().WithBrightness(0.3f);
++                var centerColor = upgraded.Backdrop.Colors.CenterColor.ToColor().WithBrightness(0.3f);
+ 
+                 var gradient = new RadialGradientBrush();
+                 gradient.Center = new Point(0.5f, 0.5f);
+@@ -181,7 +183,7 @@ private void GeneratePositions(float avatarTransitionFraction, UIElement titleRo
+ 
+                 var icon = new CustomEmojiIcon
+                 {
+-                    Source = DelayedFileSource.FromSticker(ViewModel.ClientService, upgraded.Gift.Model.Sticker),
++                    Source = DelayedFileSource.FromSticker(ViewModel.ClientService, upgraded.Model.Sticker),
+                     Width = 28,
+                     Height = 28,
+                     FrameSize = new Size(28, 28),
+@@ -241,28 +243,59 @@ private void OnReady(object sender, EventArgs e)
+             visual.StartAnimation("Scale", scale);
+         }
+ 
+-        private IList<ReceivedGift> GetPinnedGifts(out long hash)
++        // The profile's pins, never the tab's list, which a collection or a filter changes.
++        private IList<ReceivedGift> GetSource()
+         {
+-            hash = 0;
++            return ViewModel?.GiftsTab?.PinnedGifts ?? Array.Empty<ReceivedGift>();
++        }
+ 
+-            var itemsView = ViewModel?.GiftsTab?.Items;
+-            if (itemsView == null)
++        private long GetWornGiftId()
++        {
++            var viewModel = ViewModel;
++            if (viewModel?.Chat is not Chat chat)
+             {
+-                return Array.Empty<ReceivedGift>();
++                return 0;
+             }
+ 
+-            var items = new List<ReceivedGift>();
++            var status = viewModel.ClientService.TryGetUser(chat, out User user)
++                ? user.EmojiStatus
++                : chat.EmojiStatus;
+ 
+-            foreach (var gift in itemsView)
++            return status?.Type is EmojiStatusTypeUpgradedGift upgradedGift
++                ? upgradedGift.UpgradedGiftId
++                : 0;
++        }
++
++        private static long GetHash(IList<ReceivedGift> source, long wornGiftId)
++        {
++            var hash = 0L;
++
++            for (int i = 0; i < source.Count; i++)
+             {
+-                if (gift.IsPinned && gift.Gift is SentGiftUpgraded upgraded)
++                if (source[i].Gift is SentGiftUpgraded upgraded && upgraded.Gift.Id != wornGiftId)
+                 {
+-                    items.Add(gift);
+                     hash = ((hash * 20261) + 0x80000000L + upgraded.Gift.Id) % 0x80000000L;
+                 }
+             }
+ 
+-            return items;
++            return hash;
++        }
++
++        private static IList<UpgradedGift> GetShownGifts(IList<ReceivedGift> source, long wornGiftId, out long hash)
++        {
++            hash = GetHash(source, wornGiftId);
++
++            var gifts = new List<UpgradedGift>(source.Count);
++
++            for (int i = 0; i < source.Count; i++)
++            {
++                if (source[i].Gift is SentGiftUpgraded upgraded && upgraded.Gift.Id != wornGiftId)
++                {
++                    gifts.Add(upgraded.Gift);
++                }
++            }
++
++            return gifts;
+         }
+     }
+ 
+diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs
+@@ -40,6 +40,7 @@ public partial class ProfileGiftsTabViewModel : ViewModelBase, IHandle, IDiffHan
+         // The profile's pinned gifts in order, whichever collection or filter is on screen;
+         // null until a pin operation needs it.
+         private List<ReceivedGift> _pinned;
++        private IList<ReceivedGift> _pinnedGifts = Array.Empty<ReceivedGift>();
+ 
+         public ProfileGiftsTabViewModel(IClientService clientService, ISettingsService settingsService, IEventAggregator aggregator)
+             : base(clientService, settingsService, aggregator)
+@@ -391,7 +392,7 @@ private void UpdateIsSaved(string receivedGiftId, bool isSaved)
+             var unpinned = !isSaved && IsPinned(receivedGiftId);
+             if (unpinned && _pinned != null)
+             {
+-                _pinned = Without(_pinned, receivedGiftId);
++                SetPinned(Without(_pinned, receivedGiftId));
+             }
+ 
+             foreach (var collection in Collections)
+@@ -438,7 +439,7 @@ private void Handle(UpdateGiftIsSold update)
+             {
+                 if (_pinned != null)
+                 {
+-                    _pinned = Without(_pinned, update.ReceivedGiftId);
++                    SetPinned(Without(_pinned, update.ReceivedGiftId));
+                 }
+ 
+                 foreach (var collection in Collections)
+@@ -679,6 +680,34 @@ public bool SortByPrice
+             }
+         }
+ 
++        public bool HasFilters => _excludeUnsaved || _excludeSaved || _excludeUnlimited || _excludeUpgradable || _excludeNonUpgradable || _excludeUpgraded || _sortByPrice;
++
++        public void ResetFilters()
++        {
++            if (!HasFilters)
++            {
++                return;
++            }
++
++            _excludeUnsaved = false;
++            _excludeSaved = false;
++            _excludeUnlimited = false;
++            _excludeUpgradable = false;
++            _excludeNonUpgradable = false;
++            _excludeUpgraded = false;
++            _sortByPrice = false;
++
++            RaisePropertyChanged(nameof(ExcludeUnsaved));
++            RaisePropertyChanged(nameof(ExcludeSaved));
++            RaisePropertyChanged(nameof(ExcludeUnlimited));
++            RaisePropertyChanged(nameof(ExcludeUpgradable));
++            RaisePropertyChanged(nameof(ExcludeNonUpgradable));
++            RaisePropertyChanged(nameof(ExcludeUpgraded));
++            RaisePropertyChanged(nameof(SortByPrice));
++
++            Reload();
++        }
++
+         /// <summary>
+         /// Limits the list to gifts that can still be upgraded, as the type filters would; takes
+         /// effect on the next load.
+@@ -796,26 +825,51 @@ public IAsyncOperation<LoadMoreItemsResult> LoadMoreItemsAsync(uint count)
+ 
+                     var total = 0u;
+                     var limit = count == 3 ? 3 : 50;
++                    var first = !IsLoaded;
+ 
+                     var response = await _viewModel.ClientService.SendAsync(new GetReceivedGifts(_ownerId, _collection.Id, _excludeUnsaved, _excludeSaved, _excludeUnlimited, _excludeUpgradable, _excludeNonUpgradable, _excludeUpgraded, false, false, _sortByPrice, _nextOffsetId, limit));
+                     if (response is ReceivedGifts gifts)
+                     {
+                         _nextOffsetId = gifts.NextOffset;
+ 
++                        // Sorted by date with nothing left out, the first page opens with every
++                        // pinned gift, and the header needs no request of its own for them. They
++                        // are only known to be all of them once a gift that is not pinned follows.
++                        var leading = first && _collection.Id == 0 && !_excludeUnsaved && !_excludeSaved && !_excludeUnlimited && !_excludeUpgradable && !_excludeNonUpgradable && !_excludeUpgraded && !_sortByPrice;
++                        var complete = leading && string.IsNullOrEmpty(gifts.NextOffset);
++                        var pinned = leading ? new List<ReceivedGift>() : null;
++
+                         foreach (var gift in gifts.Gifts)
+                         {
+-                            Add(_viewModel.GetOrCreate(gift));
++                            var item = _viewModel.GetOrCreate(gift);
++
++                            if (leading && item.IsPinned)
++                            {
++                                pinned.Add(item);
++                            }
++                            else if (leading)
++                            {
++                                leading = false;
++                                complete = true;
++                            }
++
++                            Add(item);
+                             total++;
+                         }
++
++                        if (first)
++                        {
++                            _viewModel.OnFirstPage(complete ? pinned : null);
++                        }
+                     }
+ 
+                     _viewModel.OnItemsReady();
+ 
+-                    _collection.IsEmpty = Items.Count == 0;
+-
+                     HasMoreItems = !string.IsNullOrEmpty(_nextOffsetId);
+                     IsLoaded = true;
+ 
++                    _collection.OnLoaded(Items.Count == 0);
++
+                     _loading = false;
+                     return new LoadMoreItemsResult
+                     {
+@@ -960,7 +1014,35 @@ private async Task<List<ReceivedGift>> GetPinnedAsync()
+                 pinned.Add(GetOrCreate(gift));
+             }
+ 
+-            return _pinned = pinned;
++            SetPinned(pinned);
++            return pinned;
++        }
++
++        /// <summary>
++        /// The pinned gifts the profile header shows. Unlike the list pinning works from, a reload
++        /// does not clear it, so the header keeps its gifts until the new list arrives.
++        /// </summary>
++        public IList<ReceivedGift> PinnedGifts => _pinnedGifts;
++
++        public event EventHandler PinnedGiftsChanged;
++
++        private void SetPinned(List<ReceivedGift> pinned)
++        {
++            _pinned = pinned;
++            _pinnedGifts = pinned;
++            PinnedGiftsChanged?.Invoke(this, EventArgs.Empty);
++        }
++
++        private void OnFirstPage(List<ReceivedGift> pinned)
++        {
++            if (pinned != null)
++            {
++                SetPinned(pinned);
++            }
++            else if (_pinned == null)
++            {
++                _ = GetPinnedAsync();
++            }
+         }
+ 
+         public async Task<bool> IsPinLimitReachedAsync(ReceivedGift gift)
+@@ -1100,7 +1182,7 @@ private async Task<bool> SetPinnedAsync(List<ReceivedGift> pinned, List<Received
+ 
+         private void ApplyPinned(List<ReceivedGift> pinned, List<ReceivedGift> updated)
+         {
+-            _pinned = updated;
++            SetPinned(updated);
+ 
+             foreach (var gift in pinned)
+             {
+@@ -1517,6 +1599,7 @@ public bool IsEmpty
+                 if (Set(ref _isEmpty, value))
+                 {
+                     RaisePropertyChanged(nameof(ShowEmptyState));
++                    RaisePropertyChanged(nameof(ShowNotFound));
+                 }
+             }
+         }
+@@ -1527,6 +1610,19 @@ public bool IsEmpty
+         /// </summary>
+         public bool ShowEmptyState => _isEmpty && Id != 0 && _viewModel.IsOwned;
+ 
++        /// <summary>
++        /// Only an answer once the list has loaded: a reload empties it first.
++        /// </summary>
++        public bool ShowNotFound => _isEmpty && Id == 0 && _viewModel.HasFilters && Items.Source.IsLoaded;
++
++        // IsEmpty may already hold the answer from the reload that emptied the list, so the
++        // loaded state is raised whether it changed or not.
++        public void OnLoaded(bool empty)
++        {
++            IsEmpty = empty;
++            RaisePropertyChanged(nameof(ShowNotFound));
++        }
++
+         //public void ReorderStories()
+         //{
+         //    if (Id != 0)

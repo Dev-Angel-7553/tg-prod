@@ -1,0 +1,172 @@
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -6226,6 +6226,27 @@ void ListWidget::setupThanosEffect() {
+ 		lifetime());
+ }
+ 
++Fn<bool(QRect)> ListWidget::elementEmojiRepaint(
++		not_null<const Element*> view,
++		const QPainter &p) const {
++	const auto origin = QTransform::fromTranslate(0, itemTop(view));
++	if (p.device() != this
++		|| p.worldTransform() != origin
++		|| !collapseGaps().empty()) {
++		return nullptr;
++	}
++	const auto size = QSize(view->width(), view->height());
++	return [=](QRect rect) {
++		if (view->pendingResize()
++			|| size != QSize(view->width(), view->height())
++			|| !collapseGaps().empty()) {
++			return false;
++		}
++		view->repaint(rect);
++		return true;
++	};
++}
++
+ void ListWidget::repaintItem(const Element *view) {
+ 	if (!view) {
+ 		return;
+diff --git a/Telegram/SourceFiles/ui/effects/fireworks_animation.cpp b/Telegram/SourceFiles/ui/effects/fireworks_animation.cpp
+@@ -10,6 +10,8 @@ For license and copyright information please follow this link:
+ #include "base/random.h"
+ #include "ui/painter.h"
+ 
++#include <QtWidgets/QWidget>
++
+ namespace Ui {
+ namespace {
+ 
+@@ -44,6 +46,46 @@ FireworksAnimation::FireworksAnimation(Fn<void()> repaint)
+ 	_animation.start();
+ }
+ 
++FireworksAnimation::FireworksAnimation(not_null<QWidget*> overlay)
++: FireworksAnimation([=, this, last = QRegion(overlay->rect())]() mutable {
++	auto current = paintRegion(overlay->rect());
++	if (_animation.animating()) {
++		overlay->update(last + current);
++	} else {
++		overlay->update();
++	}
++	last = std::move(current);
++}) {
++}
++
++QPointF FireworksAnimation::position(
++		const Particle &particle,
++		const QRect &rect) const {
++	return {
++		rect.x() + (particle.x * rect.width() / kFireworkWidth),
++		rect.y() + (particle.y * rect.height() / kFireworkHeight),
++	};
++}
++
++QRegion FireworksAnimation::paintRegion(const QRect &rect) const {
++	auto halves = std::array<QRect, 2>();
++	for (const auto &particle : _particles) {
++		if (particle.finished) {
++			continue;
++		}
++		const auto point = position(particle, rect);
++		const auto radius = particle.size + _smallSide + 2;
++		const auto bounds = QRect(
++			int(point.x()) - radius,
++			int(point.y()) - radius,
++			2 * radius + 1,
++			2 * radius + 1);
++		const auto right = (point.x() >= rect.x() + rect.width() / 2.);
++		halves[right] |= bounds.intersected(rect);
++	}
++	return QRegion(halves[0]) + halves[1];
++}
++
+ void FireworksAnimation::update(crl::time now) {
+ 	const auto passed = _lastUpdate ? (now - _lastUpdate) : kFirstUpdateTime;
+ 	_lastUpdate = now;
+@@ -87,15 +129,14 @@ void FireworksAnimation::paintParticle(
+ 		const Particle &particle,
+ 		const QRect &rect) {
+ 	const auto size = particle.size;
+-	const auto x = rect.x() + (particle.x * rect.width() / kFireworkWidth);
+-	const auto y = rect.y() + (particle.y * rect.height() / kFireworkHeight);
++	const auto point = position(particle, rect);
+ 	p.setBrush(_brushes[particle.color]);
+ 	if (particle.type == Particle::Type::Circle) {
+-		p.drawEllipse(x, y, size, size);
++		p.drawEllipse(point.x(), point.y(), size, size);
+ 	} else {
+ 		const auto rect = QRect(-size, -_smallSide, size, _smallSide);
+ 		p.save();
+-		p.translate(x, y);
++		p.translate(point);
+ 		p.rotate(particle.rotation);
+ 		p.drawRoundedRect(rect, _smallSide, _smallSide);
+ 		p.restore();
+diff --git a/Telegram/SourceFiles/wallet/wallet_content.cpp b/Telegram/SourceFiles/wallet/wallet_content.cpp
+@@ -23,6 +23,7 @@ For license and copyright information please follow this link:
+ #include "boxes/passcode_box.h"
+ #include "boxes/peer_list_box.h"
+ #include "boxes/peer_list_controllers.h"
++#include "boxes/stacked_box_actions.h"
+ #include "core/application.h"
+ #include "core/core_settings.h"
+ #include "core/credits_amount.h"
+@@ -13175,7 +13176,7 @@ void WalletConflictBox(
+ 	box->lifetime().add(closed);
+ 	const auto wallet = &show->session().wallet();
+ 
+-	box->setStyle(st::walletConflictBox);
++	auto boxActions = Ui::StackedBoxActions(box, st::walletConflictBox);
+ 	Ui::AddSkip(box->verticalLayout(), st::walletConflictBoxTopSkip);
+ 	box->addRow(
+ 		object_ptr<Ui::FlatLabel>(
+@@ -13220,26 +13221,15 @@ void WalletConflictBox(
+ 				Ui::AddSkip(content);
+ 			}
+ 			const auto key = record.publicKey;
+-			const auto showPhrase = content->add(
+-				object_ptr<Ui::RoundButton>(
+-					content,
+-					tr::lng_wallet_keys_show_phrase(),
+-					st::defaultLightButton),
+-				st::boxRowPadding,
+-				style::al_justify);
+-			showPhrase->setFullRadius(true);
++			auto actions = Ui::StackedBoxActions(content);
++			const auto showPhrase = actions.add(
++				tr::lng_wallet_keys_show_phrase());
+ 			showPhrase->setClickedCallback([=] {
+ 				WalletRevealFlow(show, key);
+ 			});
+-			Ui::AddSkip(content);
+-			const auto switchNow = content->add(
+-				object_ptr<Ui::RoundButton>(
+-					content,
+-					tr::lng_wallet_conflict_switch(),
+-					st::attentionBoxButton),
+-				st::boxRowPadding,
+-				style::al_justify);
+-			switchNow->setFullRadius(true);
++			const auto switchNow = actions.add(
++				tr::lng_wallet_conflict_switch(),
++				st::attentionBoxButton);
+ 			switchNow->setClickedCallback([=] {
+ 				if (state->busy) {
+ 					return;
+@@ -13289,14 +13279,7 @@ void WalletConflictBox(
+ 	}, box->lifetime());
+ 
+ 	Ui::AddSkip(box->verticalLayout());
+-	const auto cancel = box->verticalLayout()->add(
+-		object_ptr<Ui::RoundButton>(
+-			box,
+-			tr::lng_cancel(),
+-			st::defaultLightButton),
+-		st::boxRowPadding,
+-		style::al_justify);
+-	cancel->setFullRadius(true);
++	const auto cancel = boxActions.add(tr::lng_cancel());
+ 	cancel->setClickedCallback([=] {
+ 		box->closeBox();
+ 	});

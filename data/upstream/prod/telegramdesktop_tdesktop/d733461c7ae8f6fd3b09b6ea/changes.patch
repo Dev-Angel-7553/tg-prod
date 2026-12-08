@@ -1,0 +1,1065 @@
+diff --git a/Telegram/SourceFiles/api/api_album_order.cpp b/Telegram/SourceFiles/api/api_album_order.cpp
+@@ -0,0 +1,340 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "api/api_album_order.h"
++
++#include "api/api_editing.h"
++#include "apiwrap.h"
++#include "base/unixtime.h"
++#include "data/data_channel.h"
++#include "data/data_document.h"
++#include "data/data_groups.h"
++#include "data/data_photo.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_item_components.h"
++#include "main/main_session.h"
++#include "mtproto/mtproto_response.h"
++
++namespace Api {
++namespace {
++
++AlbumAttachment Attachment(not_null<HistoryItem*> item) {
++	const auto media = item->media();
++	return {
++		.photo = media->photo(),
++		.document = media->document(),
++		.cover = media->videoCover(),
++		.timestamp = media->videoTimestamp(),
++		.ttl = int(media->ttlSeconds()),
++		.spoiler = media->hasSpoiler(),
++	};
++}
++
++MTPInputMedia InputMedia(
++		const AlbumAttachment &attachment,
++		DocumentData *liveVideo) {
++	if (const auto photo = attachment.photo) {
++		using Flag = MTPDinputMediaPhoto::Flag;
++		return MTP_inputMediaPhoto(
++			MTP_flags((liveVideo ? Flag::f_live_photo : Flag())
++				| (attachment.spoiler ? Flag::f_spoiler : Flag())
++				| (attachment.ttl ? Flag::f_ttl_seconds : Flag())),
++			photo->mtpInput(),
++			MTP_int(attachment.ttl),
++			liveVideo ? liveVideo->mtpInput() : MTPInputDocument());
++	}
++	using Flag = MTPDinputMediaDocument::Flag;
++	return MTP_inputMediaDocument(
++		MTP_flags((attachment.spoiler ? Flag::f_spoiler : Flag())
++			| (attachment.cover ? Flag::f_video_cover : Flag())
++			| (attachment.timestamp ? Flag::f_video_timestamp : Flag())
++			| (attachment.ttl ? Flag::f_ttl_seconds : Flag())),
++		attachment.document->mtpInput(),
++		attachment.cover ? attachment.cover->mtpInput() : MTPInputPhoto(),
++		MTP_int(attachment.timestamp),
++		MTP_int(attachment.ttl),
++		MTPstring());
++}
++
++} // namespace
++
++bool AlbumOrder::changed() const {
++	for (auto i = 0; i != int(order.size()); ++i) {
++		if (order[i] != i || attachments[i] != expected[i]) {
++			return true;
++		}
++	}
++	return false;
++}
++
++bool CanReorderAlbum(not_null<HistoryItem*> item) {
++	if (item->groupId().empty()) {
++		return false;
++	}
++	const auto group = item->history()->owner().groups().find(item);
++	return group
++		&& group->items.size() > 1
++		&& ranges::all_of(
++		group->items,
++		[](not_null<HistoryItem*> part) {
++			const auto media = part->media();
++			return !part->isSending()
++				&& !part->hasFailed()
++				&& part->allowsEdit(base::unixtime::now())
++				&& part->allowsEditMedia()
++				&& part->computeSuggestionActions() == SuggestionActions::None
++				&& media
++				&& (media->photo() || media->document());
++		});
++}
++
++std::shared_ptr<AlbumOrder> CaptureAlbumOrder(not_null<HistoryItem*> item) {
++	if (!CanReorderAlbum(item)) {
++		return nullptr;
++	}
++	const auto result = std::make_shared<AlbumOrder>();
++	const auto group = item->history()->owner().groups().find(item);
++	for (const auto part : group->items) {
++		result->order.push_back(int(result->slots.size()));
++		result->slots.push_back(part->fullId());
++		result->attachments.push_back(Attachment(part));
++	}
++	result->expected = result->attachments;
++	return result;
++}
++
++namespace {
++
++void SendAlbumEdits(
++		not_null<HistoryItem*> item,
++		const TextWithEntities &caption,
++		SendOptions options,
++		bool spoilered,
++		VideoCoverEdit cover,
++		std::shared_ptr<AlbumOrder> album,
++		const std::vector<int> &order,
++		mtpRequestId operationId,
++		Fn<void(mtpRequestId)> done,
++		Fn<void(const QString &, mtpRequestId)> fail) {
++	const auto group = item->history()->owner().groups().find(item);
++	const auto count = int(album->order.size());
++	auto valid = CanReorderAlbum(item) && int(group->items.size()) == count;
++	for (auto i = 0; valid && i != count; ++i) {
++		const auto part = group->items[i];
++		valid = part->fullId() == album->slots[i]
++			&& Attachment(part) == album->expected[i];
++	}
++	if (!valid) {
++		album->stale = true;
++		fail(kAlbumOrderFailed, operationId);
++		return;
++	}
++
++	struct Batch {
++		int pending = 0;
++		bool failed = false;
++	};
++	const auto batch = std::make_shared<Batch>();
++	for (auto i = 0; i != count; ++i) {
++		const auto part = group->items[i];
++		const auto source = order[i];
++		auto attachment = album->attachments[source];
++		if (album->slots[source] == item->fullId()) {
++			attachment.spoiler = spoilered;
++			if (cover && attachment.document) {
++				attachment.cover = cover.photo;
++			}
++		}
++		if (part != item && attachment == album->expected[i]) {
++			continue;
++		}
++		auto send = (part == item) ? options : SendOptions();
++		send.scheduled = part->isScheduled() ? part->date() : 0;
++		send.scheduleRepeatPeriod = part->scheduleRepeatPeriod();
++		send.invertCaption = (part == item)
++			? options.invertCaption
++			: part->invertMedia();
++		const auto finish = [=](const QString &error) {
++			if (error.isEmpty() || error == u"MESSAGE_NOT_MODIFIED"_q) {
++				album->expected[i] = attachment;
++			} else {
++				batch->failed = true;
++			}
++			if (!--batch->pending) {
++				if (!batch->failed) {
++					done(operationId);
++				} else {
++					fail(kAlbumOrderFailed, operationId);
++				}
++			}
++		};
++		++batch->pending;
++		EditAlbumMedia(
++			part,
++			(part == item) ? &caption : nullptr,
++			send,
++			InputMedia(attachment, album->liveVideos[source]),
++			[=] { finish({}); },
++			finish);
++	}
++}
++
++bool ReadAlbumMedia(
++		not_null<Data::Session*> owner,
++		const MTPMessageMedia &media,
++		const AlbumAttachment &expected,
++		DocumentData **liveVideo) {
++	auto read = AlbumAttachment();
++	if (media.type() == mtpc_messageMediaPhoto) {
++		const auto &data = media.c_messageMediaPhoto();
++		if (!data.vphoto() || data.vphoto()->type() != mtpc_photo) {
++			return false;
++		}
++		read.photo = owner->processPhoto(*data.vphoto());
++		read.spoiler = data.is_spoiler();
++		read.ttl = data.vttl_seconds().value_or_empty();
++		if (const auto video = data.vvideo()) {
++			const auto document = owner->processDocument(*video);
++			if (liveVideo) {
++				*liveVideo = document;
++			}
++		}
++	} else if (media.type() == mtpc_messageMediaDocument) {
++		const auto &data = media.c_messageMediaDocument();
++		if (!data.vdocument() || data.vdocument()->type() != mtpc_document) {
++			return false;
++		}
++		read.document = owner->processDocument(*data.vdocument());
++		if (const auto cover = data.vvideo_cover()) {
++			read.cover = owner->processPhoto(*cover);
++		}
++		read.timestamp = data.vvideo_timestamp().value_or_empty();
++		read.ttl = data.vttl_seconds().value_or_empty();
++		read.spoiler = data.is_spoiler();
++	} else {
++		return false;
++	}
++	return read == expected;
++}
++
++} // namespace
++
++mtpRequestId ApplyAlbumOrder(
++		not_null<HistoryItem*> item,
++		const TextWithEntities &caption,
++		SendOptions options,
++		bool spoilered,
++		VideoCoverEdit cover,
++		std::shared_ptr<AlbumOrder> album,
++		Fn<void(mtpRequestId)> done,
++		Fn<void(const QString &, mtpRequestId)> fail) {
++	const auto session = &item->history()->session();
++	const auto editing = item->fullId();
++	const auto groupId = item->groupId();
++	const auto order = album->order;
++	auto ids = QVector<MTPint>();
++	auto messages = QVector<MTPInputMessage>();
++	auto positions = base::flat_map<MsgId, int>();
++	for (auto i = 0; i != int(album->slots.size()); ++i) {
++		const auto part = session->data().message(album->slots[i]);
++		if (!part || part->groupId() != groupId) {
++			album->stale = true;
++			crl::on_main(session, [=] { fail(kAlbumOrderFailed, 0); });
++			return 0;
++		}
++		const auto serverId = EditMessageRequestId(part);
++		positions.emplace(serverId, i);
++		ids.push_back(MTP_int(serverId));
++		messages.push_back(MTP_inputMessageID(MTP_int(serverId)));
++	}
++	const auto checked = [=](const MTPmessages_Messages &result,
++			mtpRequestId requestId) {
++		const auto current = session->data().message(editing);
++		const auto first = album->liveVideos.empty();
++		auto videos = first
++			? std::vector<DocumentData*>(album->slots.size())
++			: album->liveVideos;
++		const auto valid = result.match([&](
++				const MTPDmessages_messagesNotModified &) {
++			return false;
++		}, [&](const auto &data) {
++			const auto &list = data.vmessages().v;
++			if (list.size() != positions.size()) {
++				return false;
++			}
++			for (const auto &message : list) {
++				if (message.type() != mtpc_message) {
++					return false;
++				}
++				const auto &part = message.c_message();
++				const auto position = positions.find(part.vid().v);
++				if (position == end(positions)
++					|| !part.vgrouped_id()
++					|| part.vgrouped_id()->v != groupId.value
++					|| !part.vmedia()) {
++					return false;
++				}
++				const auto i = position->second;
++				if (!ReadAlbumMedia(
++						&session->data(),
++						*part.vmedia(),
++						album->expected[i],
++						first ? &videos[i] : nullptr)) {
++					return false;
++				}
++			}
++			return true;
++		});
++		if (!current || !valid) {
++			album->stale = true;
++			fail(kAlbumOrderFailed, requestId);
++			return;
++		}
++		album->liveVideos = std::move(videos);
++		SendAlbumEdits(
++			current,
++			caption,
++			options,
++			spoilered,
++			cover,
++			album,
++			order,
++			requestId,
++			done,
++			fail);
++	};
++	const auto request = [&](auto &&method) {
++		return session->api().request(std::move(method)).done(checked).fail(
++			[=](const MTP::Error &error, mtpRequestId requestId) {
++				fail(error.type(), requestId);
++			}).send();
++	};
++	const auto peer = item->history()->peer;
++	if (item->isScheduled()) {
++		return request(
++			MTPmessages_GetScheduledMessages(
++				peer->input(),
++				MTP_vector(std::move(ids))));
++	} else if (item->isBusinessShortcut()) {
++		return request(
++			MTPmessages_GetQuickReplyMessages(
++				MTP_flags(MTPmessages_GetQuickReplyMessages::Flag::f_id),
++				MTP_int(item->shortcutId()),
++				MTP_vector(std::move(ids)),
++				MTP_long(0)));
++	} else if (const auto channel = peer->asChannel()) {
++		return request(
++			MTPchannels_GetMessages(
++				channel->inputChannel(),
++				MTP_vector(std::move(messages))));
++	}
++	return request(MTPmessages_GetMessages(MTP_vector(std::move(messages))));
++}
++
++} // namespace Api
+diff --git a/Telegram/SourceFiles/boxes/translate_box.cpp b/Telegram/SourceFiles/boxes/translate_box.cpp
+@@ -30,7 +30,7 @@ For license and copyright information please follow this link:
+ #include "mtproto/sender.h"
+ #include "spellcheck/platform/platform_language.h"
+ #include "ui/boxes/choose_language_box.h"
+-#include "ui/effects/loading_element.h"
++#include "ui/effects/skeleton_rows.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/text/text_utilities.h"
+ #include "ui/widgets/labels.h"
+@@ -356,7 +356,7 @@ bool ShowRichArticlePage(
+ 	constexpr auto kMaxLines = 3;
+ 	const auto loading = box->addRow(object_ptr<SlideWrap<RpWidget>>(
+ 		box,
+-		CreateLoadingTextWidget(
++		Ui::Skeleton::CreateTextWidget(
+ 			box,
+ 			st::aboutLabel.style,
+ 			kMaxLines,
+diff --git a/Telegram/SourceFiles/boxes/translate_box_content.cpp b/Telegram/SourceFiles/boxes/translate_box_content.cpp
+@@ -9,7 +9,7 @@ For license and copyright information please follow this link:
+ 
+ #include "lang/lang_keys.h"
+ #include "ui/boxes/choose_language_box.h"
+-#include "ui/effects/loading_element.h"
++#include "ui/effects/skeleton_rows.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/text/text_utilities.h"
+ #include "ui/widgets/buttons.h"
+@@ -199,7 +199,7 @@ void TranslateBoxContent(
+ 	container->resizeToWidth(box->width());
+ 	const auto loading = box->addRow(object_ptr<SlideWrap<RpWidget>>(
+ 		box,
+-		CreateLoadingTextWidget(
++		Ui::Skeleton::CreateTextWidget(
+ 			box,
+ 			st::aboutLabel.style,
+ 			std::min(original->entity()->height() / lineHeight, kMaxLines),
+diff --git a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
+@@ -75,10 +75,10 @@ For license and copyright information please follow this link:
+ #include "ui/controls/ton_common.h"
+ #include "ui/controls/userpic_button.h"
+ #include "ui/effects/credits_graphics.h"
+-#include "ui/effects/loading_element.h"
+ #include "ui/effects/premium_graphics.h"
+ #include "ui/effects/premium_stars_colored.h"
+ #include "ui/effects/premium_top_bar.h"
++#include "ui/effects/skeleton_rows.h"
+ #include "ui/effects/toggle_arrow.h"
+ #include "ui/image/image_prepare.h"
+ #include "ui/layers/generic_box.h"
+@@ -680,7 +680,7 @@ void FillCreditOptions(
+ 				rpl::never<QString>(),
+ 				st);
+ 			owned->setAttribute(Qt::WA_TransparentForMouseEvents);
+-			auto loadingLeft = Ui::CreateLoadingTextWidget(
++			auto loadingLeft = Ui::Skeleton::CreateTextWidget(
+ 				owned,
+ 				st.style,
+ 				1,
+diff --git a/Telegram/SourceFiles/ui/effects/loading_element.cpp b/Telegram/SourceFiles/ui/effects/loading_element.cpp
+@@ -1,276 +0,0 @@
+-/*
+-This file is part of Telegram Desktop,
+-the official desktop application for the Telegram messaging service.
+-
+-For license and copyright information please follow this link:
+-https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+-*/
+-#include "ui/effects/loading_element.h"
+-
+-#include "base/object_ptr.h"
+-#include "base/random.h"
+-#include "styles/palette.h"
+-#include "ui/effects/glare.h"
+-#include "ui/painter.h"
+-#include "ui/rect.h"
+-#include "ui/rp_widget.h"
+-
+-#include "styles/style_basic.h"
+-#include "styles/style_dialogs.h"
+-#include "styles/style_widgets.h"
+-
+-namespace Ui {
+-
+-LoadingLine::LoadingLine(int thickness, int skip, const QColor &color)
+-: _thickness(thickness)
+-, _skip(skip)
+-, _color(color) {
+-}
+-
+-int LoadingLine::height() const {
+-	return _thickness + _skip;
+-}
+-
+-void LoadingLine::paint(QPainter &p, int width) {
+-	auto hq = PainterHighQualityEnabler(p);
+-
+-	p.setPen(Qt::NoPen);
+-	p.setBrush(_color);
+-	const auto radius = _thickness / 2.;
+-	p.drawRoundedRect(QRect(0, 0, width, _thickness), radius, radius);
+-}
+-
+-namespace {
+-
+-class LoadingText final : public LoadingElement {
+-public:
+-	LoadingText(const style::TextStyle &st);
+-
+-	[[nodiscard]] int height() const override;
+-	void paint(QPainter &p, int width) override;
+-
+-private:
+-	const style::TextStyle &_st;
+-
+-};
+-
+-LoadingText::LoadingText(const style::TextStyle &st) : _st(st) {
+-}
+-
+-int LoadingText::height() const {
+-	return _st.lineHeight;
+-}
+-
+-void LoadingText::paint(QPainter &p, int width) {
+-	auto hq = PainterHighQualityEnabler(p);
+-
+-	p.setPen(Qt::NoPen);
+-
+-	p.setBrush(st::windowBgOver);
+-	const auto h = _st.font->ascent;
+-	p.drawRoundedRect(
+-		0,
+-		height() - h - (height() - _st.font->height),
+-		width,
+-		h,
+-		h / 2,
+-		h / 2);
+-}
+-
+-[[nodiscard]] const style::PeerListItem &PeerListItemFromDialogRow(
+-		rpl::lifetime &lifetime,
+-		const style::DialogRow &st) {
+-	using namespace style;
+-	const auto button = lifetime.make_state<OutlineButton>(OutlineButton{
+-		.textBgOver = st::windowBgOver,
+-	});
+-	const auto item = lifetime.make_state<PeerListItem>(PeerListItem{
+-		.height = st.height,
+-		.photoPosition = QPoint(st.padding.left(), st.padding.top()),
+-		.namePosition = QPoint(st.nameLeft, st.nameTop),
+-		.nameStyle = st::semiboldTextStyle,
+-		.statusPosition = QPoint(st.textLeft, st.textTop),
+-		.photoSize = st.photoSize,
+-		.button = { *button },
+-	});
+-	return *item;
+-}
+-
+-class LoadingPeerListItem final : public LoadingElement {
+-public:
+-	LoadingPeerListItem(const style::PeerListItem &st) : _st(st) {
+-	}
+-	LoadingPeerListItem(const style::DialogRow &st)
+-	: _st(PeerListItemFromDialogRow(_lifetime, st)) {
+-	}
+-
+-	[[nodiscard]] int height() const override {
+-		return _st.height;
+-	}
+-	void paint(QPainter &p, int width) override {
+-		auto hq = PainterHighQualityEnabler(p);
+-
+-		const auto &style = _st.nameStyle;
+-		const auto offset = -style.font->ascent
+-			- (style.lineHeight - style.font->height);
+-
+-		p.setPen(Qt::NoPen);
+-		p.setBrush(_st.button.textBgOver);
+-
+-		p.drawEllipse(
+-			_st.photoPosition.x(),
+-			_st.photoPosition.y(),
+-			_st.photoSize,
+-			_st.photoSize);
+-
+-		constexpr auto kNameWidth = 60;
+-		constexpr auto kStatusWidth = 100;
+-
+-		const auto h1 = st::semiboldTextStyle.font->ascent;
+-		p.drawRoundedRect(
+-			_st.namePosition.x(),
+-			_st.namePosition.y() + offset,
+-			kNameWidth,
+-			h1,
+-			h1 / 2,
+-			h1 / 2);
+-
+-		{
+-			const auto h2 = st::defaultTextStyle.font->ascent;
+-			const auto radius = h2 / 2;
+-			const auto rect = QRect(
+-				_st.statusPosition.x(),
+-				_st.statusPosition.y() + offset,
+-				kStatusWidth,
+-				h2);
+-			if (rect::bottom(rect) < height()) {
+-				p.drawRoundedRect(rect, radius, radius);
+-			}
+-		}
+-	}
+-
+-private:
+-	rpl::lifetime _lifetime;
+-	const style::PeerListItem &_st;
+-
+-};
+-
+-template <typename Element, typename ...ElementArgs>
+-object_ptr<Ui::RpWidget> CreateLoadingElementWidget(
+-		not_null<Ui::RpWidget*> parent,
+-		int lines,
+-		QColor bg,
+-		rpl::producer<bool> rtl,
+-		ElementArgs &&...args) {
+-	auto widget = object_ptr<Ui::RpWidget>(parent);
+-	const auto raw = widget.data();
+-
+-	struct State {
+-		GlareEffect glare;
+-		Ui::Animations::Simple animation;
+-		int lastLineWidth = 0;
+-		rpl::variable<bool> rtl;
+-	};
+-
+-	const auto state = widget->lifetime().make_state<State>();
+-	state->rtl = std::move(rtl);
+-	state->rtl.value(
+-	) | rpl::on_next([=] { raw->update(); }, raw->lifetime());
+-	raw->resize(
+-		raw->width(),
+-		Element(std::forward<ElementArgs>(args)...).height() * lines);
+-
+-	const auto draw = [=](QPainter &p) {
+-		auto loading = Element(std::forward<ElementArgs>(args)...);
+-		const auto countRows = lines;
+-		for (auto i = 0; i < countRows; i++) {
+-			const auto w = (i == countRows - 1)
+-				? state->lastLineWidth
+-				: raw->width();
+-			loading.paint(p, w);
+-			p.translate(0, loading.height());
+-		}
+-		p.resetTransform();
+-
+-		const auto &_glare = state->glare;
+-		if (_glare.glare.birthTime) {
+-			const auto progress = _glare.progress(crl::now());
+-			const auto x = (-_glare.width)
+-				+ (raw->width() + _glare.width * 2) * progress;
+-			const auto h = raw->height();
+-
+-			p.drawTiledPixmap(x, 0, _glare.width, h, _glare.pixmap, 0, 0);
+-		}
+-	};
+-
+-	widget->paintRequest(
+-	) | rpl::on_next([=](const QRect &r) {
+-		auto p = QPainter(raw);
+-		if (state->rtl.current()) {
+-			const auto r = raw->rect();
+-			p.translate(r.center());
+-			p.scale(-1., 1.);
+-			p.translate(-r.center());
+-		}
+-		draw(p);
+-	}, widget->lifetime());
+-
+-	constexpr auto kTimeout = crl::time(1000);
+-	constexpr auto kDuration = crl::time(1000);
+-	widget->widthValue(
+-	) | rpl::on_next([=](int width) {
+-		state->glare.width = width;
+-		state->glare.validate(
+-			bg,
+-			[=] { raw->update(); },
+-			kTimeout,
+-			kDuration);
+-		if (width) {
+-			state->lastLineWidth = (width / 4) + base::RandomIndex(width / 2);
+-		}
+-	}, widget->lifetime());
+-
+-	return widget;
+-}
+-
+-} // namespace
+-
+-object_ptr<Ui::RpWidget> CreateLoadingTextWidget(
+-		not_null<Ui::RpWidget*> parent,
+-		const style::TextStyle &st,
+-		int lines,
+-		rpl::producer<bool> rtl) {
+-	return CreateLoadingElementWidget<LoadingText>(
+-		parent,
+-		lines,
+-		st::dialogsBg->c,
+-		std::move(rtl),
+-		st);
+-}
+-
+-object_ptr<Ui::RpWidget> CreateLoadingPeerListItemWidget(
+-		not_null<Ui::RpWidget*> parent,
+-		const style::PeerListItem &st,
+-		int lines,
+-		std::optional<QColor> bgOverride) {
+-	return CreateLoadingElementWidget<LoadingPeerListItem>(
+-		parent,
+-		lines,
+-		bgOverride.value_or(st::dialogsBg->c),
+-		rpl::single(false),
+-		st);
+-}
+-
+-object_ptr<Ui::RpWidget> CreateLoadingDialogRowWidget(
+-		not_null<Ui::RpWidget*> parent,
+-		const style::DialogRow &st,
+-		int lines) {
+-	return CreateLoadingElementWidget<LoadingPeerListItem>(
+-		parent,
+-		lines,
+-		st::dialogsBg->c,
+-		rpl::single(false),
+-		st);
+-}
+-
+-} // namespace Ui
+diff --git a/Telegram/SourceFiles/ui/effects/skeleton_rows.cpp b/Telegram/SourceFiles/ui/effects/skeleton_rows.cpp
+@@ -0,0 +1,321 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "ui/effects/skeleton_rows.h"
++
++#include "base/object_ptr.h"
++#include "base/random.h"
++#include "styles/palette.h"
++#include "ui/effects/skeleton_glare.h"
++#include "ui/painter.h"
++#include "ui/rect.h"
++#include "ui/rp_widget.h"
++#include "ui/ui_utility.h"
++
++#include "styles/style_basic.h"
++#include "styles/style_dialogs.h"
++#include "styles/style_widgets.h"
++
++namespace Ui::Skeleton {
++
++Line::Line(int thickness, int skip, const QColor &color)
++: _thickness(thickness)
++, _skip(skip)
++, _color(color) {
++}
++
++int Line::height() const {
++	return _thickness + _skip;
++}
++
++void Line::paint(QPainter &p, int width) {
++	auto hq = PainterHighQualityEnabler(p);
++
++	p.setPen(Qt::NoPen);
++	p.setBrush(_color);
++	const auto radius = _thickness / 2.;
++	p.drawRoundedRect(QRect(0, 0, width, _thickness), radius, radius);
++}
++
++namespace {
++
++class TextRow final {
++public:
++	TextRow(const style::TextStyle &st);
++
++	[[nodiscard]] int height() const;
++	void paint(QPainter &p, int width);
++
++private:
++	const style::TextStyle &_st;
++
++};
++
++TextRow::TextRow(const style::TextStyle &st) : _st(st) {
++}
++
++int TextRow::height() const {
++	return _st.lineHeight ? _st.lineHeight : _st.font->height;
++}
++
++void TextRow::paint(QPainter &p, int width) {
++	auto hq = PainterHighQualityEnabler(p);
++
++	p.setPen(Qt::NoPen);
++
++	p.setBrush(st::windowBgOver);
++	const auto h = _st.font->ascent;
++	p.drawRoundedRect(
++		0,
++		height() - h - (height() - _st.font->height),
++		width,
++		h,
++		h / 2,
++		h / 2);
++}
++
++[[nodiscard]] const style::PeerListItem &PeerListItemFromDialogRow(
++		rpl::lifetime &lifetime,
++		const style::DialogRow &st) {
++	using namespace style;
++	const auto button = lifetime.make_state<OutlineButton>(OutlineButton{
++		.textBgOver = st::windowBgOver,
++	});
++	const auto item = lifetime.make_state<PeerListItem>(PeerListItem{
++		.height = st.height,
++		.photoPosition = QPoint(st.padding.left(), st.padding.top()),
++		.namePosition = QPoint(st.nameLeft, st.nameTop),
++		.nameStyle = st::semiboldTextStyle,
++		.statusPosition = QPoint(st.textLeft, st.textTop),
++		.photoSize = st.photoSize,
++		.button = { *button },
++	});
++	return *item;
++}
++
++void PaintPeerPhoto(QPainter &p, const style::PeerListItem &st) {
++	p.drawEllipse(
++		st.photoPosition.x(),
++		st.photoPosition.y(),
++		st.photoSize,
++		st.photoSize);
++}
++
++template <typename Callback>
++void PaintRows(
++		QPainter &p,
++		QRect clip,
++		int height,
++		int count,
++		Callback paint) {
++	const auto [from, till] = RowsInRange(
++		clip.y(),
++		clip.y() + clip.height(),
++		height,
++		count);
++	p.translate(0, height * from);
++	for (auto i = from; i != till; ++i) {
++		paint(i);
++		p.translate(0, height);
++	}
++}
++
++class PeerRow final {
++public:
++	explicit PeerRow(const style::PeerListItem &st);
++	explicit PeerRow(const style::DialogRow &st);
++
++	[[nodiscard]] int height() const;
++	void paint(QPainter &p, int width);
++
++private:
++	rpl::lifetime _lifetime;
++	const style::PeerListItem &_st;
++
++};
++
++PeerRow::PeerRow(const style::PeerListItem &st) : _st(st) {
++}
++PeerRow::PeerRow(const style::DialogRow &st)
++: _st(PeerListItemFromDialogRow(_lifetime, st)) {
++}
++
++int PeerRow::height() const {
++	return _st.height;
++}
++void PeerRow::paint(QPainter &p, int width) {
++	auto hq = PainterHighQualityEnabler(p);
++
++	const auto &style = _st.nameStyle;
++	const auto offset = -style.font->ascent
++		- (style.lineHeight - style.font->height);
++
++	p.setPen(Qt::NoPen);
++	p.setBrush(_st.button.textBgOver);
++
++	PaintPeerPhoto(p, _st);
++
++	constexpr auto kNameWidth = 60;
++	constexpr auto kStatusWidth = 100;
++
++	const auto h1 = st::semiboldTextStyle.font->ascent;
++	p.drawRoundedRect(
++		_st.namePosition.x(),
++		_st.namePosition.y() + offset,
++		kNameWidth,
++		h1,
++		h1 / 2,
++		h1 / 2);
++
++	{
++		const auto h2 = st::defaultTextStyle.font->ascent;
++		const auto radius = h2 / 2;
++		const auto rect = QRect(
++			_st.statusPosition.x(),
++			_st.statusPosition.y() + offset,
++			kStatusWidth,
++			h2);
++		if (rect::bottom(rect) < height()) {
++			p.drawRoundedRect(rect, radius, radius);
++		}
++	}
++}
++
++template <typename Element, typename ...ElementArgs>
++object_ptr<Ui::RpWidget> CreateRowsWidget(
++		not_null<Ui::RpWidget*> parent,
++		int lines,
++		QColor bg,
++		rpl::producer<bool> rtl,
++		ElementArgs &&...args) {
++	auto widget = object_ptr<Ui::RpWidget>(parent);
++	const auto raw = widget.data();
++
++	struct State {
++		int lastLineWidth = 0;
++		rpl::variable<bool> rtl;
++	};
++
++	const auto glare = widget->lifetime().make_state<Glare>(raw, bg);
++	const auto state = widget->lifetime().make_state<State>();
++	state->rtl = std::move(rtl);
++	state->rtl.value(
++	) | rpl::on_next([=] { raw->update(); }, raw->lifetime());
++	const auto element = raw->lifetime().make_state<Element>(
++		std::forward<ElementArgs>(args)...);
++	raw->resize(raw->width(), element->height() * lines);
++
++	const auto draw = [=](QPainter &p, QRect clip) {
++		const auto paint = [&](int i) {
++			const auto w = (i == lines - 1)
++				? state->lastLineWidth
++				: raw->width();
++			element->paint(p, w);
++		};
++		PaintRows(p, clip, element->height(), lines, paint);
++		p.resetTransform();
++
++		glare->paint(p, raw->size());
++	};
++
++	widget->paintRequest(
++	) | rpl::on_next([=](const QRect &r) {
++		auto p = QPainter(raw);
++		if (state->rtl.current()) {
++			const auto r = raw->rect();
++			p.translate(r.center());
++			p.scale(-1., 1.);
++			p.translate(-r.center());
++		}
++		draw(p, r);
++	}, widget->lifetime());
++
++	widget->widthValue(
++	) | rpl::on_next([=](int width) {
++		state->lastLineWidth = (width < 2)
++			? width
++			: (width / 4) + base::RandomIndex(width / 2);
++	}, widget->lifetime());
++
++	return widget;
++}
++
++} // namespace
++
++object_ptr<Ui::RpWidget> CreateTextWidget(
++		not_null<Ui::RpWidget*> parent,
++		const style::TextStyle &st,
++		int lines,
++		rpl::producer<bool> rtl) {
++	return CreateRowsWidget<TextRow>(
++		parent,
++		lines,
++		st::dialogsBg->c,
++		std::move(rtl),
++		st);
++}
++
++object_ptr<Ui::RpWidget> CreatePeerRows(
++		not_null<Ui::RpWidget*> parent,
++		const style::PeerListItem &st,
++		int lines,
++		std::optional<QColor> bgOverride) {
++	return CreateRowsWidget<PeerRow>(
++		parent,
++		lines,
++		bgOverride.value_or(st::dialogsBg->c),
++		rpl::single(false),
++		st);
++}
++
++object_ptr<Ui::RpWidget> CreateStaticPeerRows(
++		not_null<Ui::RpWidget*> parent,
++		const style::PeerListItem &st,
++		int count) {
++	auto widget = object_ptr<Ui::RpWidget>(parent);
++	const auto raw = widget.data();
++	raw->resize(raw->width(), count * st.height);
++	raw->paintRequest() | rpl::on_next([=, &st](QRect clip) {
++		auto p = QPainter(raw);
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(st::windowBgOver);
++		const auto paint = [&](int i) {
++			PaintPeerPhoto(p, st);
++			const auto small = int(1.5 * st.photoSize);
++			const auto large = 2 * small;
++			const auto second = (i % 2) ? large : small;
++			const auto height = st.nameStyle.font->height / 2;
++			const auto radius = height / 2;
++			const auto left = st.namePosition.x();
++			const auto top = st.namePosition.y()
++				+ (st.nameStyle.font->height - height) / 2;
++			const auto skip = st.namePosition.x()
++				- st.photoPosition.x()
++				- st.photoSize;
++			const auto next = left + small + skip;
++			p.drawRoundedRect(left, top, small, height, radius, radius);
++			p.drawRoundedRect(next, top, second, height, radius, radius);
++		};
++		PaintRows(p, clip, st.height, count, paint);
++	}, raw->lifetime());
++	return widget;
++}
++
++object_ptr<Ui::RpWidget> CreateDialogRowWidget(
++		not_null<Ui::RpWidget*> parent,
++		const style::DialogRow &st,
++		int lines) {
++	return CreateRowsWidget<PeerRow>(
++		parent,
++		lines,
++		st::dialogsBg->c,
++		rpl::single(false),
++		st);
++}
++
++} // namespace Ui::Skeleton
+diff --git a/Telegram/SourceFiles/ui/effects/skeleton_rows.h b/Telegram/SourceFiles/ui/effects/skeleton_rows.h
+@@ -17,23 +17,17 @@ struct DialogRow;
+ } // namespace style
+ 
+ namespace Ui {
+-
+ class RpWidget;
++} // namespace Ui
+ 
+-class LoadingElement {
+-public:
+-	virtual ~LoadingElement() = default;
+-
+-	[[nodiscard]] virtual int height() const = 0;
+-	virtual void paint(QPainter &p, int width) = 0;
+-};
++namespace Ui::Skeleton {
+ 
+-class LoadingLine final : public LoadingElement {
++class Line final {
+ public:
+-	LoadingLine(int thickness, int skip, const QColor &color);
++	Line(int thickness, int skip, const QColor &color);
+ 
+-	[[nodiscard]] int height() const override;
+-	void paint(QPainter &p, int width) override;
++	[[nodiscard]] int height() const;
++	void paint(QPainter &p, int width);
+ 
+ private:
+ 	const int _thickness;
+@@ -42,21 +36,26 @@ class LoadingLine final : public LoadingElement {
+ 
+ };
+ 
+-object_ptr<Ui::RpWidget> CreateLoadingTextWidget(
++object_ptr<Ui::RpWidget> CreateTextWidget(
+ 	not_null<Ui::RpWidget*> parent,
+ 	const style::TextStyle &st,
+ 	int lines,
+ 	rpl::producer<bool> rtl);
+ 
+-object_ptr<Ui::RpWidget> CreateLoadingPeerListItemWidget(
++object_ptr<Ui::RpWidget> CreatePeerRows(
+ 	not_null<Ui::RpWidget*> parent,
+ 	const style::PeerListItem &st,
+ 	int lines,
+ 	std::optional<QColor> bgOverride);
+ 
+-object_ptr<Ui::RpWidget> CreateLoadingDialogRowWidget(
++object_ptr<Ui::RpWidget> CreateStaticPeerRows(
++	not_null<Ui::RpWidget*> parent,
++	const style::PeerListItem &st,
++	int count);
++
++object_ptr<Ui::RpWidget> CreateDialogRowWidget(
+ 	not_null<Ui::RpWidget*> parent,
+ 	const style::DialogRow &st,
+ 	int lines);
+ 
+-} // namespace Ui
++} // namespace Ui::Skeleton

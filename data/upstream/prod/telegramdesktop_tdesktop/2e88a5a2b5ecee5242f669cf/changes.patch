@@ -1,0 +1,699 @@
+diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp
+@@ -14,6 +14,7 @@ For license and copyright information please follow this link:
+ #include "boxes/sticker_set_box.h"
+ #include "boxes/stickers_box.h"
+ #include "chat_helpers/emoji_keywords.h"
++#include "chat_helpers/emoji_list_widget_keyboard.h"
+ #include "chat_helpers/stickers_list_footer.h"
+ #include "chat_helpers/stickers_list_widget.h"
+ #include "core/application.h"
+@@ -512,6 +513,7 @@ EmojiListWidget::EmojiListWidget(
+ , _customTextColor(std::move(descriptor.customTextColor))
+ , _overBg(st::emojiPanRadius, st().overBg)
+ , _markedBg(st::emojiPanRadius, st().markedBg)
++, _keyboardBg(st::emojiPanRadius, st::emojiPanHover)
+ , _premiumMark(std::make_unique<StickerPremiumMark>(
+ 	&session(),
+ 	st::emojiPremiumLock))
+@@ -603,6 +605,7 @@ EmojiListWidget::EmojiListWidget(
+ 		if (have == want) {
+ 			return;
+ 		}
++		clearKeyboardSelection();
+ 		_searchSets.clear();
+ 		fillSelectedSearchShortcut();
+ 		resizeToWidth(width());
+@@ -1819,6 +1822,24 @@ bool EmojiListWidget::enumerateSections(Callback callback) const {
+ 	return true;
+ }
+ 
++auto EmojiListWidget::keyboardRows() const
++-> std::vector<EmojiKeyboardRow> {
++	auto rows = std::vector<EmojiKeyboardRow>();
++	enumerateSections([&](const SectionInfo &info) {
++		for (auto row = 0; row != info.rowsCount; ++row) {
++			const auto start = row * _columnCount;
++			rows.push_back({
++				.section = info.section,
++				.start = start,
++				.count = std::min(_columnCount, info.count - start),
++				.y = info.rowsTop + row * _singleSize.height(),
++			});
++		}
++		return true;
++	});
++	return rows;
++}
++
+ EmojiListWidget::SectionInfo EmojiListWidget::sectionInfo(int section) const {
+ 	Expects(section >= 0 && section < sectionsCount());
+ 
+@@ -2585,12 +2606,21 @@ void EmojiListWidget::paint(
+ 							? 1.
+ 							: ((expandProgress - started) / kAppearDuration);
+ 					}
++					const auto keyboard = _keyboardSelection
++						&& state == _selected
++						&& !_grabbingChosen;
++					if (keyboard) {
++						_keyboardBg.paint(
++							p,
++							myrtlrect(QRect(w, st::emojiPanArea)));
++					}
+ 					if (info.collapsed
+ 						&& index + 1 == _columnCount * kCollapsedRows) {
+ 						drawCollapsedBadge(p, w - _areaPosition, info.count);
+ 						continue;
+ 					}
+-					if (!_grabbingChosen
++					if (!keyboard
++						&& !_grabbingChosen
+ 						&& (marked || (selected && st().overBg->c.alpha() > 0))) {
+ 						auto tl = w;
+ 						if (rtl()) {
+@@ -2950,6 +2980,27 @@ void EmojiListWidget::mousePressEvent(QMouseEvent *e) {
+ 	}
+ }
+ 
++void EmojiListWidget::activateEmoji(OverEmoji over) {
++	const auto section = over.section;
++	const auto index = over.index;
++	const auto info = sectionInfo(section);
++	if (info.collapsed && index + 1 == info.rowsCount * _columnCount) {
++		if (_searchMode && section > 0) {
++			searchSetBySection(section).expanded = true;
++		} else if (section >= _staticCount) {
++			_custom[section - _staticCount].expanded = true;
++		}
++		resizeToWidth(width());
++		update();
++	} else if (const auto emoji = lookupOverEmoji(&over)) {
++		if (!emoji->hasVariants() || _picker->isHidden()) {
++			selectEmoji(lookupChosen(emoji, &over));
++		}
++	} else if (const auto custom = lookupCustomEmoji(&over)) {
++		selectCustom(lookupChosen(custom, &over));
++	}
++}
++
+ void EmojiListWidget::mouseReleaseEvent(QMouseEvent *e) {
+ 	_previewTimer.cancel();
+ 
+@@ -2999,26 +3050,7 @@ void EmojiListWidget::mouseReleaseEvent(QMouseEvent *e) {
+ 		toggleSearchShortcut(shortcut->index);
+ 		return;
+ 	} else if (const auto over = std::get_if<OverEmoji>(&_selected)) {
+-		const auto section = over->section;
+-		const auto index = over->index;
+-		if (sectionInfo(section).collapsed
+-			&& index + 1 == _columnCount * kCollapsedRows) {
+-			if (_searchMode && section > 0) {
+-				searchSetBySection(section).expanded = true;
+-			} else if (section >= _staticCount) {
+-				_custom[section - _staticCount].expanded = true;
+-			}
+-			resizeToWidth(width());
+-			update();
+-			return;
+-		} else if (const auto emoji = lookupOverEmoji(over)) {
+-			if (emoji->hasVariants() && !_picker->isHidden()) {
+-				return;
+-			}
+-			selectEmoji(lookupChosen(emoji, over));
+-		} else if (const auto custom = lookupCustomEmoji(over)) {
+-			selectCustom(lookupChosen(custom, over));
+-		}
++		activateEmoji(*over);
+ 	} else if (const auto set = std::get_if<OverSet>(&pressed)) {
+ 		const auto setId = (_searchMode && set->section > 0)
+ 			? searchSetBySection(set->section).id
+@@ -3468,11 +3500,15 @@ void EmojiListWidget::mouseMoveEvent(QMouseEvent *e) {
+ }
+ 
+ void EmojiListWidget::leaveEventHook(QEvent *e) {
+-	clearSelection();
++	if (!_keyboardSelection) {
++		clearSelection();
++	}
+ }
+ 
+ void EmojiListWidget::leaveToChildEvent(QEvent *e, QWidget *child) {
+-	clearSelection();
++	if (!_keyboardSelection) {
++		clearSelection();
++	}
+ }
+ 
+ void EmojiListWidget::enterFromChildEvent(QEvent *e, QWidget *child) {
+@@ -3481,6 +3517,7 @@ void EmojiListWidget::enterFromChildEvent(QEvent *e, QWidget *child) {
+ }
+ 
+ void EmojiListWidget::clearSelection() {
++	_keyboardSelection = false;
+ 	setPressed(v::null);
+ 	setSelected(v::null);
+ 	_lastMousePos = mapToGlobal(QPoint(-10, -10));
+@@ -3570,6 +3607,10 @@ void EmojiListWidget::refreshCustom() {
+ 	if (_mode == Mode::RecentReactions || _mode == Mode::MessageEffects) {
+ 		return;
+ 	}
++	if (const auto selected = std::get_if<OverEmoji>(&_selected);
++		selected && !_searchMode && selected->section >= _staticCount) {
++		clearKeyboardSelection();
++	}
+ 	// Pin the section at the visible top across the rebuild.
+ 	const auto wasTop = getVisibleTop();
+ 	const auto wasActive = currentSet(wasTop);
+@@ -4046,6 +4087,9 @@ bool EmojiListWidget::eventHook(QEvent *e) {
+ }
+ 
+ void EmojiListWidget::updateSelected() {
++	if (_keyboardSelection) {
++		return;
++	}
+ 	if (!v::is_null(_pressed) || !v::is_null(_pickerSelected)) {
+ 		if (!_previewShown) {
+ 			return;
+@@ -4135,7 +4179,9 @@ void EmojiListWidget::setSelected(OverState newSelected) {
+ 	updateSelected();
+ 
+ 	const auto hasSelection = !v::is_null(_selected);
+-	if (hasSelection && Core::App().settings().suggestEmoji()) {
++	if (hasSelection
++		&& !_keyboardSelection
++		&& Core::App().settings().suggestEmoji()) {
+ 		Ui::Tooltip::Show(1000, this);
+ 	}
+ 
+diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget_keyboard.cpp b/Telegram/SourceFiles/chat_helpers/emoji_list_widget_keyboard.cpp
+@@ -0,0 +1,135 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "chat_helpers/emoji_list_widget_keyboard.h"
++
++#include "chat_helpers/emoji_list_widget.h"
++#include "ui/controls/tabbed_search.h"
++
++namespace ChatHelpers {
++
++auto MoveEmojiKeyboardSelection(
++		int key,
++		const std::vector<EmojiKeyboardRow> &rows,
++		std::optional<EmojiKeyboardCell> selected,
++		int columns,
++		int page,
++		bool rtl)
++-> std::optional<EmojiKeyboardCell> {
++	if (rows.empty()) {
++		return std::nullopt;
++	}
++	const auto found = std::find_if(
++		rows.begin(),
++		rows.end(),
++		[&](const EmojiKeyboardRow &row) {
++			return selected
++				&& row.section == selected->section
++				&& selected->index >= row.start
++				&& selected->index < row.start + row.count;
++		});
++	const auto hasCurrent = found != rows.end();
++	const auto current = int(found - rows.begin());
++	const auto last = int(rows.size()) - 1;
++	const auto column = hasCurrent ? (selected->index % columns) : 0;
++	auto row = hasCurrent ? current : 0;
++	auto nextColumn = column;
++	if (key == Qt::Key_Home) {
++		row = 0;
++		nextColumn = 0;
++	} else if (key == Qt::Key_End) {
++		row = last;
++		nextColumn = rows[last].count - 1;
++	} else if (hasCurrent
++		&& (key == Qt::Key_PageUp || key == Qt::Key_PageDown)) {
++		const auto direction = (key == Qt::Key_PageUp) ? -1 : 1;
++		const auto target = rows[row].y + direction * page;
++		const auto next = std::lower_bound(
++			rows.begin(),
++			rows.end(),
++			target,
++			[](const EmojiKeyboardRow &row, int y) { return row.y < y; });
++		row = std::clamp(int(next - rows.begin()), 0, last);
++	} else if (hasCurrent && key == Qt::Key_Up) {
++		row = std::max(row - 1, 0);
++	} else if (hasCurrent && key == Qt::Key_Down) {
++		row = std::min(row + 1, last);
++	} else if (hasCurrent) {
++		const auto forward = (key == Qt::Key_Right) != rtl;
++		nextColumn += forward ? 1 : -1;
++		if (nextColumn >= rows[row].count && row < last) {
++			++row;
++			nextColumn = 0;
++		} else if (nextColumn < 0 && row > 0) {
++			--row;
++			nextColumn = rows[row].count - 1;
++		}
++	}
++	const auto &target = rows[row];
++	const auto index = target.start
++		+ std::clamp(nextColumn, 0, target.count - 1);
++	return EmojiKeyboardCell{ .section = target.section, .index = index };
++}
++
++QRect EmojiListWidget::moveKeyboardSelection(int key) {
++	const auto rows = keyboardRows();
++	const auto selected = _keyboardSelection
++		? std::get_if<OverEmoji>(&_selected)
++		: nullptr;
++	const auto current = selected
++		? std::make_optional(
++			EmojiKeyboardCell{ selected->section, selected->index })
++		: std::nullopt;
++	const auto next = MoveEmojiKeyboardSelection(
++		key,
++		rows,
++		current,
++		_columnCount,
++		getVisibleBottom() - getVisibleTop(),
++		rtl());
++	if (!next) {
++		clearKeyboardSelection();
++		return {};
++	}
++	_keyboardSelection = true;
++	setSelected(OverEmoji{ .section = next->section, .index = next->index });
++	return emojiRect(next->section, next->index);
++}
++
++bool EmojiListWidget::focusSearch() {
++	if (!_search) {
++		return false;
++	}
++	clearKeyboardSelection();
++	scrollTo(0);
++	_search->stealFocus();
++	return true;
++}
++
++void EmojiListWidget::clearKeyboardSelection() {
++	if (_keyboardSelection) {
++		clearSelection();
++	}
++}
++
++void EmojiListWidget::activateKeyboardSelection() {
++	if (!_keyboardSelection) {
++		return;
++	}
++	if (const auto over = std::get_if<OverEmoji>(&_selected)) {
++		if (over->section < sectionsCount()) {
++			const auto info = sectionInfo(over->section);
++			if (over->index < info.count
++				&& over->index < info.rowsCount * _columnCount) {
++				ensureLoaded(over->section);
++				activateEmoji(*over);
++			}
++		}
++	}
++}
++
++} // namespace ChatHelpers
+diff --git a/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector_keyboard.cpp b/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector_keyboard.cpp
+@@ -0,0 +1,246 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "history/view/reactions/history_view_reactions_selector_keyboard.h"
++
++#include "chat_helpers/emoji_list_widget.h"
++#include "history/history_item.h"
++#include "ui/widgets/popup_menu.h"
++#include "ui/widgets/scroll_area.h"
++#include "window/window_session_controller.h"
++
++#include "styles/style_chat.h"
++#include "styles/style_chat_helpers.h"
++
++#include <QtGui/QKeyEvent>
++#include <QtGui/QPainter>
++#include <QtWidgets/QApplication>
++
++namespace HistoryView::Reactions {
++
++void Selector::enableMenuKeyboardNavigation() {
++	_keyboard.enabled = true;
++	QCoreApplication::instance()->installEventFilter(this);
++}
++
++bool Selector::eventFilter(QObject *obj, QEvent *e) {
++	const auto type = e->type();
++	if (_expandScheduled
++		&& type == QEvent::MouseButtonPress
++		&& !QRect(mapToGlobal(QPoint()), size()).contains(
++			static_cast<QMouseEvent*>(e)->globalPosition().toPoint())) {
++		_escapes.fire({});
++		return false;
++	}
++	if (!_keyboard.enabled
++		|| (type != QEvent::KeyPress
++			&& type != QEvent::MouseMove
++			&& type != QEvent::MouseButtonPress)
++		|| !isVisible()) {
++		return RpWidget::eventFilter(obj, e);
++	}
++	const auto target = qobject_cast<QWidget*>(obj);
++	if (!target || target->window() != window()) {
++		return RpWidget::eventFilter(obj, e);
++	}
++	if (type == QEvent::MouseButtonPress
++		|| (type == QEvent::MouseMove
++			&& static_cast<QMouseEvent*>(e)->globalPosition().toPoint()
++				!= _keyboard.pointerPosition)) {
++		if (_keyboard.index >= 0 && !_expandScheduled) {
++			_keyboard.index = -1;
++			setSelected(-1);
++			update();
++			if (target == this && type == QEvent::MouseButtonPress) {
++				const auto mouse = static_cast<QMouseEvent*>(e);
++				setSelected(lookupSelectedIndex(mouse->position().toPoint()));
++			}
++		}
++		if (_list) {
++			_list->clearKeyboardSelection();
++		}
++	} else if (type == QEvent::KeyPress) {
++		_keyboard.pointerPosition = QCursor::pos();
++		if (handleMenuKey(target, static_cast<QKeyEvent*>(e))) {
++			return true;
++		}
++	}
++	return RpWidget::eventFilter(obj, e);
++}
++
++bool Selector::handleMenuKey(QWidget *target, QKeyEvent *e) {
++	const auto key = e->key();
++	const auto vertical = key == Qt::Key_Up || key == Qt::Key_Down;
++	const auto horizontal = key == Qt::Key_Left || key == Qt::Key_Right;
++	const auto edge = key == Qt::Key_Home || key == Qt::Key_End;
++	const auto activate = key == Qt::Key_Return
++		|| key == Qt::Key_Enter
++		|| key == Qt::Key_Space;
++	const auto tab = key == Qt::Key_Tab || key == Qt::Key_Backtab;
++	const auto page = key == Qt::Key_PageUp || key == Qt::Key_PageDown;
++	const auto move = vertical || horizontal || edge || page;
++	const auto menu = static_cast<Ui::PopupMenu*>(parentWidget());
++	const auto actions = menu->menu();
++	const auto popup = QApplication::activePopupWidget();
++	if (popup && popup != menu) {
++		return false;
++	}
++	if (e->modifiers() & (Qt::ControlModifier
++		| Qt::AltModifier
++		| Qt::MetaModifier)) {
++		return false;
++	}
++	if (_expandScheduled) {
++		if (!_expandFinished) {
++			return _keyboard.expanding
++				&& (move || activate || tab);
++		}
++		const auto inPickerChild = isAncestorOf(target);
++		if (inPickerChild && key != Qt::Key_Down && !tab) {
++			return false;
++		}
++		if (tab || move) {
++			actions->clearSelection();
++			if (tab && !inPickerChild && _list->focusSearch()) {
++				return true;
++			}
++			setFocus(Qt::OtherFocusReason);
++			moveGridSelection(tab ? Qt::Key_Down : key);
++			return true;
++		} else if (activate) {
++			if (!e->isAutoRepeat()) {
++				_list->activateKeyboardSelection();
++			}
++			return true;
++		}
++		return false;
++	}
++	if (_keyboard.index < 0) {
++		if (!vertical || !_strip || !_strip->count()) {
++			return false;
++		}
++		const auto &items = actions->items();
++		const auto selected = actions->findSelectedAction();
++		const auto enabled = [](const auto &item) {
++			return item->isEnabled() && !item->isSeparator();
++		};
++		const auto first = std::find_if(items.begin(), items.end(), enabled);
++		const auto last = std::find_if(items.rbegin(), items.rend(), enabled);
++		const auto atFirst = first != items.end() && first->get() == selected;
++		const auto enter = (key == Qt::Key_Up)
++			? (!selected || atFirst)
++			: (last != items.rend() && last->get() == selected);
++		if (!enter) {
++			return false;
++		}
++		actions->clearSelection();
++		_keyboard.index = 0;
++	} else if (vertical) {
++		_keyboard.index = -1;
++		setSelected(-1);
++		update();
++		return false;
++	} else if (horizontal) {
++		const auto delta = (key == Qt::Key_Right) ? 1 : -1;
++		_keyboard.index = std::clamp(
++			_keyboard.index + delta,
++			0,
++			_strip->count() - 1);
++	} else if (edge) {
++		_keyboard.index = (key == Qt::Key_Home) ? 0 : _strip->count() - 1;
++	} else if (activate) {
++		if (!e->isAutoRepeat()) {
++			const auto selected = _strip->selected();
++			_keyboard.expanding = (selected == Strip::AddedButton::Expand);
++			activateStripSelection();
++		}
++		return true;
++	} else {
++		return false;
++	}
++	_strip->setSelected(_keyboard.index);
++	update();
++	return true;
++}
++
++void Selector::moveGridSelection(int key) {
++	const auto cell = _list->moveKeyboardSelection(key);
++	if (!cell.isEmpty()) {
++		const auto y = _list->y() + cell.y();
++		_scroll->scrollToY(y, y + cell.height());
++	}
++}
++
++void Selector::paintKeyboardSelection(QPainter &p) {
++	if (_keyboard.index < 0) {
++		return;
++	}
++	const auto x = _skipx + _keyboard.index * _size;
++	const auto rect = QRect(
++		_inner.x() + x,
++		_inner.y() + _skipy - skipYBubbleUpShift(),
++		_size,
++		_size);
++	p.save();
++	p.setRenderHint(QPainter::Antialiasing);
++	p.setPen(Qt::NoPen);
++	p.setBrush(st::emojiPanHover);
++	p.drawRoundedRect(rect, st::emojiPanRadius, st::emojiPanRadius);
++	p.restore();
++}
++
++AttachSelectorResult AttachSelectorToMenu(
++		not_null<Ui::PopupMenu*> menu,
++		not_null<Window::SessionController*> controller,
++		QPoint desiredPosition,
++		not_null<HistoryItem*> item,
++		Fn<void(ChosenReaction)> chosen,
++		TextWithEntities about,
++		std::optional<int> *collapsedTop) {
++	const auto result = AttachSelectorToMenu(
++		menu,
++		desiredPosition,
++		st::reactPanelEmojiPan,
++		controller->uiShow(),
++		Data::LookupPossibleReactions(item, true),
++		std::move(about));
++	if (!result) {
++		return result.error();
++	}
++	const auto selector = *result;
++	selector->enableMenuKeyboardNavigation();
++	const auto itemId = item->fullId();
++
++	selector->chosen() | rpl::on_next([=](ChosenReaction reaction) {
++		menu->hideMenu();
++		reaction.context = itemId;
++		chosen(std::move(reaction));
++	}, selector->lifetime());
++
++	selector->escapes() | rpl::on_next([=] {
++		menu->hideMenu();
++	}, selector->lifetime());
++
++	const auto weak = base::make_weak(controller);
++	controller->enableGifPauseReason(Window::GifPauseReason::MediaPreview);
++	QObject::connect(
++		menu.get(),
++		&QObject::destroyed,
++		[weak] {
++			if (const auto strong = weak.get()) {
++				strong->disableGifPauseReason(
++					Window::GifPauseReason::MediaPreview);
++			}
++		});
++
++	if (collapsedTop) {
++		*collapsedTop = selector->collapsedTopInParent();
++	}
++	return AttachSelectorResult::Attached;
++}
++
++} // namespace HistoryView::Reactions
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_widget.cpp b/Telegram/SourceFiles/info/profile/info_profile_widget.cpp
+@@ -143,24 +143,15 @@ Widget::Widget(
+ 	not_null<Controller*> controller,
+ 	Origin origin)
+ : ContentWidget(parent, controller)
+-, _inner(UseClassicProfileScroll()
+-	? setupFlexibleInnerWidget(
+-		object_ptr<InnerWidget>(this, controller, origin),
+-		_flexibleScroll)
+-	: setInnerWidget(
+-		object_ptr<InnerWidget>(this, controller, origin)))
++, _inner(setInnerWidget(object_ptr<InnerWidget>(this, controller, origin)))
+ , _pinnedToTop(_inner->createPinnedToTop(this))
+ , _pinnedToBottom(_inner->createPinnedToBottom(this)) {
+ 	controller->setSearchEnabledByContent(false);
+ 
+-	const auto classic = UseClassicProfileScroll();
+ 	const auto tabs = (_inner->tabsHost() != nullptr);
+ 	const auto flexible = _pinnedToTop
+ 		&& _pinnedToTop->minimumHeight()
+ 		&& _inner->hasFlexibleTopBar();
+-	if (classic) {
+-		_inner->move(0, 0);
+-	}
+ 
+ 	_inner->scrollToRequests(
+ 	) | rpl::on_next([this](Ui::ScrollToRequest request) {
+@@ -184,7 +175,7 @@ Widget::Widget(
+ 		return swipeTabsFinishData(data);
+ 	});
+ 
+-	if (!classic && flexible) {
++	if (flexible) {
+ 		setupFlexibleRegularScroll(_inner, _pinnedToTop.get(), tabs);
+ 	} else if (_pinnedToTop) {
+ 		_inner->widthValue(
+@@ -199,21 +190,6 @@ Widget::Widget(
+ 		}, _pinnedToTop->lifetime());
+ 	}
+ 
+-	if (classic && flexible) {
+-		_flexibleScrollHelper = std::make_unique<FlexibleScrollHelper>(
+-			scroll(),
+-			_inner,
+-			_pinnedToTop.get(),
+-			[=](QMargins margins) {
+-				ContentWidget::setPaintPadding(std::move(margins));
+-			},
+-			[=](rpl::producer<not_null<QEvent*>> &&events) {
+-				ContentWidget::setViewport(std::move(events));
+-			},
+-			_flexibleScroll,
+-			tabs);
+-	}
+-
+ 	if (_pinnedToBottom) {
+ 		const auto processHeight = [=] {
+ 			setScrollBottomSkip(_pinnedToBottom->height());
+diff --git a/Telegram/SourceFiles/info/stories/info_stories_widget.cpp b/Telegram/SourceFiles/info/stories/info_stories_widget.cpp
+@@ -97,30 +97,17 @@ Widget::Widget(
+ 	bool myProfile)
+ : ContentWidget(parent, controller)
+ , _albumId(controller->key().storiesAlbumId())
+-, _inner(UseClassicProfileScroll()
+-	? setupFlexibleInnerWidget(
+-		object_ptr<InnerWidget>(
+-			this,
+-			controller,
+-			_albumId.value(),
+-			controller->key().storiesAddToAlbumId(),
+-			myProfile),
+-		_flexibleScroll)
+-	: setInnerWidget(
+-		object_ptr<InnerWidget>(
+-			this,
+-			controller,
+-			_albumId.value(),
+-			controller->key().storiesAddToAlbumId(),
+-			myProfile)))
++, _inner(setInnerWidget(
++	object_ptr<InnerWidget>(
++		this,
++		controller,
++		_albumId.value(),
++		controller->key().storiesAddToAlbumId(),
++		myProfile)))
+ , _pinnedToTop(_inner->createPinnedToTop(this)) {
+-	const auto classic = UseClassicProfileScroll();
+ 	const auto flexible = _pinnedToTop
+ 		&& _pinnedToTop->minimumHeight()
+ 		&& _inner->hasFlexibleTopBar();
+-	if (classic) {
+-		_inner->move(0, 0);
+-	}
+ 
+ 	_emptyAlbumShown = _inner->albumEmptyValue();
+ 	_inner->albumIdChanges() | rpl::on_next([=](int id) {
+@@ -143,7 +130,7 @@ Widget::Widget(
+ 		}
+ 	}, lifetime());
+ 
+-	if (!classic && flexible) {
++	if (flexible) {
+ 		setupFlexibleRegularScroll(_inner, _pinnedToTop.get());
+ 	} else if (_pinnedToTop) {
+ 		_inner->widthValue(
+@@ -158,20 +145,6 @@ Widget::Widget(
+ 		}, _pinnedToTop->lifetime());
+ 	}
+ 
+-	if (classic && flexible) {
+-		_flexibleScrollHelper = std::make_unique<FlexibleScrollHelper>(
+-			scroll(),
+-			_inner,
+-			_pinnedToTop.get(),
+-			[=](QMargins margins) {
+-				ContentWidget::setPaintPadding(std::move(margins));
+-			},
+-			[=](rpl::producer<not_null<QEvent*>> &&events) {
+-				ContentWidget::setViewport(std::move(events));
+-			},
+-			_flexibleScroll);
+-	}
+-
+ 	rpl::combine(
+ 		_albumId.value(),
+ 		_emptyAlbumShown.value()

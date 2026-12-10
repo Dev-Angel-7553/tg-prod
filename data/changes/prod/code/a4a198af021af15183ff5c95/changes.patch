@@ -1,31 +1,16 @@
 diff --git a/overlay/overlay.cpp b/overlay/overlay.cpp
-@@ -513,7 +513,8 @@ void OverlayImpl::update_peers_mtu() {
-         peers.push_back(peer_id);
-       }
-     });
+@@ -516,1 +516,2 @@
 -    peers_mtu_guard_ = adnl::PeersMtuGuard{quic_, local_id_, std::move(peers), mtu, true};
 +    // Permanent members (over validator overlays, essentially the validator set) are trusted.
 +    peers_mtu_guard_ = adnl::PeersMtuGuard{quic_, local_id_, std::move(peers), mtu, /* trusted = */ true};
-   }
- }
- 
-@@ -531,7 +532,10 @@ void OverlayImpl::set_plumtree_eager_mtu_peers(std::vector<adnl::AdnlNodeIdShort
-       peers.end());
-   std::sort(peers.begin(), peers.end());
-   peers.erase(std::unique(peers.begin(), peers.end()), peers.end());
+@@ -534,1 +535,4 @@
 -  plumtree_eager_mtu_guard_ = adnl::PeersMtuGuard{quic_, local_id_, std::move(peers), plumtree_payload_mtu()};
 +  // Eager membership is remote-influenceable (any member is promoted by sending a payload
 +  // part), so it grants only the large per-stream mtu, never trust.
 +  plumtree_eager_mtu_guard_ =
 +      adnl::PeersMtuGuard{quic_, local_id_, std::move(peers), plumtree_payload_mtu(), /* trusted = */ false};
- }
- 
- void OverlayImpl::receive_dht_nodes(dht::DhtValue v) {
 diff --git a/quic/metrics.h b/quic/metrics.h
-@@ -31,8 +31,46 @@ using BatchWithZeroHistogram = metrics::Histogram<kBatchWithZeroBuckets>;
- TON_METRIC_DEFINE_LABEL(HandshakeResult, "result", QUIC_HANDSHAKE_RESULT_LIST)
- #undef QUIC_HANDSHAKE_RESULT_LIST
- 
+@@ -33,0 +34,38 @@
 +// Which flood-guard budget refused an inbound datagram before any connection state existed. Naming
 +// the specific budget is the point: it separates a spoofed flood (global_rate, saturated) from a
 +// single-source flood (conns_per_ip, conn_rate, half_open_per_ip) from an already-punished abuser
@@ -64,16 +49,10 @@ diff --git a/quic/metrics.h b/quic/metrics.h
 +TON_METRIC_DEFINE_LABEL(StreamFail, "reason", QUIC_STREAM_FAIL_LIST)
 +#undef QUIC_STREAM_FAIL_LIST
 +
- // Local resource class assigned to a remote peer path. Permanent overlay members are trusted; all
+@@ -35,1 +73,1 @@
 -// other peers are untrusted. This is not an authorization decision.
 +// other peers are untrusted. This controls resource budgets and metric labels, not authorization.
- #define QUIC_TRUST_LIST(F) \
-   F(trusted)               \
-   F(untrusted)
-@@ -56,6 +94,63 @@ struct PeerMetrics {
-   }
- };
- 
+@@ -58,0 +97,57 @@
 +// What the flood guard did, and how close it is to its caps. The counters answer "are we under
 +// attack, and which lever is holding"; the gauges answer "how much headroom is left" — a counter
 +// that stops climbing means either the attack stopped or a budget is pinned, and only the gauges
@@ -131,36 +110,14 @@ diff --git a/quic/metrics.h b/quic/metrics.h
 +  }
 +};
 +
- // Per-connection ngtcp2 counters (metrics::ConnectionStats is a different, shared aggregate).
- struct QuicConnectionMetrics {
-   metrics::Labeled<metrics::Counter, metrics::Direction> bytes;
-@@ -217,18 +312,21 @@ struct ServerStats {
-   metrics::UdpWireStats wire;
-   Transport transport;
-   BatchingStats batching;
+@@ -219,0 +315,1 @@
 +  FloodGuardStats flood;
- 
-   ServerStats& operator+=(const ServerStats& other) {
-     wire += other.wire;
-     transport += other.transport;
-     batching += other.batching;
+@@ -224,0 +321,1 @@
 +    flood += other.flood;
-     return *this;
-   }
- 
-   void collect(metrics::Context ctx) const {
-     ctx.collect(wire, "wire");
-     ctx.collect(transport, "transport");
-     ctx.collect(batching, "batching");
+@@ -231,0 +329,1 @@
 +    ctx.collect(flood, "flood");
-   }
- };
- 
 diff --git a/quic/quic-example-client.cpp b/quic/quic-example-client.cpp
-@@ -16,26 +16,27 @@ class QuicTester : public td::actor::Actor {
-     explicit Callback(td::actor::ActorId<QuicTester> tester) : tester_(std::move(tester)) {
-     }
- 
+@@ -19,5 +19,4 @@
 -    td::Status on_connected(ton::quic::QuicConnectionId cid, td::SecureString /*local_public_key*/,
 -                            td::SecureString peer_public_key, bool /*is_outbound*/) override {
 -      auto public_key_b64 = td::base64_encode(peer_public_key.as_slice());
@@ -170,10 +127,7 @@ diff --git a/quic/quic-example-client.cpp b/quic/quic-example-client.cpp
 +                            ton::adnl::AdnlNodeIdShort peer_id, bool /*is_outbound*/,
 +                            ton::quic::QuicServer::PeerMtuInfo /*peer_info*/) override {
 +      LOG(INFO) << "connected to " << peer_id;
-       td::actor::send_closure(tester_, &QuicTester::on_connected, cid);
-       return td::Status::OK();
-     }
- 
+@@ -28,2 +27,7 @@
 -    td::Status on_stream(ton::quic::QuicConnectionId cid, ton::quic::QuicStreamID sid, td::BufferSlice data,
 -                         bool is_end) override {
 +    void on_message(ton::quic::QuicConnectionId cid, ton::quic::QuicStreamID sid,
@@ -183,10 +137,7 @@ diff --git a/quic/quic-example-client.cpp b/quic/quic-example-client.cpp
 +        return;
 +      }
 +      auto data = message.move_as_ok();
-       LOG(INFO) << "received " << data.size() << " bytes on stream " << sid;
-       std::cout.write(data.data(), static_cast<std::streamsize>(data.size()));
-       std::cout.flush();
- 
+@@ -34,5 +38,2 @@
 -      if (is_end) {
 -        LOG(INFO) << "stream " << sid << " ended";
 -        td::actor::send_closure(tester_, &QuicTester::on_response_complete);
@@ -194,25 +145,13 @@ diff --git a/quic/quic-example-client.cpp b/quic/quic-example-client.cpp
 -      return td::Status::OK();
 +      LOG(INFO) << "stream " << sid << " ended";
 +      td::actor::send_closure(tester_, &QuicTester::on_response_complete);
-     }
- 
-     void on_closed(ton::quic::QuicConnectionId cid) override {
-@@ -49,10 +50,6 @@ class QuicTester : public td::actor::Actor {
-       }
-     }
- 
+@@ -52,4 +52,0 @@
 -    void set_peer_mtu_callback(
 -        std::function<td::uint64(ton::adnl::AdnlNodeIdShort, ton::adnl::AdnlNodeIdShort)> f) override {
 -    }
 -
-    private:
-     td::actor::ActorId<QuicTester> tester_;
-   };
 diff --git a/quic/quic-example-server.cpp b/quic/quic-example-server.cpp
-@@ -20,19 +20,19 @@ class QuicHttpServer : public td::actor::Actor {
-     explicit ServerCallback(td::actor::ActorId<QuicHttpServer> server) : server_(std::move(server)) {
-     }
- 
+@@ -23,3 +23,4 @@
 -    td::Status on_connected(ton::quic::QuicConnectionId cid, td::SecureString /*local_public_key*/,
 -                            td::SecureString peer_public_key, bool /*is_outbound*/) override {
 -      td::actor::send_closure(server_, &QuicHttpServer::on_connected, cid, std::move(peer_public_key));
@@ -220,9 +159,7 @@ diff --git a/quic/quic-example-server.cpp b/quic/quic-example-server.cpp
 +                            ton::adnl::AdnlNodeIdShort peer_id, bool /*is_outbound*/,
 +                            ton::quic::QuicServer::PeerMtuInfo /*peer_info*/) override {
 +      td::actor::send_closure(server_, &QuicHttpServer::on_connected, cid, peer_id);
-       return td::Status::OK();
-     }
- 
+@@ -29,5 +30,4 @@
 -    td::Status on_stream(ton::quic::QuicConnectionId cid, ton::quic::QuicStreamID sid, td::BufferSlice data,
 -                         bool is_end) override {
 -      td::actor::send_closure(server_, &QuicHttpServer::on_stream_data, cid, sid, std::move(data));
@@ -232,39 +169,23 @@ diff --git a/quic/quic-example-server.cpp b/quic/quic-example-server.cpp
 +                    td::Result<td::BufferSlice> message) override {
 +      if (message.is_error()) {
 +        return;  // the stream failed before a complete request arrived
-       }
+@@ -35,1 +35,1 @@
 -      return td::Status::OK();
 +      td::actor::send_closure(server_, &QuicHttpServer::on_request, cid, sid, message.move_as_ok());
-     }
- 
-     void on_closed(ton::quic::QuicConnectionId cid) override {
-@@ -46,10 +46,6 @@ class QuicHttpServer : public td::actor::Actor {
-       }
-     }
- 
+@@ -49,4 +48,0 @@
 -    void set_peer_mtu_callback(
 -        std::function<td::uint64(ton::adnl::AdnlNodeIdShort, ton::adnl::AdnlNodeIdShort)> f) override {
 -    }
 -
-    private:
-     td::actor::ActorId<QuicHttpServer> server_;
-   };
-@@ -84,32 +80,16 @@ class QuicHttpServer : public td::actor::Actor {
-   }
- 
-  private:
+@@ -87,3 +83,2 @@
 -  void on_connected(ton::quic::QuicConnectionId cid, td::SecureString public_key) {
 -    auto public_key_b64 = td::base64_encode(public_key.as_slice());
 -    LOG(INFO) << "connected: CID, peer public key: " << public_key_b64;
 +  void on_connected(ton::quic::QuicConnectionId cid, ton::adnl::AdnlNodeIdShort peer_id) {
 +    LOG(INFO) << "connected: peer " << peer_id;
-   }
- 
-   void on_closed(ton::quic::QuicConnectionId cid) {
+@@ -93,1 +87,0 @@
 -    request_buf_.erase(cid);
-     LOG(INFO) << "connection closed";
-   }
- 
+@@ -97,16 +91,2 @@
 -  void on_stream_data(ton::quic::QuicConnectionId cid, ton::quic::QuicStreamID sid, td::BufferSlice data) {
 -    auto &buf = request_buf_[cid][sid];
 -    auto s = data.as_slice();
@@ -283,18 +204,9 @@ diff --git a/quic/quic-example-server.cpp b/quic/quic-example-server.cpp
 -    }
 +  void on_request(ton::quic::QuicConnectionId cid, ton::quic::QuicStreamID sid, td::BufferSlice data) {
 +    std::string req = data.as_slice().str();
- 
-     std::string first_line;
-     if (!req.empty()) {
-@@ -160,8 +140,6 @@ class QuicHttpServer : public td::actor::Actor {
- 
-   td::actor::ActorOwn<ton::quic::QuicServer> server_;
- 
+@@ -163,2 +142,0 @@
 -  std::map<ton::quic::QuicConnectionId, std::map<ton::quic::QuicStreamID, std::string>> request_buf_;
 -
-   std::deque<std::string> responses_;
- };
- 
 diff --git a/quic/quic-flood-guard.cpp b/quic/quic-flood-guard.cpp
 @@ -0,0 +1,1010 @@
 +#include <algorithm>
@@ -1992,22 +1904,11 @@ diff --git a/quic/quic-memory-pool.h b/quic/quic-memory-pool.h
 +
 +}  // namespace ton::quic
 diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
-@@ -333,9 +333,11 @@ void QuicConnectionPImpl::setup_ngtcp2_callbacks(ngtcp2_callbacks& callbacks, bo
-   callbacks.get_new_connection_id = get_new_connection_id_cb;
-   callbacks.remove_connection_id = remove_connection_id_cb;
-   callbacks.handshake_completed = handshake_completed_cb;
+@@ -335,0 +336,1 @@
 +  callbacks.stream_open = stream_open_cb;
-   callbacks.recv_stream_data = recv_stream_data_cb;
-   callbacks.acked_stream_data_offset = acked_stream_data_offset_cb;
-   callbacks.stream_close = stream_close_cb;
+@@ -338,0 +340,1 @@
 +  callbacks.stream_reset = stream_reset_cb;
-   callbacks.extend_max_stream_data = extend_max_stream_data_cb;
-   callbacks.recv_datagram = recv_datagram_cb;
- }
-@@ -669,6 +671,18 @@ void QuicConnectionPImpl::write_connection_close(UdpMessageBuffer& close_out, in
-   } else {
-     ngtcp2_ccerr_set_liberr(&err, liberr, nullptr, 0);
-   }
+@@ -671,0 +674,12 @@
 +  write_connection_close(close_out, err);
 +}
 +
@@ -2020,13 +1921,7 @@ diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
 +}
 +
 +void QuicConnectionPImpl::write_connection_close(UdpMessageBuffer& close_out, const ngtcp2_ccerr& err) {
-   auto path = make_path();
-   ngtcp2_pkt_info pi{};
-   auto n = ngtcp2_conn_write_connection_close(conn(), &path, &pi, reinterpret_cast<uint8_t*>(close_out.storage.data()),
-@@ -699,7 +713,18 @@ td::Status QuicConnectionPImpl::handle_ingress(const UdpMessageBuffer& msg_in, U
-   }
-   // ngtcp2 read_pkt contract: DROP_CONN/RETRY are discarded silently and DRAINING/CLOSING forbid any
-   // further packet; every other error (including CRYPTO from a rejected SNI) gets a terminal close.
+@@ -702,1 +716,12 @@
 -  if (rv == NGTCP2_ERR_DROP_CONN || rv == NGTCP2_ERR_RETRY || rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING) {
 +  if (rv == NGTCP2_ERR_DRAINING) {
 +    // The peer sent CONNECTION_CLOSE: surface its code and reason (our own notices carry http-style
@@ -2040,17 +1935,9 @@ diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
 +                      << " code=" << ccerr->error_code << " reason=\"" << reason << "\"");
 +  }
 +  if (rv == NGTCP2_ERR_DROP_CONN || rv == NGTCP2_ERR_RETRY || rv == NGTCP2_ERR_CLOSING) {
-     close_out.storage.truncate(0);
-   } else {
-     write_connection_close(close_out, rv);
-@@ -739,9 +764,19 @@ td::Result<QuicConnectionPImpl::InitialCidState> QuicConnectionPImpl::take_initi
- }
- 
- void QuicConnectionPImpl::shutdown_stream(QuicStreamID sid) {
+@@ -741,0 +767,1 @@
 +  charge_minted_credit(sid, options_.max_stream_window);
-   ngtcp2_conn_shutdown_stream(conn(), 0, sid, 1);
- }
- 
+@@ -744,0 +771,9 @@
 +// ngtcp2 re-credits MAX_DATA by itself for an unfinished peer stream we stop or the peer resets: up to
 +// the stream's receive window. Auto-tuning never grows that past max_stream_window; a stream refused
 +// at open never had it extended at all, so its caller passes the initial window.
@@ -2060,43 +1947,23 @@ diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
 +  }
 +}
 +
- void QuicConnectionPImpl::set_stream_receive_credit_from_max_size(QuicStreamID sid, td::uint64 max_size) {
-   td::uint64 target_credit =
-       std::clamp<td::uint64>(max_size, options_.initial_max_stream_data_bidi_local, options_.max_stream_window);
-@@ -751,6 +786,9 @@ void QuicConnectionPImpl::set_stream_receive_credit_from_max_size(QuicStreamID s
- }
- 
- td::Result<QuicStreamID> QuicConnectionPImpl::open_stream(StreamDirection direction, td::BufferSlice data, bool fin) {
+@@ -753,0 +789,3 @@
 +  // Before the stream exists: a refused send must not leave an open stream (and spent credit) behind.
 +  auto overhead = options_.local_stream_overhead_bytes;
 +  TRY_STATUS(check_egress_budget(overhead + data.size()));
-   QuicStreamID sid;
- 
-   int rv;
-@@ -766,7 +804,9 @@ td::Result<QuicStreamID> QuicConnectionPImpl::open_stream(StreamDirection direct
- 
-   auto [it, inserted] = streams_.emplace(sid, OutboundStreamState{});
-   CHECK(inserted);
+@@ -769,1 +807,3 @@
 -  TRY_STATUS(buffer_stream(sid, it->second, std::move(data), fin));
 +  it->second.overhead = overhead;
 +  egress_.charge(overhead);
 +  append_stream(sid, it->second, std::move(data), fin);
-   return sid;
- }
- 
-@@ -780,22 +820,33 @@ td::Status QuicConnectionPImpl::buffer_stream(QuicStreamID sid, td::BufferSlice
-   if (it == streams_.end()) {
-     return td::Status::Error("stream not opened");
-   }
+@@ -783,5 +823,1 @@
 -  return buffer_stream(sid, it->second, std::move(data), fin);
 -}
 -
 -td::Status QuicConnectionPImpl::buffer_stream(QuicStreamID sid, OutboundStreamState& st, td::BufferSlice data,
 -                                              bool fin) {
 +  auto& st = it->second;
-   if (st.fin_pending || st.fin_submitted) {
-     return td::Status::Error("stream already closed");
-   }
+@@ -790,0 +827,16 @@
 +  TRY_STATUS(check_egress_budget(data.size()));
 +  append_stream(sid, st, std::move(data), fin);
 +  return td::Status::OK();
@@ -2113,21 +1980,9 @@ diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
 +
 +void QuicConnectionPImpl::append_stream(QuicStreamID sid, OutboundStreamState& st, td::BufferSlice data, bool fin) {
 +  egress_.charge(data.size());
-   st.writer_.append(std::move(data));
-   st.reader_.sync_with_writer();
-   st.pin_.sync_with_writer();
-   if (fin) {
-     st.fin_pending = true;
-   }
-   mark_stream_ready(sid, st);
+@@ -798,1 +849,0 @@
 -  return td::Status::OK();
- }
- 
- static constexpr size_t DATAGRAM_FRAME_OVERHEAD = 1 + 2;
-@@ -862,6 +913,29 @@ td::Timestamp QuicConnectionPImpl::get_expiry_timestamp() const {
-   return from_ngtcp2_tstamp(ngtcp2_conn_get_expiry(conn()));
- }
- 
+@@ -864,0 +916,23 @@
 +void QuicConnectionPImpl::start_ingress_shaping(IngressAggregate* aggregate) {
 +  ingress_shaper_.start(aggregate);
 +}
@@ -2151,13 +2006,7 @@ diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
 +  return ingress_shaper_.debt();
 +}
 +
- bool QuicConnectionPImpl::is_expired() const {
-   auto expiry = ngtcp2_conn_get_expiry(conn());
-   return expiry != NGTCP2_TSTAMP_INF && expiry <= now_ts();
-@@ -938,7 +1012,17 @@ int QuicConnectionPImpl::on_recv_stream_data(uint32_t flags, int64_t stream_id,
-   Callback::StreamDataEvent event{
-       .sid = stream_id, .data = td::BufferSlice{data}, .fin = (flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0};
- 
+@@ -941,1 +1015,11 @@
 -  ngtcp2_conn_extend_max_offset(conn(), data.size());
 +  // Shaped connections accrue debt; the server grants connection-window credit from the shared
 +  // bucket in its paced round-robin drain (FloodGuard::drain_shaper). Unshaped ones extend at line rate.
@@ -2170,42 +2019,18 @@ diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
 +  if (event.fin) {
 +    unfinished_peer_streams_.erase(stream_id);
 +  }
- 
-   auto status = callback_->on_stream_data(std::move(event));
-   if (status.is_error()) {
-@@ -970,6 +1054,7 @@ int QuicConnectionPImpl::on_acked_stream_data_offset(int64_t stream_id, uint64_t
-   st.acked_prefix = offset + datalen;
-   st.pin_.advance(datalen);
-   stream_bytes_.at(metrics::Direction::out).inc(datalen);
+@@ -972,0 +1057,1 @@
 +  egress_.release(datalen);
- 
-   if (datalen == 0) {
-     CHECK(st.fin_submitted);
-@@ -980,7 +1065,10 @@ int QuicConnectionPImpl::on_acked_stream_data_offset(int64_t stream_id, uint64_t
- }
- 
- int QuicConnectionPImpl::on_stream_close(int64_t stream_id, bool clean) {
+@@ -983,1 +1068,4 @@
 -  streams_.erase(stream_id);
 +  if (auto it = streams_.find(stream_id); it != streams_.end()) {
 +    egress_.release(it->second.pin_.size() + it->second.overhead);
 +    streams_.erase(it);
 +  }
-   StreamCloseEvent event{
-       .sid = stream_id,
-       .initiator = ngtcp2_conn_is_local_stream(conn(), stream_id) ? StreamInitiator::Local : StreamInitiator::Peer,
-@@ -1051,7 +1139,7 @@ int QuicConnectionPImpl::on_get_new_connection_id(ngtcp2_cid* cid, uint8_t* toke
- int QuicConnectionPImpl::on_remove_connection_id(const ngtcp2_cid* cid) {
-   auto cid_r = QuicConnectionId::from_raw(cid->data, cid->datalen);
-   if (cid_r.is_error()) {
+@@ -1054,1 +1142,1 @@
 -    LOG(ERROR) << "remove_connection_id received invalid cid";
 +    LOG_EVERY(ERROR) << "remove_connection_id received invalid cid";
-     return NGTCP2_ERR_CALLBACK_FAILURE;
-   }
-   if (local_cid_callbacks_enabled_) {
-@@ -1080,6 +1168,23 @@ int QuicConnectionPImpl::handshake_completed_cb(ngtcp2_conn* conn, void* user_da
-   return pimpl->on_handshake_completed();
- }
- 
+@@ -1082,0 +1171,17 @@
 +int QuicConnectionPImpl::stream_open_cb(ngtcp2_conn* conn, int64_t stream_id, void* user_data) {
 +  auto* pimpl = static_cast<QuicConnectionPImpl*>(user_data);
 +  if (pimpl->ingress_shaper_.shaped()) {
@@ -2223,13 +2048,7 @@ diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
 +  return 0;
 +}
 +
- int QuicConnectionPImpl::recv_stream_data_cb(ngtcp2_conn* conn, uint32_t flags, int64_t stream_id, uint64_t offset,
-                                              const uint8_t* data, size_t datalen, void* user_data,
-                                              void* stream_user_data) {
-@@ -1093,6 +1198,13 @@ int QuicConnectionPImpl::acked_stream_data_offset_cb(ngtcp2_conn*, int64_t strea
-   return pimpl->on_acked_stream_data_offset(stream_id, offset, datalen);
- }
- 
+@@ -1095,0 +1201,7 @@
 +int QuicConnectionPImpl::stream_reset_cb(ngtcp2_conn*, int64_t stream_id, uint64_t /*final_size*/,
 +                                         uint64_t /*app_error_code*/, void* user_data, void* /*stream_user_data*/) {
 +  auto* pimpl = static_cast<QuicConnectionPImpl*>(user_data);
@@ -2237,62 +2056,26 @@ diff --git a/quic/quic-pimpl.cpp b/quic/quic-pimpl.cpp
 +  return 0;
 +}
 +
- int QuicConnectionPImpl::stream_close_cb(ngtcp2_conn*, uint32_t flags, int64_t stream_id, uint64_t /*app_error_code*/,
-                                          void* user_data, void* /*stream_user_data*/) {
-   auto* pimpl = static_cast<QuicConnectionPImpl*>(user_data);
 diff --git a/quic/quic-pimpl.h b/quic/quic-pimpl.h
-@@ -8,6 +8,7 @@
- #include <optional>
- #include <string>
- #include <unordered_map>
+@@ -10,0 +11,1 @@
 +#include <unordered_set>
- #include <vector>
- 
- #include "crypto/Ed25519.h"
-@@ -22,6 +23,8 @@
- #include "metrics.h"
- #include "openssl-utils.h"
- #include "quic-common.h"
+@@ -24,0 +26,2 @@
 +#include "quic-ingress-shaper.h"
 +#include "quic-memory-pool.h"
- 
- namespace ton::quic {
- 
-@@ -34,6 +37,10 @@ inline std::string ngtcp2_err_str(ngtcp2_ssize rv) {
-   return std::to_string(rv) + " (" + ngtcp2_strerror(static_cast<int>(rv)) + ")";
- }
- 
+@@ -36,0 +40,4 @@
 +// Status code of a send the egress budget refused: backpressure, like NGTCP2_ERR_STREAM_ID_BLOCKED.
 +// Positive, so it never collides with an ngtcp2 error carried the same way.
 +inline constexpr int EGRESS_BUDGET_EXCEEDED = 10000;
 +
- struct ServerIdentities : td::CntObject {
-   std::map<std::string, ServerIdentity> by_sni;
-   std::string default_sni;  // empty until the first identity is added; never empty afterwards
-@@ -78,6 +85,9 @@ struct QuicConnectionOptions {
-   // stream credit can be returned together with ACKs.
-   size_t max_streams_uni = DEFAULT_MAX_STREAMS_UNI;
-   size_t initial_max_stream_data_uni = DEFAULT_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE;
+@@ -80,0 +88,3 @@
 +  size_t max_outbound_buffered_bytes = 0;  // reject buffer_stream past this (0 = disabled)
 +  // Charged to egress for each stream we open until it closes, so idle unacked streams are not free.
 +  td::uint64 local_stream_overhead_bytes = 0;
-   ngtcp2_duration idle_timeout = DEFAULT_IDLE_TIMEOUT;
-   ngtcp2_duration keep_alive_timeout = DEFAULT_KEEP_ALIVE_TIMEOUT;
-   ngtcp2_duration handshake_timeout = DEFAULT_HANDSHAKE_TIMEOUT;
-@@ -188,6 +198,9 @@ struct QuicConnectionPImpl {
-     virtual void on_local_cid_issued(QuicConnectionId cid) = 0;
-     virtual void on_local_cid_retired(QuicConnectionId cid) = 0;
-     virtual void on_handshake_completed(HandshakeCompletedEvent event) = 0;
+@@ -190,0 +201,3 @@
 +    virtual td::Status on_stream_open(QuicStreamID sid) {
 +      return td::Status::OK();
 +    }
-     virtual td::Status on_stream_data(StreamDataEvent event) = 0;
-     virtual void on_stream_closed(StreamCloseEvent event) = 0;
- 
-@@ -228,6 +241,27 @@ struct QuicConnectionPImpl {
-   // the release put a MAX_STREAMS on the wire, so the caller can skip the ones that did not.
-   [[nodiscard]] bool release_peer_uni_stream_credit();
-   void set_stream_receive_credit_from_max_size(QuicStreamID sid, td::uint64 max_size);
+@@ -230,0 +244,21 @@
 +  // The buffered-egress ceiling: untrusted uses the per-connection budget, trusted a larger one.
 +  void set_outbound_buffered_cap(td::uint64 cap) {
 +    options_.max_outbound_buffered_bytes = cap;
@@ -2314,98 +2097,40 @@ diff --git a/quic/quic-pimpl.h b/quic/quic-pimpl.h
 +  void stop_ingress_shaping();
 +  td::uint64 grant_ingress(td::Timestamp now, td::uint64 cap);
 +  td::uint64 ingress_debt() const;
- 
-   [[nodiscard]] td::Result<QuicStreamID> open_stream(StreamDirection direction, td::BufferSlice data, bool fin);
-   // Whether the peer's initial transport parameters allowed unidirectional streams at all. A peer
-@@ -243,6 +277,9 @@ struct QuicConnectionPImpl {
-   [[nodiscard]] size_t get_last_packet_streams() const {
-     return last_packet_streams_;
-   }
+@@ -245,0 +280,3 @@
 +  [[nodiscard]] td::uint64 outbound_buffered() const {
 +    return egress_.buffered();
 +  }
- 
-   ~QuicConnectionPImpl() {
-     if (ssl_) {
-@@ -271,6 +308,7 @@ struct QuicConnectionPImpl {
-     td::ChainBufferReader pin_{reader_.clone()};
- 
-     uint64_t acked_prefix{};
+@@ -273,0 +311,1 @@
 +    td::uint64 overhead{};  // held in egress_ until the stream closes; nonzero only for streams we opened
- 
-     bool is_blocked = false;
-     bool is_write_closed = false;
-@@ -280,7 +318,9 @@ struct QuicConnectionPImpl {
-     bool in_ready_queue = false;
-   };
- 
+@@ -283,1 +321,3 @@
 -  [[nodiscard]] td::Status buffer_stream(QuicStreamID sid, OutboundStreamState& st, td::BufferSlice data, bool fin);
 +  // EGRESS_BUDGET_EXCEEDED if charging size more bytes would pass the per-connection cap or the pool.
 +  [[nodiscard]] td::Status check_egress_budget(td::uint64 size) const;
 +  void append_stream(QuicStreamID sid, OutboundStreamState& st, td::BufferSlice data, bool fin);
- 
-   // Announces the credit of one closed peer stream, batching announcements. Returns whether this
-   // one went on the wire.
-@@ -312,6 +352,10 @@ struct QuicConnectionPImpl {
-   QuicStreamID write_sid_ = -1;
-   std::vector<ngtcp2_vec> write_datav_;
-   size_t last_packet_streams_ = 0;
+@@ -314,0 +355,4 @@
 +  ConnectionMemory egress_;       // Σ (pin_.size() + overhead): unacked bytes plus our open streams
 +  IngressShaper ingress_shaper_;  // shapes connection-level MAX_DATA for untrusted inbound conns
 +  // Peer streams opened while shaped, until FIN delivery, our stop or the peer's reset.
 +  std::unordered_set<QuicStreamID> unfinished_peer_streams_;
- 
-   ngtcp2_conn* conn() const {
-     CHECK(conn_);
-@@ -349,6 +393,7 @@ struct QuicConnectionPImpl {
- 
-   void commit_write(UdpMessageBuffer& msg_out, size_t n_write, size_t gso_size, const ngtcp2_path& path);
-   void write_connection_close(UdpMessageBuffer& close_out, int liberr);
+@@ -351,0 +396,1 @@
 +  void write_connection_close(UdpMessageBuffer& close_out, const ngtcp2_ccerr& err);
-   void prepare_stream_write(QuicStreamID sid, bool may_pad, StreamWriteContext& ctx, std::vector<ngtcp2_vec>& datav);
-   void finish_stream_write(QuicStreamID sid, const StreamWriteContext& ctx, ngtcp2_ssize pdatalen);
-   void start_batch();
-@@ -379,6 +424,7 @@ struct QuicConnectionPImpl {
-   int on_recv_stream_data(uint32_t flags, int64_t stream_id, td::Slice data);
-   int on_acked_stream_data_offset(int64_t stream_id, uint64_t offset, uint64_t datalen);
-   int on_stream_close(int64_t stream_id, bool clean);
+@@ -381,0 +427,1 @@
 +  void charge_minted_credit(QuicStreamID sid, td::uint64 window);
-   int on_extend_max_stream_data(QuicStreamID sid);
-   int on_get_new_connection_id(ngtcp2_cid* cid, uint8_t* token, size_t cidlen);
-   int on_remove_connection_id(const ngtcp2_cid* cid);
-@@ -388,11 +434,14 @@ struct QuicConnectionPImpl {
-                                       void* user_data);
-   static int remove_connection_id_cb(ngtcp2_conn* conn, const ngtcp2_cid* cid, void* user_data);
-   static int handshake_completed_cb(ngtcp2_conn* conn, void* user_data);
+@@ -390,0 +437,1 @@
 +  static int stream_open_cb(ngtcp2_conn* conn, int64_t stream_id, void* user_data);
-   static int recv_stream_data_cb(ngtcp2_conn* /*conn*/, uint32_t flags, int64_t stream_id, uint64_t offset,
-                                  const uint8_t* data, size_t datalen, void* user_data, void* stream_user_data);
- 
-   static int acked_stream_data_offset_cb(ngtcp2_conn* /*conn*/, int64_t stream_id, uint64_t offset, uint64_t datalen,
-                                          void* user_data, void* stream_user_data);
+@@ -395,0 +443,2 @@
 +  static int stream_reset_cb(ngtcp2_conn* /*conn*/, int64_t stream_id, uint64_t final_size, uint64_t app_error_code,
 +                             void* user_data, void* stream_user_data);
-   static int stream_close_cb(ngtcp2_conn* /*conn*/, uint32_t flags, int64_t stream_id, uint64_t app_error_code,
-                              void* user_data, void* stream_user_data);
-   static int recv_datagram_cb(ngtcp2_conn* /*conn*/, uint32_t flags, const uint8_t* data, size_t datalen,
 diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
-@@ -1,25 +1,18 @@
+@@ -0,0 +1,2 @@
 +#include <algorithm>
 +#include <optional>
- #include <utility>
- #include <vector>
- 
- #include "auto/tl/ton_api.hpp"
+@@ -4,0 +7,1 @@
 +#include "auto/tl/tonlib_api.h"
- #include "td/actor/coro_utils.h"
+@@ -6,1 +8,0 @@
 -#include "td/utils/Heap.h"
- #include "td/utils/as.h"
- 
- #include "quic-pimpl.h"
- #include "quic-sender.h"
- 
- namespace ton::quic {
- 
+@@ -14,9 +15,0 @@
 -static td::Result<adnl::AdnlNodeIdShort> parse_peer_id(td::Slice peer_public_key) {
 -  if (peer_public_key.size() != 32) {
 -    return td::Status::Error("peer public key must be 32 bytes");
@@ -2415,13 +2140,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 -  return adnl::AdnlNodeIdFull(PublicKey(pubkeys::Ed25519(key_bits))).compute_short_id();
 -}
 -
- static td::Status connection_wait_timeout() {
-   return td::Status::Error(ErrorCode::timeout, "timeout while waiting for a connection");
- }
-@@ -29,47 +22,24 @@ class QuicSender::ServerCallback final : public QuicServer::Callback {
-   explicit ServerCallback(td::actor::ActorId<QuicSender> sender) : sender_(sender) {
-   }
- 
+@@ -32,8 +25,4 @@
 -  td::Status on_connected(QuicConnectionId cid, td::SecureString local_public_key, td::SecureString peer_public_key,
 -                          bool is_outbound) override {
 -    TRY_RESULT(peer_id, parse_peer_id(peer_public_key));
@@ -2434,9 +2153,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +                          bool is_outbound, QuicServer::PeerMtuInfo peer_info) override {
 +    td::actor::send_closure(sender_, &QuicSender::on_connected, server_actor(), cid, local_id, peer_id, is_outbound,
 +                            peer_info);
-     return td::Status::OK();
-   }
- 
+@@ -43,21 +32,4 @@
 -  td::Status on_stream(QuicConnectionId cid, QuicStreamID sid, td::BufferSlice data, bool is_end) override {
 -    auto connection_it = connections_.find(cid);
 -    if (connection_it == connections_.end()) {
@@ -2462,26 +2179,13 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +  // failure that ended the stream) straight onto the sender's stream-completion path.
 +  void on_message(QuicConnectionId cid, QuicStreamID sid, td::Result<td::BufferSlice> message) override {
 +    td::actor::send_closure(sender_, &QuicSender::on_stream_complete, server_actor(), cid, sid, std::move(message));
-   }
- 
-   void on_closed(QuicConnectionId cid) override {
+@@ -67,1 +38,0 @@
 -    erase_connection(cid);
-     td::actor::send_closure(sender_, &QuicSender::on_closed, cid);
-   }
-   void on_stream_closed(QuicConnectionId cid, StreamCloseEvent event) override {
-     if (event.initiator == StreamInitiator::Peer) {
+@@ -72,1 +42,0 @@
 -      erase_stream(cid, event.sid);
-       if (event.direction == StreamDirection::Unidirectional) {
-         // This lands behind the payload in QuicSender's mailbox; only then may the peer reuse the
-         // stream credit.
-@@ -83,40 +53,9 @@ class QuicSender::ServerCallback final : public QuicServer::Callback {
-       return;
-     }
- 
+@@ -86,1 +55,0 @@
 -    erase_stream(cid, event.sid);
-     td::actor::send_closure(sender_, &QuicSender::on_local_bidi_stream_closed, cid, event.sid);
-   }
- 
+@@ -90,30 +58,0 @@
 -  void set_stream_options(QuicConnectionId cid, QuicStreamID sid, StreamOptions options) override {
 -    auto connection_it = connections_.find(cid);
 -    if (connection_it == connections_.end()) {
@@ -2512,13 +2216,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 -    get_peer_mtu_ = std::move(f);
 -  }
 -
-  private:
-   td::actor::ActorId<QuicServer> server_actor() {
-     if (server_.empty()) {
-@@ -125,209 +64,8 @@ class QuicSender::ServerCallback final : public QuicServer::Callback {
-     return server_;
-   }
- 
+@@ -128,88 +66,0 @@
 -  struct StreamState : public td::HeapNode {
 -    QuicConnectionId cid;
 -    QuicStreamID sid;
@@ -2607,8 +2305,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 -                                      << " received=" << received << describe_query(options));
 -  }
 -
-   td::actor::ActorId<QuicSender> sender_;
-   td::actor::ActorId<QuicServer> server_;
+@@ -218,113 +68,0 @@
 -
 -  struct Connection {
 -    using Streams = std::map<QuicStreamID, StreamState>;
@@ -2722,18 +2419,10 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 -    state.mark_failed();
 -    td::actor::send_closure(sender_, &QuicSender::on_stream_complete, state.cid, state.sid, std::move(error));
 -  }
- };
- 
- td::Result<td::IPAddress> QuicSender::get_ip_address(const adnl::AdnlNode &node) {
-@@ -352,11 +90,16 @@ td::Result<td::IPAddress> QuicSender::get_ip_address(const adnl::AdnlNode &node)
- }
- 
- QuicSender::QuicSender(td::actor::ActorId<adnl::AdnlPeerTable> adnl, td::actor::ActorId<keyring::Keyring> keyring,
+@@ -355,1 +93,1 @@
 -                       QuicServer::Options options)
 +                       QuicServer::Options options, FloodLimits flood_limits)
-     : AdnlSenderEx(/* default_mtu = */ adnl::Adnl::get_mtu())
-     , adnl_(std::move(adnl))
-     , keyring_(std::move(keyring))
+@@ -359,1 +97,6 @@
 -    , server_options_(options) {
 +    , server_options_(options)
 +    , flood_limits_(flood_limits) {
@@ -2741,23 +2430,11 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +  // opens its own. Advertise no peer-stream credit so the transport layer refuses any it tries.
 +  server_options_.outbound_max_peer_streams_bidi = 0;
 +  server_options_.outbound_max_peer_streams_uni = 0;
- }
- 
- void QuicSender::send_message(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, td::BufferSlice data) {
-@@ -365,7 +108,8 @@ void QuicSender::send_message(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort d
- 
- void QuicSender::send_query(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, std::string name,
-                             td::Promise<td::BufferSlice> promise, td::Timestamp timeout, td::BufferSlice data) {
+@@ -368,1 +111,2 @@
 -  connect(std::move(promise), send_query_coro(src, dst, std::move(name), timeout, std::move(data), std::nullopt));
 +  connect(std::move(promise),
 +          send_query_coro(src, dst, std::move(name), timeout, std::move(data), flood_limits_.default_max_answer_size));
- }
- 
- void QuicSender::send_query_ex(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, std::string name,
-@@ -392,6 +136,15 @@ void QuicSender::get_conn_ip_str(adnl::AdnlNodeIdShort l_id, adnl::AdnlNodeIdSho
- 
- void QuicSender::set_quic_options(QuicServer::Options options) {
-   server_options_ = options;
+@@ -394,0 +139,9 @@
 +  server_options_.outbound_max_peer_streams_bidi = 0;  // see constructor
 +  server_options_.outbound_max_peer_streams_uni = 0;
 +}
@@ -2767,13 +2444,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +  for (auto &[port, server] : servers_by_port_) {
 +    td::actor::send_closure(server, &QuicServer::set_reserved_only, reserved_only);
 +  }
- }
- 
- void QuicSender::add_id(adnl::AdnlNodeIdShort local_id) {
-@@ -447,6 +200,15 @@ td::actor::Task<> QuicSender::collect(metrics::Context ctx) {
-   co_return {};
- }
- 
+@@ -449,0 +203,9 @@
 +td::actor::Task<bool> QuicSender::has_peer_connection(adnl::AdnlNodeIdShort peer_id) {
 +  for (const auto &[cid, connection] : by_cid_) {
 +    if (connection->path.second == peer_id) {
@@ -2783,36 +2454,18 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +  co_return false;
 +}
 +
- void QuicSender::on_mtu_updated(td::optional<adnl::AdnlNodeIdShort> local_id,
-                                 td::optional<adnl::AdnlNodeIdShort> peer_id) {
-   if (!local_id) {
-@@ -469,7 +231,8 @@ void QuicSender::on_mtu_updated(td::optional<adnl::AdnlNodeIdShort> local_id,
-     update_trust(outbound_);
- 
-     if (auto it = servers_by_id_.find(local_id.value()); it != servers_by_id_.end()) {
+@@ -472,1 +234,2 @@
 -      td::actor::send_closure(it->second, &QuicServer::set_peer_mtu, local_id.value(), peer_id.value(), peer_mtu.mtu);
 +      td::actor::send_closure(it->second, &QuicServer::set_peer_mtu, local_id.value(), peer_id.value(), peer_mtu.mtu,
 +                              peer_mtu.trusted);
-     }
-     return;
-   }
-@@ -485,6 +248,12 @@ QuicSender::Connection::~Connection() {
-   }
- }
- 
+@@ -487,0 +251,6 @@
 +void QuicSender::start_up() {
 +  AdnlSenderInterface::start_up();
 +  next_dial_backoff_gc_ = td::Timestamp::in(kDialBackoffGcPeriod);
 +  update_waiter_alarm();
 +}
 +
- td::actor::Task<td::Unit> QuicSender::send_message_coro(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst,
-                                                         td::BufferSlice data) {
-   auto size = data.size();
-@@ -496,9 +265,10 @@ td::actor::Task<td::Unit> QuicSender::send_message_coro(adnl::AdnlNodeIdShort sr
-   if (R.is_error()) {
-     // Fire-and-forget path: nobody upstream sees this error, so account the drop here. The counter
-     // carries the rate (a stream-credit storm drops every message for seconds); the log is throttled
+@@ -499,3 +268,4 @@
 -    // to a breadcrumb.
 -    auto reason =
 -        R.error().code() == NGTCP2_ERR_STREAM_ID_BLOCKED ? metrics::Reason::limited : metrics::Reason::internal;
@@ -2820,52 +2473,27 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +    auto code = R.error().code();
 +    auto reason = code == NGTCP2_ERR_STREAM_ID_BLOCKED || code == EGRESS_BUDGET_EXCEEDED ? metrics::Reason::limited
 +                                                                                         : metrics::Reason::internal;
-     peer_metrics_.at(trust).app.record_dropped(metrics::Direction::out, reason);
-     static metrics::SlowLogThrottle throttle;
-     if (throttle.take()) {
-@@ -540,11 +310,7 @@ td::actor::Task<td::BufferSlice> QuicSender::send_query_coro(adnl::AdnlNodeIdSho
-   peer_metrics_.at(trust).app.record(metrics::Kind::query, metrics::Direction::out, magic, data.size());
-   // Connection setup is excluded from round-trip latency, but not from the caller's deadline.
-   conn = co_await wait_connection_ready(std::move(conn), timeout);
+@@ -543,5 +313,1 @@
 -  StreamOptions options{.max_size = limit,
 -                        .timeout = timeout,
 -                        .timeout_seconds = timeout ? timeout.at() - td::Time::now() : 0.0,
 -                        .query_size = data.size(),
 -                        .query_magic = magic};
 +  StreamOptions options{.max_size = limit, .deadline = timeout, .query_size = data.size(), .query_magic = magic};
-   td::Timer timer;
-   auto result = co_await send_query_coro_inner(std::move(conn), options, std::move(data), trust).wrap();
-   peer_metrics_.at(trust).query_roundtrip.record(magic, dst, timer.elapsed(), result.is_ok());
-@@ -587,19 +353,22 @@ td::actor::Task<> QuicSender::add_local_id_coro(adnl::AdnlNodeIdShort local_id)
-     server = it->second.get();
-     td::actor::send_closure(server, &QuicServer::set_default_mtu, local_id, default_mtu);
-     for (const auto &[peer_id, peer_mtu] : peers_mtu) {
+@@ -590,1 +356,1 @@
 -      td::actor::send_closure(server, &QuicServer::set_peer_mtu, local_id, peer_id, peer_mtu.mtu);
 +      td::actor::send_closure(server, &QuicServer::set_peer_mtu, local_id, peer_id, peer_mtu.mtu, peer_mtu.trusted);
-     }
-     td::actor::send_closure(server, &QuicServer::add_identity, local_id,
-                             td::Ed25519::PrivateKey(local_keys_.at(local_id).as_octet_string()));
-   } else {
-     auto identity = ServerIdentity{.local_id = local_id,
-                                    .key = td::Ed25519::PrivateKey(local_keys_.at(local_id).as_octet_string())};
-     auto owned = co_await QuicServer::create(port, std::make_unique<ServerCallback>(actor_id(this)), default_mtu,
+@@ -598,1 +364,1 @@
 -                                             std::move(identity), "ton", "0.0.0.0", server_options_);
 +                                             std::move(identity), "ton", "0.0.0.0", server_options_, flood_limits_);
-     server = owned.get();
-     servers_by_port_[port] = std::move(owned);
+@@ -600,0 +367,3 @@
 +    if (reserved_only_) {
 +      td::actor::send_closure(server, &QuicServer::set_reserved_only, true);
 +    }
-     for (const auto &[peer_id, peer_mtu] : peers_mtu) {
+@@ -602,1 +371,1 @@
 -      td::actor::send_closure(server, &QuicServer::set_peer_mtu, local_id, peer_id, peer_mtu.mtu);
 +      td::actor::send_closure(server, &QuicServer::set_peer_mtu, local_id, peer_id, peer_mtu.mtu, peer_mtu.trusted);
-     }
-   }
-   servers_by_id_[local_id] = server;
-@@ -634,6 +403,19 @@ td::actor::Task<std::shared_ptr<QuicSender::Connection>> QuicSender::wait_connec
-   if (connection->is_ready) {
-     co_return connection;
-   }
+@@ -636,0 +406,13 @@
 +  bool start_init = false;
 +  if (!connection->init_started) {
 +    // No dial is in flight. Fail fast during backoff, but remove the placeholder so a later caller
@@ -2879,81 +2507,38 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +    }
 +    start_init = true;
 +  }
-   auto [future, promise] = td::actor::StartedTask<td::Unit>::make_bridge();
-   auto &waiting = connection->waiting_ready;
-   CHECK(waiting.size() <= Connection::MAX_WAITERS);
-@@ -648,7 +430,7 @@ td::actor::Task<std::shared_ptr<QuicSender::Connection>> QuicSender::wait_connec
-   }
-   update_waiter_alarm();
- 
+@@ -651,1 +433,1 @@
 -  if (!connection->init_started) {
 +  if (start_init) {
-     connection->init_started = true;
-     init_connection(connection->path, connection).start().detach("init connection");
-   }
-@@ -677,14 +459,18 @@ td::Promise<td::Unit> QuicSender::take_waiter(Waiter &waiter) {
- }
- 
- void QuicSender::update_waiter_alarm() {
+@@ -680,1 +462,4 @@
 -  alarm_timestamp() = waiter_timeouts_.empty() ? td::Timestamp::never() : waiter_timeouts_.top_key();
 +  alarm_timestamp() = next_dial_backoff_gc_;
 +  if (!waiter_timeouts_.empty()) {
 +    alarm_timestamp().relax(waiter_timeouts_.top_key());
 +  }
- }
- 
- td::actor::Task<td::Unit> QuicSender::init_connection(AdnlPath path, std::shared_ptr<Connection> connection) {
-   auto result = co_await init_connection_inner(path, connection).wrap();
-   if (result.is_error()) {
+@@ -686,2 +471,3 @@
 -    // failed before any quic connection has been created
 -    LOG(WARNING) << "Failed to init connection: " << path << " " << result.error();
 +    // Failed before any quic connection existed: nothing was dialled, so nothing is backed off, and
 +    // every send to this path retries the lookup — hence the throttled log.
 +    LOG_EVERY(WARNING) << "Failed to init connection: " << path << " " << result.error();
-     CHECK(outbound_.erase(path) == 1);
-     finish_connection_init(connection, result.move_as_error());
-   }
-@@ -739,6 +525,10 @@ void QuicSender::finish_connection_init(const std::shared_ptr<Connection> &conne
- void QuicSender::alarm() {
-   std::vector<td::Promise<td::Unit>> expired;
-   auto now = td::Timestamp::now();
+@@ -741,0 +528,4 @@
 +  if (next_dial_backoff_gc_.is_in_past(now)) {
 +    dial_backoff_.gc();
 +    next_dial_backoff_gc_ = td::Timestamp::in(kDialBackoffGcPeriod);
 +  }
-   while (!waiter_timeouts_.empty() && waiter_timeouts_.top_key().is_in_past(now)) {
-     expired.push_back(take_waiter(*static_cast<Waiter *>(waiter_timeouts_.pop())));
-   }
-@@ -778,7 +568,7 @@ td::Result<td::Unit> QuicSender::on_connected_inner(td::actor::ActorId<QuicServe
-   }
- 
-   // Close existing inbound connection for same path if any
+@@ -781,1 +571,1 @@
 -  LOG(ERROR) << "Create inbound " << path;
 +  LOG_EVERY(ERROR) << "Create inbound " << path;
-   if (auto old_it = inbound_.find(path); old_it != inbound_.end()) {
-     auto old_conn = old_it->second;
-     td::actor::send_closure(old_conn->server, &QuicServer::on_connection_closed, old_conn->cid);
-@@ -797,7 +587,8 @@ td::Result<td::Unit> QuicSender::on_connected_inner(td::actor::ActorId<QuicServe
- }
- 
- void QuicSender::on_connected(td::actor::ActorId<QuicServer> server, QuicConnectionId cid,
+@@ -800,1 +590,2 @@
 -                              adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id, bool is_outbound) {
 +                              adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id, bool is_outbound,
 +                              QuicServer::PeerMtuInfo peer_info) {
-   std::shared_ptr<Connection> connection;
-   auto reject_reason = metrics::Reason::invalid;
-   auto result = on_connected_inner(server, cid, local_id, peer_id, is_outbound, connection, reject_reason);
-@@ -817,70 +608,107 @@ void QuicSender::on_connected(td::actor::ActorId<QuicServer> server, QuicConnect
-   }
- 
-   CHECK(connection);
+@@ -819,0 +611,1 @@
 +  connection->trust = peer_info.trusted ? Trust::trusted : Trust::untrusted;
-   connection->is_ready = true;
-   td::actor::send_closure(server, &QuicServer::record_handshake_completed, is_outbound);
+@@ -821,0 +614,1 @@
 +  dial_backoff_.on_success(AdnlPath{local_id, peer_id});  // a handshake either way proves the peer is up
-   finish_connection_init(connection, td::Unit{});
- }
- 
+@@ -825,4 +618,25 @@
 -void QuicSender::on_stream_complete(QuicConnectionId cid, QuicStreamID stream_id, td::Result<td::BufferSlice> r_data) {
 -  auto it = by_cid_.find(cid);
 -  if (it == by_cid_.end()) {
@@ -2983,8 +2568,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +                                             td::Result<td::BufferSlice> r_data) {
 +  if (!connection->is_ready) {
 +    LOG_EVERY(ERROR) << "drop stream from unauthenticated connection CID:" << connection->path << " SID:" << stream_id;
-     return;
-   }
+@@ -831,4 +645,11 @@
 -  auto connection = it->second;
 -  // Never attribute peer data until the handshake identity has been accepted.
 -  if (!connection->is_ready || connection->init_error) {
@@ -3000,10 +2584,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +      invalid_message(connection, stream_id, r_data.ok());
 +    }
 +    record_message_confirmation(*connection, stream_id, is_receipt);
-     return;
-   }
- 
-   if (r_data.is_error()) {
+@@ -839,5 +660,26 @@
 -    record_message_confirmation(*connection, stream_id, false);
 -    auto resp_it = connection->responses.find(stream_id);
 -    if (resp_it != connection->responses.end()) {
@@ -3035,15 +2616,13 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +    LOG_EVERY(ERROR) << "drop stream from unknown or unauthenticated connection CID:" << cid << " SID:" << stream_id;
 +    if (stream_id >= 0) {
 +      td::actor::send_closure(server, &QuicServer::shutdown_stream, cid, stream_id);
-     }
-     return;
-   }
+@@ -846,0 +689,1 @@
 +  auto connection = it->second;
- 
+@@ -848,1 +691,2 @@
 -  auto data = r_data.move_as_ok();
 +  // An RFC 9221 datagram (pseudo-sid -1) carries a fire-and-forget message and nothing else; it is
 +  // accepted only where requests are, on inbound connections.
-   if (stream_id < 0) {
+@@ -850,5 +694,6 @@
 -    if (!connection->is_outbound) {
 -      auto message = fetch_tl_object<ton_api::quic_message>(std::move(data), true);
 -      if (message.is_ok()) {
@@ -3055,17 +2634,12 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +    auto message = fetch_tl_object<ton_api::quic_message>(r_data.move_as_ok(), true);
 +    if (message.is_ok()) {
 +      on_request(std::move(connection), stream_id, *message.ok());
-     }
-     return;
-   }
+@@ -858,4 +702,0 @@
 -  if (data.empty()) {
 -    record_message_confirmation(*connection, stream_id, true);
 -    return;  // a legacy bidi message triggers an empty response as its confirmation
 -  }
- 
-   // Requests are accepted only on inbound connections, answers only on outbound ones: an outbound
-   // connection carries our own queries, so a request arriving on it (or an answer on an inbound one)
-   // is misdirected.
+@@ -866,7 +707,2 @@
 -  if (!connection->is_outbound) {
 -    auto req_R = fetch_tl_object<ton_api::quic_Request>(data.clone(), true);
 -    if (req_R.is_ok()) {
@@ -3075,37 +2649,25 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 -    }
 +  if (connection->is_outbound) {
 +    on_stream_complete_outbound(connection, stream_id, std::move(r_data));
-   } else {
+@@ -874,5 +710,1 @@
 -    auto answer_R = fetch_tl_object<ton_api::quic_answer>(data.clone(), true);
 -    if (answer_R.is_ok()) {
 -      on_answer(*connection, stream_id, *answer_R.move_as_ok());
 -      return;
 -    }
 +    on_stream_complete_inbound(connection, stream_id, std::move(r_data));
-   }
+@@ -880,4 +711,0 @@
 -
 -  LOG(ERROR) << "malformed message from CID:" << cid << " SID:" << stream_id << " size:" << data.size()
 -             << " tl:" << metrics::tl_name(data.as_slice())
 -             << " head:" << td::format::as_hex_dump<4>(data.as_slice().truncate(32));
- }
- 
- void QuicSender::return_peer_uni_stream_credit(td::actor::ActorId<QuicServer> server, QuicConnectionId cid) {
-@@ -947,6 +775,11 @@ void QuicSender::on_closed(QuicConnectionId cid) {
-   }
- 
-   auto status = std::move(connection->init_error).value_or(td::Status::Error("connection closed"));
+@@ -949,0 +778,5 @@
 +  // An outbound connection that closed before it ever became ready is a failed dial (handshake
 +  // failure or a peer close mid-handshake) — back it off. A ready connection closing later is normal.
 +  if (connection->is_outbound && !connection->is_ready) {
 +    dial_backoff_.on_failure(path, status);
 +  }
-   finish_connection_init(connection, std::move(status));
- }
- 
-@@ -959,41 +792,70 @@ void QuicSender::on_request(std::shared_ptr<Connection> connection, QuicStreamID
-                             ton_api::quic_message &message) {
-   peer_metrics_.at(connection->trust)
-       .app.record(metrics::Kind::message, metrics::Direction::in, message.data_.as_slice());
+@@ -962,8 +795,23 @@
 -  // A message on a bidirectional stream (an old peer, or message_streams_bidi) accounts delivery by
 -  // our half closing: without the empty receipt its stream state and credit never return -- and
 -  // sending it here, once this actor has taken the message, is what makes the peer's budget real
@@ -3137,7 +2699,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +    // releases the guard's in-flight charge; the transport-level reset inside is a no-op.
 +    td::actor::send_closure(connection->server, &QuicServer::shutdown_stream, connection->cid, stream_id);
 +    co_return td::Unit{};
-   }
+@@ -971,2 +819,10 @@
 -  td::actor::send_closure(adnl_, &adnl::AdnlPeerTable::deliver, connection->path.second, connection->path.first,
 -                          std::move(message.data_));
 +  // A message on a bidirectional stream (an old peer, or message_streams_bidi) has a response half:
@@ -3150,15 +2712,10 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +    LOG_EVERY(INFO) << "inbound message fin cid=" << connection->cid << " sid=" << stream_id << ": " << sent.error();
 +  }
 +  co_return td::Unit{};
- }
- 
- td::actor::Task<> QuicSender::on_inbound_query(std::shared_ptr<Connection> connection, QuicStreamID stream_id,
-                                                td::BufferSlice query) {
-   auto trust = connection->trust;
-   peer_metrics_.at(trust).app.record(metrics::Kind::query, metrics::Direction::in, query.as_slice());
+@@ -978,0 +835,2 @@
 +  // Admission already happened: the query was charged to the server's in-flight pool at dispatch,
 +  // and the stream holds that charge until it closes — which this handler arranges below, either way.
-   auto answer = co_await td::actor::ask(adnl_, &adnl::AdnlPeerTable::deliver_query, connection->path.second,
+@@ -980,13 +838,10 @@
 -                                        connection->path.first, std::move(query));
 -  peer_metrics_.at(trust).app.record(metrics::Kind::answer, metrics::Direction::out, answer.as_slice());
 -  td::BufferSlice wire_data = create_serialize_tl_object<ton_api::quic_answer>(std::move(answer));
@@ -3182,7 +2739,7 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +    LOG_EVERY(INFO) << "inbound query cid=" << connection->cid << " sid=" << stream_id << ": " << answer.error();
 +    td::actor::send_closure(connection->server, &QuicServer::shutdown_stream, connection->cid, stream_id);
 +    co_return td::Unit{};
-   }
+@@ -994,3 +849,10 @@
 -  peer_metrics_.at(it->second.trust).app.record(metrics::Kind::answer, metrics::Direction::in, answer.data_.as_slice());
 -  it->second.promise.set_result(std::move(answer.data_));
 -  connection.responses.erase(it);
@@ -3196,74 +2753,35 @@ diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
 +    LOG_EVERY(INFO) << "inbound answer cid=" << connection->cid << " sid=" << stream_id << ": " << sent.error();
 +  }
 +  co_return td::Unit{};
- }
- 
- Trust QuicSender::peer_trust(const AdnlPath &path) {
 diff --git a/quic/quic-sender.h b/quic/quic-sender.h
-@@ -23,7 +23,7 @@ class QuicSender : public adnl::AdnlSenderEx {
-   using AdnlPath = std::pair<adnl::AdnlNodeIdShort, adnl::AdnlNodeIdShort>;
- 
-   explicit QuicSender(td::actor::ActorId<adnl::AdnlPeerTable> adnl, td::actor::ActorId<keyring::Keyring> keyring,
+@@ -26,1 +26,1 @@
 -                      QuicServer::Options options = {});
 +                      QuicServer::Options options = {}, FloodLimits flood_limits = {});
-   ~QuicSender() override = default;
- 
-   void send_message(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst, td::BufferSlice data) override;
-@@ -36,12 +36,18 @@ class QuicSender : public adnl::AdnlSenderEx {
-                        td::Promise<td::string> promise) override;
- 
-   void set_quic_options(QuicServer::Options options);
+@@ -38,0 +39,2 @@
 +  // Emergency lever: shed all untrusted connections and refuse new ones; trusted peers keep working.
 +  void set_reserved_only(bool reserved_only);
-   void add_id(adnl::AdnlNodeIdShort local_id) override;
-   td::actor::Task<> add_id_and_wait(adnl::AdnlNodeIdShort local_id);
-   void log_stats(std::string reason = "stats");
- 
-   td::actor::Task<> collect(metrics::Context ctx);
- 
+@@ -44,0 +47,4 @@
 +  // True while a connection to peer_id (either direction) is still held. Per-peer presence, which
 +  // the metrics path deliberately does not expose — it reports aggregates, not a per-peer table.
 +  td::actor::Task<bool> has_peer_connection(adnl::AdnlNodeIdShort peer_id);
 +
-  protected:
-   void on_mtu_updated(td::optional<adnl::AdnlNodeIdShort> local_id,
-                       td::optional<adnl::AdnlNodeIdShort> peer_id) override;
-@@ -97,6 +103,8 @@ class QuicSender : public adnl::AdnlSenderEx {
-   td::actor::ActorId<adnl::AdnlPeerTable> adnl_;
-   td::actor::ActorId<keyring::Keyring> keyring_;
-   QuicServer::Options server_options_;
+@@ -99,0 +106,2 @@
 +  FloodLimits flood_limits_;
 +  bool reserved_only_ = false;  // emergency mode: keep only trusted/outbound connections
- 
-   metrics::Labeled<PeerMetrics, Trust> peer_metrics_;
- 
-@@ -106,12 +114,21 @@ class QuicSender : public adnl::AdnlSenderEx {
-   // Destroy raw heap pointers before their owning connections.
-   td::KHeap<td::Timestamp> waiter_timeouts_;
- 
+@@ -108,0 +117,6 @@
 +  // Per-peer dial backoff: after a dial that was attempted and closed before becoming ready, we refuse
 +  // to re-dial before the backoff window elapses (failures before a connection exists do not count);
 +  // while backed off, queries fail fast (not queued to wait it out) and a completed handshake with
 +  // the peer in either direction clears it. See DialBackoff in quic-flood-guard.h.
 +  DialBackoff<AdnlPath> dial_backoff_{flood_limits_.dial_backoff_initial, flood_limits_.dial_backoff_max};
 +
-   std::map<int, td::actor::ActorOwn<QuicServer>> servers_by_port_;
-   std::map<int, ServerStats> last_server_stats_;
-   std::map<adnl::AdnlNodeIdShort, td::actor::ActorId<QuicServer>> servers_by_id_;
-   std::map<adnl::AdnlNodeIdShort, td::Ed25519::PrivateKey> local_keys_;
- 
+@@ -114,1 +128,4 @@
 -  void alarm() override;
 +  void start_up() override;
 +  void alarm() override;  // caller deadlines and periodic DialBackoff GC
 +  static constexpr double kDialBackoffGcPeriod = 60.0;
 +  td::Timestamp next_dial_backoff_gc_ = td::Timestamp::never();
- 
-   td::actor::Task<td::Unit> send_message_coro(adnl::AdnlNodeIdShort src, adnl::AdnlNodeIdShort dst,
-                                               td::BufferSlice data);
-@@ -142,18 +159,26 @@ class QuicSender : public adnl::AdnlSenderEx {
-                                           metrics::Reason& reject_reason);
- 
-   void on_connected(td::actor::ActorId<QuicServer> server, QuicConnectionId cid, adnl::AdnlNodeIdShort local_id,
+@@ -145,2 +162,8 @@
 -                    adnl::AdnlNodeIdShort peer_id, bool is_outbound);
 -  void on_stream_complete(QuicConnectionId cid, QuicStreamID stream_id, td::Result<td::BufferSlice> data);
 +                    adnl::AdnlNodeIdShort peer_id, bool is_outbound, QuicServer::PeerMtuInfo peer_info);
@@ -3274,41 +2792,20 @@ diff --git a/quic/quic-sender.h b/quic/quic-sender.h
 +                                   td::Result<td::BufferSlice> r_data);
 +  void on_stream_complete(td::actor::ActorId<QuicServer> server, QuicConnectionId cid, QuicStreamID stream_id,
 +                          td::Result<td::BufferSlice> data);
-   void return_peer_uni_stream_credit(td::actor::ActorId<QuicServer> server, QuicConnectionId cid);
-   void on_local_uni_stream_closed(QuicConnectionId cid, QuicStreamID sid, bool clean);
-   void on_local_bidi_stream_closed(QuicConnectionId cid, QuicStreamID sid);
-   void on_closed(QuicConnectionId cid);
- 
-   void on_request(std::shared_ptr<Connection> connection, QuicStreamID stream_id, ton_api::quic_query& query);
-   void on_request(std::shared_ptr<Connection> connection, QuicStreamID stream_id, ton_api::quic_message& message);
+@@ -153,0 +177,2 @@
 +  td::actor::Task<> on_inbound_message(std::shared_ptr<Connection> connection, QuicStreamID stream_id,
 +                                       td::BufferSlice data);
-   td::actor::Task<> on_inbound_query(std::shared_ptr<Connection> connection, QuicStreamID stream_id,
-                                      td::BufferSlice query);
+@@ -156,1 +181,1 @@
 -  void on_answer(Connection& connection, QuicStreamID stream_id, ton_api::quic_answer& answer);
 +  // Closes an outbound message's confirmation entry, if the stream carried one.
-   void record_message_confirmation(Connection& connection, QuicStreamID stream_id, bool ok);
- 
-   Trust peer_trust(const AdnlPath& path);
 diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
-@@ -5,6 +5,7 @@
- #include "td/actor/actor.h"
- #include "td/utils/ScopeGuard.h"
- #include "td/utils/Timer.h"
+@@ -7,0 +8,1 @@
 +#include "td/utils/algorithm.h"
- 
- #include "quic-pimpl.h"
- #include "quic-server.h"
-@@ -31,43 +32,40 @@ td::Result<td::actor::ActorOwn<QuicServer>> QuicServer::create(int port, std::un
- 
- td::Result<td::actor::ActorOwn<QuicServer>> QuicServer::create(int port, std::unique_ptr<Callback> callback,
-                                                                td::uint64 default_mtu, ServerIdentity identity,
+@@ -34,1 +35,2 @@
 -                                                               td::Slice alpn, td::Slice bind_host, Options options) {
 +                                                               td::Slice alpn, td::Slice bind_host, Options options,
 +                                                               FloodLimits flood_limits) {
-   CHECK(callback);
-   td::IPAddress local_addr;
-   TRY_STATUS(local_addr.init_host_port(bind_host.str(), port));
+@@ -37,0 +40,7 @@
 +  // Bind IPv4 only, so we never accept IPv6 peers: our per-IP flood tables (rate limiters,
 +  // half-open/connection caps, discourage) are keyed by address, and a peer with an IPv6 /64 could
 +  // rotate addresses to defeat every per-IP cap. Refusing the v6 bind is what keeps every peer
@@ -3316,33 +2813,18 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +  if (!local_addr.is_ipv4()) {
 +    return td::Status::Error(PSLICE() << "QuicServer refuses non-IPv4 bind address " << bind_host);
 +  }
- 
-   TRY_RESULT(fd, td::UdpSocketFd::open(local_addr));
- 
-   auto name = PSTRING() << "QUIC:" << local_addr;
-   return td::actor::create_actor<QuicServer>(td::actor::ActorOptions().with_name(name).with_poll(true), std::move(fd),
-                                              default_mtu, std::move(identity), td::BufferSlice(alpn),
+@@ -44,1 +53,1 @@
 -                                             std::move(callback), options);
 +                                             std::move(callback), options, flood_limits);
- }
- 
- QuicServer::QuicServer(td::UdpSocketFd fd, td::uint64 default_mtu, ServerIdentity identity, td::BufferSlice alpn,
+@@ -48,1 +57,1 @@
 -                       std::unique_ptr<Callback> callback, Options options)
 +                       std::unique_ptr<Callback> callback, Options options, FloodLimits flood_limits)
-     : fd_(std::move(fd))
-     , alpn_(std::move(alpn))
-     , identities_(td::make_ref<ServerIdentities>())
-     , options_(options)
+@@ -53,3 +62,1 @@
 -    , conn_rate_limiters_(options.new_connection_rate_limit_capacity, options.new_connection_rate_limit_period)
 -    , global_conn_rate_limiter_(options.global_new_connection_rate_limit_capacity,
 -                                options.global_new_connection_rate_limit_period)
 +    , guard_(flood_limits, *this)
-     , gso_enabled_(options.enable_gso && td::UdpSocketFd::is_gso_supported())
-     , callback_(std::move(callback)) {
-   auto local_id = identity.local_id;
-   CHECK(identities_.write().add_identity(std::move(identity)));
-   set_default_mtu(local_id, default_mtu);
-   td::Random::secure_bytes(td::MutableSlice(retry_secret_.data(), retry_secret_.size()));
+@@ -62,9 +68,0 @@
 -  callback_->set_peer_mtu_callback([this](adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id) {
 -    if (auto it = peers_mtu_.find({local_id, peer_id}); it != peers_mtu_.end()) {
 -      return it->second;
@@ -3352,41 +2834,21 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 -    }
 -    return static_cast<td::uint64>(0);
 -  });
-   auto rcv_buffer = fd_.maximize_rcv_buffer();
-   auto snd_buffer = fd_.maximize_snd_buffer();
-   LOG(INFO) << "UDP buffers: rcv=" << (rcv_buffer.is_ok() ? rcv_buffer.move_as_ok() : 0)
-@@ -115,10 +113,16 @@ void QuicServer::hangup_shared() {
-   LOG(ERROR) << "unexpected hangup_shared signal";
- }
- 
+@@ -117,0 +116,6 @@
 +std::deque<QuicConnectionId> &QuicServer::active_queue_for(const ConnectionState &state) {
 +  // Our own outbound dials are trusted-class from creation (is_outbound is stamped before the
 +  // handshake); inbound is untrusted until the handshake proves trust — the safe default.
 +  return (state.peer_info.trusted || state.is_outbound) ? active_trusted_ : active_untrusted_;
 +}
 +
- void QuicServer::on_connection_updated(ConnectionState &state) {
-   if (!state.in_active_queue) {
-     state.in_active_queue = true;
+@@ -121,1 +125,1 @@
 -    active_connections_.push_back(state.cid);
 +    active_queue_for(state).push_back(state.cid);
-   }
- 
-   double key = state.impl().get_expiry_timestamp().at();
-@@ -195,6 +199,9 @@ td::Result<std::shared_ptr<QuicServer::ConnectionState>> QuicServer::install_con
-       .impl_ = std::move(p_impl),
-       .remote_address = remote_address,
-       .cid = initial_cid_state.primary_scid,
+@@ -197,0 +202,3 @@
 +      .local_id = {},
 +      .peer_id = {},
 +      .peer_info = {},
-       .bootstrap_routed_cid = {},
-       .routed_cids = {},
-       .is_outbound = is_outbound,
-@@ -225,43 +232,17 @@ td::Result<std::shared_ptr<QuicServer::ConnectionState>> QuicServer::install_con
-   return state;
- }
- 
+@@ -228,34 +234,0 @@
 -td::Status QuicServer::ensure_flood_allowed(const std::string &flood_addr) {
 -  if (!options_.flood_control.has_value()) {
 -    return td::Status::OK();
@@ -3421,10 +2883,9 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 -  }
 -}
 -
- QuicConnectionOptions QuicServer::build_connection_options() const {
+@@ -262,0 +236,1 @@
 +  const auto &limits = guard_.limits();
-   QuicConnectionOptions conn_options;
-   conn_options.cc_algo = options_.cc_algo;
+@@ -264,0 +239,7 @@
 +  // Our unacked egress starts at the same per-connection budget as inbound reassembly; the guard
 +  // re-caps it by trust class (Host::configure).
 +  conn_options.max_outbound_buffered_bytes = limits.max_connection_buffered;
@@ -3432,13 +2893,7 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +  conn_options.handshake_timeout = limits.handshake_deadline > 0
 +                                       ? static_cast<ngtcp2_duration>(limits.handshake_deadline * NGTCP2_SECONDS)
 +                                       : std::numeric_limits<ngtcp2_duration>::max();
-   if (options_.max_streams_bidi.has_value()) {
-     conn_options.max_streams_bidi = *options_.max_streams_bidi;
-   }
-@@ -299,6 +280,13 @@ std::optional<ServerInitialInfo> QuicServer::prepare_server_initial_info(const V
-   }
- 
-   if (initial_packet.token.empty()) {
+@@ -301,0 +283,7 @@
 +    // Stage-A overload valve: under global saturation, drop instead of inviting a handshake we can't
 +    // admit. This only peeks the global limiter (the src IP is unproven here, so nothing is spent);
 +    // a Retry is amplification-safe, so absent saturation we always answer with one.
@@ -3446,13 +2901,7 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +      record_transport_dropped(metrics::Direction::in, metrics::Reason::limited);
 +      return {};
 +    }
-     send_retry(initial_packet, remote_address);
-     return {};
-   }
-@@ -408,6 +396,66 @@ void QuicServer::send_invalid_token_connection_close(const VersionCid &packet, c
-       td::Slice(reinterpret_cast<const char *>(datagram.data()), static_cast<size_t>(datagram_size)));
- }
- 
+@@ -410,0 +399,60 @@
 +// Fail the peer fast on a close it did not initiate: without a CONNECTION_CLOSE it would keep
 +// using the connection until its own timeouts fire.
 +void QuicServer::send_close_notice(ConnectionState &state, CloseCode code) {
@@ -3513,90 +2962,48 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +  return state ? state->impl().outbound_buffered() : 0;
 +}
 +
- void QuicServer::send_connection_close(ConnectionState &state, const UdpMessageBuffer &msg) {
-   if (msg.storage.empty()) {
-     return;
-@@ -424,48 +472,51 @@ std::shared_ptr<QuicServer::ConnectionState> QuicServer::find_connection(const Q
-   return nullptr;
- }
- 
+@@ -427,1 +475,1 @@
 -bool QuicServer::handle_expiry(ConnectionState &state) {
 +void QuicServer::handle_expiry(ConnectionState &state) {
-   if (!state.impl().is_expired()) {
-     on_connection_updated(state);
+@@ -430,1 +478,1 @@
 -    return false;
 +    return;
-   }
-   auto R = state.impl().handle_expiry();
-   if (R.is_error()) {
-     LOG(INFO) << "expiry error: " << R.error();
+@@ -435,1 +483,2 @@
 -    return true;
 +    to_erase_connections_.push_back({state.cid, true});
 +    return;
-   }
- 
-   // TODO: close more explicitly?
-   switch (R.ok()) {
-     case QuicConnectionPImpl::ExpiryAction::None:
-       LOG(DEBUG) << "expiry None for " << state.remote_address;
+@@ -442,1 +491,1 @@
 -      return false;
 +      return;
-     case QuicConnectionPImpl::ExpiryAction::ScheduleWrite:
-       LOG(DEBUG) << "expiry ScheduleWrite for " << state.remote_address;
-       on_connection_updated(state);
+@@ -446,1 +495,1 @@
 -      return false;
 +      return;
-     case QuicConnectionPImpl::ExpiryAction::IdleClose:
-       LOG(INFO) << "expiry IdleClose for " << state.remote_address;
+@@ -449,1 +498,2 @@
 -      return true;
 +      to_erase_connections_.push_back({state.cid, false});  // RFC 9000 10.1: idle timeout closes silently
 +      return;
-     case QuicConnectionPImpl::ExpiryAction::HandshakeTimeout:
-       LOG(INFO) << "expiry HandshakeTimeout for " << state.remote_address;
-       transport_stats_.handshakes.at(direction_of(state.is_outbound), HandshakeResult::timed_out).inc();
+@@ -453,1 +503,1 @@
 -      return true;
 +      break;
-     case QuicConnectionPImpl::ExpiryAction::Close:
-       LOG(INFO) << "expiry Close for " << state.remote_address;
+@@ -456,2 +506,1 @@
 -      on_connection_updated(state);  // should we?..
 -      return true;
 +      break;
-   }
+@@ -459,1 +508,1 @@
 -  return true;
 +  to_erase_connections_.push_back({state.cid, true});
- }
- 
- void QuicServer::shutdown_stream(QuicConnectionId cid, QuicStreamID sid) {
+@@ -462,0 +512,1 @@
 +  guard_.on_stream_finished(cid, sid);  // the app's last word on it (release the in-flight charge)
-   auto state = find_connection(cid);
-   if (!state) {
-     return;
-   }
-   state->impl().shutdown_stream(sid);
-   on_connection_updated(*state);
+@@ -468,0 +519,1 @@
 +  guard_.on_ingress_debt(cid, state->impl().ingress_debt());
- }
- 
- void QuicServer::release_peer_uni_stream_credit(QuicConnectionId cid) {
-@@ -506,6 +557,7 @@ td::actor::Task<ServerStats> QuicServer::collect() {
-               .stats = transport_stats_,
-           },
-       .batching = batching_,
+@@ -508,0 +560,1 @@
 +      .flood = guard_.stats(),
-   };
- }
- 
-@@ -520,11 +572,23 @@ void QuicServer::on_connection_closed(QuicConnectionId cid) {
-   closed_conn_stats_ +=
-       QuicConnectionMetricsAggregate::from_one(state->impl_->get_stats(transport_stats_), state->is_outbound).retire();
-   unbind_all_cids(*state);
+@@ -522,0 +575,4 @@
 +  // egress_message_owners_ can keep the pimpl alive past this point; its bytes must leave the pool
 +  // now, or the next eviction sweep still sees them and sheds an innocent connection.
 +  state->impl().set_egress_pool(nullptr);
 +  guard_.on_connection_closed(cid);  // releases the guard's flood bookkeeping; idempotent
-   if (state->in_heap()) {
-     timeout_heap_.erase(state.get());
-   }
+@@ -526,2 +582,10 @@
 -  if (!state->is_outbound) {
 -    flood_on_inbound_connection_closed(state->remote_address.get_ip_host());
 +  if (auto local_it = conns_by_peer_.find(state->local_id); local_it != conns_by_peer_.end()) {
@@ -3609,13 +3016,7 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +        conns_by_peer_.erase(local_it);
 +      }
 +    }
-   }
-   connections_.erase(it);
-   callback_->on_closed(cid);
-@@ -540,35 +604,41 @@ void QuicServer::get_conn_ip_str(QuicConnectionId cid, td::Promise<td::string> p
-   promise.set_value(PSTRING() << address.get_ip_str().str() << ":" << address.get_port());
- }
- 
+@@ -542,0 +607,9 @@
 +void QuicServer::close_connection(QuicConnectionId cid, CloseCode code) {
 +  guard_.close_connection(cid, code);  // records the discourage verdict, then drops via Host::drop_connection
 +}
@@ -3625,36 +3026,24 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +  update_alarm();
 +}
 +
- void QuicServer::alarm() {
-   loop();
- }
- void QuicServer::handle_timeouts() {
-   double now = td::Timestamp::now().at();
-   while (!timeout_heap_.empty() && timeout_heap_.top_key() <= now) {
+@@ -549,4 +622,1 @@
 -    auto *state = static_cast<ConnectionState *>(timeout_heap_.pop());
 -    if (handle_expiry(*state)) {
 -      to_erase_connections_.push_back(state->cid);
 -    }
 +    handle_expiry(*static_cast<ConnectionState *>(timeout_heap_.pop()));
-   }
-   // A queued datagram must not revive a connection that just timed out.
-   erase_pending_connections();
+@@ -556,5 +625,0 @@
 -  StreamShutdownList shutdown;
 -  callback_->loop(td::Timestamp::now(), shutdown);
 -  for (auto &e : shutdown.entries) {
 -    shutdown_stream(e.cid, e.sid);
 -  }
- 
-   {
+@@ -563,2 +628,2 @@
 -    td::PerfWarningTimer w("cleanup_conn_rate_limiters", 0.1);
 -    conn_rate_limiters_.cleanup();
 +    td::PerfWarningTimer w("flood_guard_tick", 0.1);
 +    guard_.tick(td::Timestamp::now());  // stream deadlines, queued closes, evictions, limiter cleanup
-   }
- }
- 
- void QuicServer::erase_pending_connections() {
-   // Take the list first: closing runs callbacks that may queue further erasures.
+@@ -570,2 +635,7 @@
 -  for (auto cid : std::exchange(to_erase_connections_, {})) {
 -    on_connection_closed(cid);
 +  for (auto [cid, notify_peer] : std::exchange(to_erase_connections_, {})) {
@@ -3664,22 +3053,13 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +      }
 +      on_connection_closed(cid);
 +    }
-   }
- }
- 
-@@ -591,14 +661,99 @@ void QuicServer::set_default_mtu(adnl::AdnlNodeIdShort local_id, td::uint64 mtu)
-   } else {
-     default_mtu_by_local_id_[local_id] = mtu;
-   }
+@@ -593,0 +664,1 @@
 +  refresh_peer_infos(local_id, {});
- }
- 
+@@ -596,1 +667,2 @@
 -void QuicServer::set_peer_mtu(adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id, td::uint64 mtu) {
 +void QuicServer::set_peer_mtu(adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id, td::uint64 mtu,
 +                              bool trusted) {
-   if (mtu == 0) {
-     peers_mtu_.erase({local_id, peer_id});
-   } else {
+@@ -600,1 +672,49 @@
 -    peers_mtu_[{local_id, peer_id}] = mtu;
 +    peers_mtu_[{local_id, peer_id}] = {mtu, trusted};
 +  }
@@ -3730,7 +3110,7 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +  }
 +  if (auto it = default_mtu_by_local_id_.find(local_id); it != default_mtu_by_local_id_.end()) {
 +    return {it->second, false};
-   }
+@@ -601,0 +722,35 @@
 +  return {};
 +}
 +
@@ -3766,44 +3146,27 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +    }
 +  }
 +  update_alarm();  // a live downgrade may have queued a reserved-only close
- }
- 
- void QuicServer::add_identity(adnl::AdnlNodeIdShort local_id, td::Ed25519::PrivateKey key) {
-@@ -629,6 +784,7 @@ void QuicServer::loop() {
-   td::sync_with_poll(fd_);
-   handle_timeouts();
-   drain_ingress();
+@@ -631,0 +787,1 @@
 +  guard_.drain_shaper(td::Timestamp::now());  // internally paced: a no-op before the drain tick
-   flush_egress();
-   erase_pending_connections();
-   update_alarm();
-@@ -655,23 +811,38 @@ class QuicServer::PImplCallback final : public QuicConnectionPImpl::Callback {
-   }
- 
-   void on_handshake_completed(HandshakeCompletedEvent event) override {
+@@ -658,2 +814,3 @@
 -    auto status =
 -        callback_.on_connected(cid_, std::move(event.local_public_key), std::move(event.peer_public_key), is_outbound_);
 +    auto reject_reason = metrics::Reason::invalid;
 +    auto status = server_.on_handshake_completed(cid_, event.local_public_key.as_slice(),
 +                                                 event.peer_public_key.as_slice(), is_outbound_, reject_reason);
-     if (status.is_error()) {
-       // ngtcp2 never sees this failure (the callback returns 0 either way), so this is the only place
-       // a synchronously rejected handshake is counted. A callback that defers its verdict to another
-       // actor returns OK here and reports its own outcome via record_handshake_{reject,completed}().
+@@ -664,3 +821,3 @@
 -      server_.record_handshake_reject(metrics::Reason::invalid, is_outbound_);
 -      LOG(WARNING) << "on_connected failed for " << cid_ << ": " << status;
 -      server_.to_erase_connections_.push_back(cid_);
 +      server_.record_handshake_reject(reject_reason, is_outbound_);
 +      LOG_EVERY(WARNING) << "on_connected failed for " << cid_ << ": " << status;
 +      server_.to_erase_connections_.push_back({cid_, true});
-     }
-   }
- 
+@@ -669,0 +827,4 @@
 +  td::Status on_stream_open(QuicStreamID sid) override {
 +    return server_.guard_.on_peer_stream_open(cid_, sid);
 +  }
 +
-   td::Status on_stream_data(StreamDataEvent event) override {
+@@ -671,1 +832,10 @@
 -    return callback_.on_stream(cid_, event.sid, std::move(event.data), event.fin);
 +    // An RFC 9221 datagram (pseudo-sid -1) is not a stream: it arrives whole, ngtcp2 already
 +    // bounded its size, and it holds no reassembly state — so stream budgets and churn do not
@@ -3815,31 +3178,18 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +    // The guard reassembles and flood-accounts; an error resets only this stream (never the
 +    // connection), and the failure has already been delivered to the app via Host::deliver.
 +    return server_.guard_.on_stream_data(cid_, event.sid, std::move(event.data), event.fin);
-   }
-   void on_stream_closed(StreamCloseEvent event) override {
+@@ -674,1 +844,2 @@
 -    return callback_.on_stream_closed(cid_, event);
 +    server_.guard_.on_stream_closed(cid_, event);  // churn / orphan re-homing
 +    callback_.on_stream_closed(cid_, event);
-   }
- 
-  private:
-@@ -686,6 +857,12 @@ class QuicServer::PImplCallback final : public QuicConnectionPImpl::Callback {
- td::Result<std::shared_ptr<QuicServer::ConnectionState>> QuicServer::create_inbound_connection(
-     const UdpMessageBuffer &msg_in, const VersionCid &initial_packet, const ServerInitialInfo &initial_info) {
-   TRY_RESULT(local_address, fd_.get_local_address());
+@@ -688,0 +860,6 @@
 +  // The window is left auto-tuning (not pinned): the shaper bounds the *sustained* ingress rate by
 +  // pacing connection-level MAX_DATA offset extension, independent of window size. Auto-tuning only
 +  // fires in reaction to the credit we already granted, and the extra headroom it can inject over a
 +  // connection's whole life is bounded by max_window - initial_max_data — a one-time burst, not a
 +  // rate leak. Pinning the window to initial_max_data would have capped every inbound connection
 +  // (trusted included, since trust is unknown here) at ~initial_max_data per RTT.
-   auto pimpl_callback = std::make_unique<PImplCallback>(*this, false);
-   TRY_RESULT(p_impl,
-              QuicConnectionPImpl::create_server(local_address, msg_in.address, identities_, alpn_.as_slice(),
-@@ -728,25 +905,35 @@ td::Result<std::shared_ptr<QuicServer::ConnectionState>> QuicServer::get_or_crea
-   }
-   auto initial_packet = r_initial_packet.move_as_ok();
- 
+@@ -731,6 +908,5 @@
 -  auto flood_addr = msg_in.address.get_ip_host();
 -  if (auto status = ensure_flood_allowed(flood_addr); status.is_error()) {
 -    return reject(metrics::Reason::limited, std::move(status));
@@ -3851,11 +3201,7 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +  // the address, so a peer that echoes it back has proven its IP. Nothing per-IP is consulted or
 +  // consumed here — a spoofed src address cannot drain another peer's rate/discourage budget.
 +  // Whatever it answers statelessly (Retry / invalid-token close) it accounts for itself.
-   auto initial_info = prepare_server_initial_info(initial_packet, msg_in.address);
-   if (!initial_info.has_value()) {
-     return std::shared_ptr<ConnectionState>{};
-   }
- 
+@@ -741,0 +918,7 @@
 +  // Stage B — the IP is proven (valid retry token, or stateless retry disabled): now the per-IP
 +  // rate limiter, flood control, discourage throttle and per-IP half-open cap may spend budget.
 +  auto flood_addr = msg_in.address.get_ip_host();
@@ -3863,27 +3209,18 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +    return reject(metrics::Reason::limited, std::move(status));
 +  }
 +
-   auto r_state = create_inbound_connection(msg_in, initial_packet, *initial_info);
-   if (r_state.is_error()) {
-     return reject(metrics::Reason::internal, r_state.move_as_error());
-   }
+@@ -745,0 +929,1 @@
 +  auto state = r_state.move_as_ok();
- 
+@@ -747,1 +931,4 @@
 -  flood_on_inbound_connection_created(flood_addr);
 +  // Register the half-open connection (per-IP + FIFO count, live-per-IP count, discourage throttle
 +  // slot), start ingress shaping and evict the oldest half-open past the global cap. Shaping covers
 +  // the pre-handshake window; a trust upgrade unshapes it in on_handshake_completed.
 +  guard_.on_inbound_created(state->cid, flood_addr);
- 
+@@ -749,1 +936,1 @@
 -  return r_state.move_as_ok();
 +  return state;
- }
- 
- td::Result<QuicConnectionId> QuicServer::connect(td::Slice host, int port, td::Ed25519::PrivateKey client_key,
-@@ -758,10 +945,21 @@ td::Result<QuicConnectionId> QuicServer::connect(td::Slice host, int port, td::E
-   // Do not check flood here, because connect is initiated by us
- 
-   auto conn_options = build_connection_options();
+@@ -760,0 +948,10 @@
 +  // Cap how many bidi streams the peer may open on a connection WE initiated. QuicSender pins it to
 +  // 0: an outbound connection is single-purpose (we open the query streams, the peer replies on
 +  // them), so a peer that tries to open one is refused at the transport layer, before any
@@ -3894,59 +3231,28 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +  if (options_.outbound_max_peer_streams_uni.has_value()) {
 +    conn_options.max_streams_uni = *options_.outbound_max_peer_streams_uni;
 +  }
-   auto pimpl_callback = std::make_unique<PImplCallback>(*this, true);
-   TRY_RESULT(p_impl, QuicConnectionPImpl::create_client(local_address, remote_address, std::move(client_key), alpn, sni,
-                                                         std::move(pimpl_callback), conn_options));
-   TRY_RESULT(state, install_connection(std::move(p_impl), remote_address, true, std::nullopt));
+@@ -764,0 +962,1 @@
 +  guard_.on_outbound_created(state->cid);  // never shaped or discouraged; egress pooled while untrusted
- 
-   on_connection_updated(*state);
-   return QuicConnectionId(state->cid);
-@@ -847,7 +1045,7 @@ void QuicServer::drain_ingress() {
-     record_ingress({ingress_messages_.data(), cnt});
-     if (cnt == 0) {
-       if (status.is_error()) {
+@@ -850,1 +1048,1 @@
 -        LOG(ERROR) << "failed to drain incoming traffic: " << status;
 +        LOG_EVERY(ERROR) << "failed to drain incoming traffic: " << status;
-       }
-       break;
-     }
-@@ -894,7 +1092,9 @@ void QuicServer::drain_ingress() {
-       auto handle_packet = [&](UdpMessageBuffer &packet) {
-         auto R = get_or_create_connection(packet);
-         if (R.is_error()) {
+@@ -897,1 +1095,3 @@
 -          LOG(WARNING) << "dropping inbound packet from " << packet.address << ": " << R.error();
 +          // A flood drops packets far faster than anything can read about them; the reject counters
 +          // carry the volume, this only has to keep a sample of the reason visible.
 +          LOG_EVERY(WARNING) << "dropping inbound packet from " << packet.address << ": " << R.error();
-           return;
-         }
-         auto state = R.move_as_ok();
-@@ -907,13 +1107,19 @@ void QuicServer::drain_ingress() {
-         auto handle_status = state->impl().handle_ingress(packet, close_msg);
-         if (handle_status.is_ok()) {
-           on_connection_updated(*state);
+@@ -909,0 +1110,3 @@
 +          // Queue/dequeue this connection in the shaper drain by its accrued debt (grants happen
 +          // only in the paced drain, so every grant is subject to the fair-share cap).
 +          guard_.on_ingress_debt(state->cid, state->impl().ingress_debt());
-           return;
-         }
+@@ -912,1 +1115,2 @@
 -        // Fatal errors are local/system faults (OOM, internal callback failure) worth a warning; everything
 +        // Fatal errors are local/system faults (OOM, internal callback failure) worth a warning; a
 +        // deliberate CONNECTION_CLOSE carries the peer's close code and is worth INFO; everything
-         // else is peer-induced (rejected/bad handshake, unknown SNI, protocol violation) and routine.
-         if (ngtcp2_err_is_fatal(handle_status.code())) {
-           record_transport_dropped(metrics::Direction::in, metrics::Reason::internal);
-           LOG(WARNING) << "failed to handle ingress from " << *state << ": " << handle_status;
+@@ -916,0 +1121,2 @@
 +        } else if (handle_status.code() == NGTCP2_ERR_DRAINING) {
 +          LOG(INFO) << "closing connection after ingress from " << *state << ": " << handle_status;
-         } else {
-           state->impl().account_ingress_reject(transport_stats_);
-           LOG(DEBUG) << "closing connection after ingress from " << *state << ": " << handle_status;
-@@ -975,9 +1181,15 @@ bool QuicServer::flush_pending() {
- size_t QuicServer::produce_next_egress(size_t first_message) {
-   CHECK(first_message < kEgressBatch);
-   const size_t max_packets = gso_enabled_ ? kMaxBurst : kEgressBatch - first_message;
+@@ -978,3 +1184,9 @@
 -  while (!active_connections_.empty()) {
 -    auto cid = active_connections_.front();
 -    active_connections_.pop_front();
@@ -3959,61 +3265,28 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +    auto &queue = primary.empty() ? fallback : primary;
 +    auto cid = queue.front();
 +    queue.pop_front();
- 
-     auto conn = find_connection(cid);
-     if (!conn) {
-@@ -999,6 +1211,10 @@ size_t QuicServer::produce_next_egress(size_t first_message) {
-     if (batch.storage.empty()) {
-       continue;  // no data, connection stays out of queue
-     }
+@@ -1001,0 +1214,4 @@
 +    picker_.on_served();  // advance only on a served pick, so skips don't skew the ratio
 +    if (!conn->peer_info.trusted && !conn->is_outbound) {
 +      guard_.note_activity(cid);  // egress keeps a long untrusted answer off the inactivity sweep
 +    }
-     on_connection_updated(*conn);
- 
-     if (gso_enabled_) {
-@@ -1037,11 +1253,11 @@ void QuicServer::flush_egress() {
-     return;  // still blocked
-   }
- 
+@@ -1040,1 +1256,1 @@
 -  auto active_count = active_connections_.size();
 +  auto active_count = active_trusted_.size() + active_untrusted_.size();
-   auto total_count = connections_.size();
- 
-   td::int64 bytes_budget = 10 << 20;
+@@ -1044,1 +1260,1 @@
 -  while (!active_connections_.empty() && bytes_budget > 0) {
 +  while ((!active_trusted_.empty() || !active_untrusted_.empty()) && bytes_budget > 0) {
-     size_t batch_count = 0;
-     while (batch_count < kEgressBatch) {
-       auto count = produce_next_egress(batch_count);
-@@ -1103,8 +1319,7 @@ void QuicServer::update_alarm() {
-   if (!timeout_heap_.empty()) {
-     alarm_ts = td::Timestamp::at(timeout_heap_.top_key());
-   }
+@@ -1106,2 +1322,1 @@
 -  alarm_ts.relax(callback_->next_alarm());
 -  alarm_ts.relax(conn_rate_limiters_.next_cleanup_at());
 +  alarm_ts.relax(guard_.next_wakeup());
-   alarm_timestamp() = alarm_ts;
- }
- 
-@@ -1122,8 +1337,12 @@ td::Result<QuicStreamID> QuicServer::open_stream(QuicConnectionId cid, StreamOpt
- 
- td::Result<QuicStreamID> QuicServer::send_stream(QuicConnectionId cid, std::variant<QuicStreamID, StreamOptions> stream,
-                                                  td::BufferSlice data, bool is_end) {
+@@ -1124,0 +1340,1 @@
 +  bool existing = std::holds_alternative<QuicStreamID>(stream);
-   auto state = find_connection(cid);
-   if (!state) {
+@@ -1126,0 +1343,3 @@
 +    if (existing) {
 +      guard_.on_stream_finished(cid, std::get<QuicStreamID>(stream));  // the app's last word on it
 +    }
-     return td::Status::Error("Connection not found");
-   }
-   return send_stream_on(*state, std::move(stream), std::move(data), is_end);
-@@ -1133,15 +1352,26 @@ td::Result<QuicStreamID> QuicServer::send_stream_on(ConnectionState &state,
-                                                     std::variant<QuicStreamID, StreamOptions> stream,
-                                                     td::BufferSlice data, bool is_end) {
-   if (auto *existing = std::get_if<QuicStreamID>(&stream)) {
+@@ -1136,1 +1355,11 @@
 -    TRY_STATUS(state.impl().buffer_stream(*existing, std::move(data), is_end));
 +    auto sid = *existing;
 +    auto status = state.impl().buffer_stream(sid, std::move(data), is_end);
@@ -4026,48 +3299,26 @@ diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
 +    if (is_end || status.is_error()) {
 +      guard_.on_stream_finished(state.cid, sid);  // answered or reset: the app is done with the stream
 +    }
-     on_connection_updated(state);
+@@ -1138,1 +1367,2 @@
 -    return *existing;
 +    TRY_STATUS(std::move(status));
 +    return sid;
-   }
- 
-   auto &options = std::get<StreamOptions>(stream);
-   TRY_RESULT(sid, state.impl().open_stream(options.direction, std::move(data), is_end));
-   if (options.direction == StreamDirection::Bidirectional) {
+@@ -1144,1 +1374,1 @@
 -    callback_->set_stream_options(state.cid, sid, options);
 +    guard_.on_local_stream(state.cid, sid, options);
-     if (options.max_size.has_value()) {
-       state.impl().set_stream_receive_credit_from_max_size(sid, *options.max_size);
-     }
-@@ -1165,7 +1395,13 @@ td::Result<QuicStreamID> QuicServer::send_message(QuicConnectionId cid, td::Buff
-   auto direction = !options_.message_streams_bidi && state->impl().peer_advertised_initial_uni_credit()
-                        ? StreamDirection::Unidirectional
-                        : StreamDirection::Bidirectional;
+@@ -1167,0 +1398,1 @@
 +  auto mtu = state->peer_info.mtu;
-   TRY_RESULT(sid, state->impl().open_stream(direction, std::move(data), true));
+@@ -1168,0 +1400,5 @@
 +  if (direction == StreamDirection::Bidirectional) {
 +    // The peer answers on this same stream with an empty receipt; register the stream so the guard
 +    // knows the response bound instead of treating the receipt as an unsolicited inbound stream.
 +    guard_.on_local_stream(cid, sid, StreamOptions{.max_size = mtu});
 +  }
-   on_connection_updated(*state);
-   return sid;
- }
 diff --git a/quic/quic-server.h b/quic/quic-server.h
-@@ -25,7 +25,7 @@
- #include "Ed25519.h"
- #include "metrics.h"
- #include "quic-common.h"
+@@ -28,1 +28,1 @@
 -#include "quic-connection-rate-limiters.h"
 +#include "quic-flood-guard.h"  // FloodLimits, CloseCode, StreamOptions, FloodGuard, EgressPicker (re-exported)
- 
- namespace ton::quic {
- struct QuicConnectionOptions;
-@@ -35,40 +35,22 @@ struct VersionCid;
- 
- struct QuicConnectionPImpl;
- 
+@@ -38,19 +38,1 @@
 -struct StreamOptions {
 -  std::optional<td::uint64> max_size;
 -  td::Timestamp timeout = td::Timestamp::never();
@@ -4088,17 +3339,9 @@ diff --git a/quic/quic-server.h b/quic/quic-server.h
 -
 -class QuicServer : public td::actor::Actor, public td::ObserverBase {
 +class QuicServer : public td::actor::Actor, public td::ObserverBase, private FloodGuard::Host {
-  public:
-   struct Options {
-     bool enable_gso = true;
-     bool enable_gro = true;
-     bool enable_mmsg = true;
-     CongestionControlAlgo cc_algo = CongestionControlAlgo::Bbr;
+@@ -63,1 +44,0 @@
 -    std::optional<size_t> flood_control = DEFAULT_FLOOD_CONTROL;
-     std::optional<size_t> max_streams_bidi = std::nullopt;
-     std::optional<size_t> max_streams_uni = std::nullopt;
-     std::optional<size_t> ack_thresh = std::nullopt;
-     std::optional<double> max_ack_delay_seconds = std::nullopt;
+@@ -68,4 +49,5 @@
 -    td::uint32 new_connection_rate_limit_capacity = 10;
 -    double new_connection_rate_limit_period = 0.2;
 -    td::uint32 global_new_connection_rate_limit_capacity = 100000;
@@ -4108,13 +3351,7 @@ diff --git a/quic/quic-server.h b/quic/quic-server.h
 +    std::optional<size_t> outbound_max_peer_streams_bidi = std::nullopt;
 +    // Uni streams initiated by the peer are also unsolicited on QuicSender's outbound connections.
 +    std::optional<size_t> outbound_max_peer_streams_uni = std::nullopt;
-     bool stateless_retry = true;
-     // Messages ride bidirectional streams and confirmation is the peer's empty receipt -- the
-     // pre-unidirectional wire behaviour, kept for measurement and old-peer comparison. Consumed by
-@@ -77,30 +59,38 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase {
-     // RFC 9221 DATAGRAM frame size; 0 keeps messages on streams.
-     td::uint32 max_datagram_frame_size = 0;
-   };
+@@ -79,0 +62,9 @@
 +  // Per-connection peer info, resolved from the (local_id, peer_id) MTU registry at handshake
 +  // and stamped on the connection: the max message size we accept from the peer, and whether it
 +  // is trusted to send us heavy traffic.
@@ -4124,8 +3361,7 @@ diff --git a/quic/quic-server.h b/quic/quic-server.h
 +    bool operator==(const PeerMtuInfo &) const = default;
 +  };
 +
-   class Callback {
-    public:
+@@ -82,3 +73,5 @@
 -    virtual td::Status on_connected(QuicConnectionId cid, td::SecureString local_public_key,
 -                                    td::SecureString peer_public_key, bool is_outbound) = 0;
 -    virtual td::Status on_stream(QuicConnectionId cid, QuicStreamID sid, td::BufferSlice data, bool is_end) = 0;
@@ -4134,90 +3370,48 @@ diff --git a/quic/quic-server.h b/quic/quic-server.h
 +    // A complete admitted message — or the failure that ended the stream — for the application. The
 +    // FloodGuard reassembles and flood-accounts stream chunks; the app only ever sees whole messages.
 +    virtual void on_message(QuicConnectionId cid, QuicStreamID sid, td::Result<td::BufferSlice> message) = 0;
-     virtual void on_closed(QuicConnectionId cid) = 0;
-     // Each peer-initiated unidirectional close must eventually be matched by exactly one
-     // release_peer_uni_stream_credit() call, after its payload has been processed.
-     virtual void on_stream_closed(QuicConnectionId cid, StreamCloseEvent event) = 0;
+@@ -89,3 +82,2 @@
 -    virtual void set_stream_options(QuicConnectionId cid, QuicStreamID sid, StreamOptions options) {
 -    }
 -    virtual void loop(td::Timestamp now, StreamShutdownList &streams_to_shutdown) {
 +    // A live connection's registry entry changed (late registration, trust flip, mtu update).
 +    virtual void on_peer_info_updated(QuicConnectionId cid, PeerMtuInfo peer_info) {
-     }
+@@ -93,4 +84,0 @@
 -    virtual td::Timestamp next_alarm() const {
 -      return td::Timestamp::never();
 -    }
 -    virtual void set_peer_mtu_callback(std::function<td::uint64(adnl::AdnlNodeIdShort, adnl::AdnlNodeIdShort)> f) = 0;
-     virtual ~Callback() = default;
-   };
- 
-   void send_stream_data(QuicConnectionId cid, QuicStreamID sid, td::BufferSlice data);
-   void send_stream_end(QuicConnectionId cid, QuicStreamID sid);
-   td::Result<QuicStreamID> open_stream(QuicConnectionId cid, StreamOptions options = {});
- 
+@@ -103,0 +92,2 @@
 +  // On error no live stream is left behind — a passed-in stream is reset, a new one is never opened —
 +  // so the caller never cleans up.
-   td::Result<QuicStreamID> send_stream(QuicConnectionId cid, std::variant<QuicStreamID, StreamOptions> stream,
-                                        td::BufferSlice data, bool is_end);
- 
-@@ -115,6 +105,9 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase {
-   void release_peer_uni_stream_credit(QuicConnectionId cid);
-   void on_connection_closed(QuicConnectionId cid);
-   void get_conn_ip_str(QuicConnectionId cid, td::Promise<td::string> promise);
+@@ -117,0 +108,3 @@
 +  // Close a connection, telling the peer why; an abuse close also discourages the IP.
 +  void close_connection(QuicConnectionId cid, CloseCode code);
 +  void set_reserved_only(bool reserved_only);
-   void log_stats(std::string reason = "stats");
- 
-   // A handshake's direction is who dialled: `out` is us, `in` is the peer.
-@@ -138,25 +131,26 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase {
-   }
- 
-   // MTU state is keyed by local_id and (local_id, peer_id). Peer-specific MTU overrides the
+@@ -141,1 +134,3 @@
 -  // per-local default. Setting an MTU to 0 erases the corresponding entry.
 +  // per-local default. Setting an MTU to 0 erases the corresponding entry; an inbound handshake on a
 +  // path that resolves to 0 is refused. trusted rides on the peer registration and classifies the
 +  // connection (untrusted-pooled vs exempt).
-   void set_default_mtu(adnl::AdnlNodeIdShort local_id, td::uint64 mtu);
+@@ -143,1 +138,1 @@
 -  void set_peer_mtu(adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id, td::uint64 mtu);
 +  void set_peer_mtu(adnl::AdnlNodeIdShort local_id, adnl::AdnlNodeIdShort peer_id, td::uint64 mtu, bool trusted);
- 
-   // Register an additional ADNL identity on this server. Subsequent identities are reachable via
-   // SNI (ServerIdentity::sni(local_id)). Re-registering an id that's already present is a no-op.
-   void add_identity(adnl::AdnlNodeIdShort local_id, td::Ed25519::PrivateKey key);
- 
+@@ -149,2 +143,0 @@
 -  constexpr static size_t DEFAULT_FLOOD_CONTROL = 1000;
 -
-   QuicServer(td::UdpSocketFd fd, td::uint64 default_mtu, ServerIdentity identity, td::BufferSlice alpn,
+@@ -152,1 +145,1 @@
 -             std::unique_ptr<Callback> callback, Options options);
 +             std::unique_ptr<Callback> callback, Options options, FloodLimits flood_limits);
- 
-   static td::Result<td::actor::ActorOwn<QuicServer>> create(int port, std::unique_ptr<Callback> callback,
-                                                             td::uint64 default_mtu, ServerIdentity identity,
-                                                             td::Slice alpn = "ton", td::Slice bind_host = "0.0.0.0");
-   static td::Result<td::actor::ActorOwn<QuicServer>> create(int port, std::unique_ptr<Callback> callback,
-                                                             td::uint64 default_mtu, ServerIdentity identity,
+@@ -159,1 +152,2 @@
 -                                                            td::Slice alpn, td::Slice bind_host, Options options);
 +                                                            td::Slice alpn, td::Slice bind_host, Options options,
 +                                                            FloodLimits flood_limits = {});
- 
-   td::actor::Task<ServerStats> collect();
- 
-@@ -192,6 +186,10 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase {
-     std::unique_ptr<QuicConnectionPImpl> impl_;
-     td::IPAddress remote_address;
-     QuicConnectionId cid;
+@@ -194,0 +189,4 @@
 +    // Known after the handshake proves the keys; zero before.
 +    adnl::AdnlNodeIdShort local_id;
 +    adnl::AdnlNodeIdShort peer_id;
 +    PeerMtuInfo peer_info;
-     std::optional<QuicConnectionId> bootstrap_routed_cid;
-     std::set<QuicConnectionId> routed_cids;
-     bool is_outbound;
-@@ -231,12 +229,22 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase {
-   void send_retry(const VersionCid &packet, const td::IPAddress &remote_address);
-   void send_invalid_token_connection_close(const VersionCid &packet, const td::IPAddress &remote_address);
- 
+@@ -233,0 +232,8 @@
 +  // FloodGuard::Host: the transport seam the guard drives (ids only, never sockets/ngtcp2).
 +  void drop_connection(QuicConnectionId cid, CloseCode code) override;
 +  void reset_stream(QuicConnectionId cid, QuicStreamID sid) override;
@@ -4226,50 +3420,27 @@ diff --git a/quic/quic-server.h b/quic/quic-server.h
 +  FloodGuard::IngressGrant grant_ingress(QuicConnectionId cid, td::Timestamp now, td::uint64 cap) override;
 +  td::uint64 buffered_egress(QuicConnectionId cid) override;
 +
-   void update_alarm();
-   void drain_ingress();
-   void flush_egress();
-   bool flush_pending();
-   size_t produce_next_egress(size_t batch_index);
+@@ -238,0 +245,1 @@
 +  std::deque<QuicConnectionId> &active_queue_for(const ConnectionState &state);
-   void send_connection_close(ConnectionState &state, const UdpMessageBuffer &msg);
+@@ -239,0 +247,1 @@
 +  void send_close_notice(ConnectionState &state, CloseCode code);
- 
-   std::shared_ptr<ConnectionState> find_connection(const QuicConnectionId &cid);
-   td::Result<QuicStreamID> send_stream_on(ConnectionState &state, std::variant<QuicStreamID, StreamOptions> stream,
-@@ -246,23 +254,21 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase {
-                                                                          const VersionCid &initial_packet,
-                                                                          const ServerInitialInfo &initial_info);
-   td::Status reject(metrics::Reason reason, td::Status status);
+@@ -249,3 +256,0 @@
 -  td::Status ensure_flood_allowed(const std::string &flood_addr);
 -  void flood_on_inbound_connection_created(const std::string &flood_addr);
 -  void flood_on_inbound_connection_closed(const std::string &flood_addr);
-   QuicConnectionOptions build_connection_options() const;
+@@ -253,1 +258,1 @@
 -  bool handle_expiry(ConnectionState &state);
 +  void handle_expiry(ConnectionState &state);
-   void log_conn_stats(ConnectionState &state, const char *reason);
- 
-   td::UdpSocketFd fd_;
-   td::BufferSlice alpn_;
-   td::Ref<ServerIdentities> identities_;
-   std::array<td::uint8, 32> retry_secret_{};
-   Options options_;
+@@ -261,2 +266,4 @@
 -  QuicConnectionRateLimiters conn_rate_limiters_;
 -  adnl::RateLimiter global_conn_rate_limiter_;
 +  // All flood/DoS policy. Declared before the connection maps so its IngressAggregate and egress pool
 +  // outlive every pimpl, which holds plain pointers to them.
 +  FloodGuard guard_;
 +  EgressPicker picker_;
-   bool gso_enabled_{true};
-   bool gro_enabled_{false};
+@@ -265,1 +271,0 @@
 -  std::unordered_map<std::string, size_t> flood_map_;
- 
-   std::unique_ptr<Callback> callback_;
-   td::actor::ActorId<QuicServer> self_id_;
-@@ -274,8 +280,14 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase {
-   td::HashMap<QuicConnectionId, QuicConnectionId> cid_to_primary_cid_;
-   std::map<BootstrapRouteKey, QuicConnectionId> bootstrap_routes_;
-   td::HashMap<QuicConnectionId, std::shared_ptr<ConnectionState>> connections_;
+@@ -277,2 +283,8 @@
 -  std::deque<QuicConnectionId> active_connections_;
 -  std::vector<QuicConnectionId> to_erase_connections_;
 +  // Handshake-completed connections indexed by their (local_id, peer_id) so an MTU/trust
@@ -4280,13 +3451,7 @@ diff --git a/quic/quic-server.h b/quic/quic-server.h
 +  std::deque<QuicConnectionId> active_trusted_;
 +  std::deque<QuicConnectionId> active_untrusted_;
 +  std::vector<std::pair<QuicConnectionId, bool>> to_erase_connections_;  // (cid, send close notice)
-   td::KHeap<double> timeout_heap_;
- 
-   // Pre-allocated ingress buffers
-@@ -311,7 +323,14 @@ class QuicServer : public td::actor::Actor, public td::ObserverBase {
-   void record_ingress(td::Span<td::UdpSocketFd::InboundMessage> batch);
- 
-   std::map<adnl::AdnlNodeIdShort, td::uint64> default_mtu_by_local_id_;
+@@ -314,1 +326,8 @@
 -  std::map<std::pair<adnl::AdnlNodeIdShort, adnl::AdnlNodeIdShort>, td::uint64> peers_mtu_;
 +  std::map<std::pair<adnl::AdnlNodeIdShort, adnl::AdnlNodeIdShort>, PeerMtuInfo> peers_mtu_;
 +
@@ -4296,53 +3461,26 @@ diff --git a/quic/quic-server.h b/quic/quic-server.h
 +  // reject_reason is set to `limited` for a local-policy refusal; other errors keep the caller's value.
 +  td::Status on_handshake_completed(QuicConnectionId cid, td::Slice local_public_key, td::Slice peer_public_key,
 +                                    bool is_outbound, metrics::Reason &reject_reason);
- };
- 
- }  // namespace ton::quic
 diff --git a/validator-engine/validator-engine.cpp b/validator-engine/validator-engine.cpp
-@@ -2316,8 +2316,9 @@ void ValidatorEngine::start_quic() {
-   auto peer_table = td::actor::actor_dynamic_cast<ton::adnl::AdnlPeerTable>(adnl_.get());
-   CHECK(!peer_table.empty());
-   CHECK(!keyring_.empty());
+@@ -2319,2 +2319,3 @@
 -  quic_ = td::actor::create_actor<ton::quic::QuicSender>("QuicSender", peer_table, keyring_.get());
 -  td::actor::send_closure(quic_.get(), &ton::quic::QuicSender::set_quic_options, quic_options_);
 +  LOG(INFO) << "QUIC flood limits: " << quic_flood_limits_;
 +  quic_ = td::actor::create_actor<ton::quic::QuicSender>("QuicSender", peer_table, keyring_.get(), quic_options_,
 +                                                         quic_flood_limits_);
-   td::actor::send_closure(exporter_.get(), &ton::PrometheusExporter::add<ton::quic::QuicSender>, quic_.get(),
-                           &ton::quic::QuicSender::collect);
-   started_quic();
-@@ -6393,8 +6394,7 @@ int main(int argc, char *argv[]) {
-       '\0', "quic-flood-control", "per-IP limit for QUIC connections (-1 to disable)", [&](td::Slice arg) {
-         TRY_RESULT(l, td::to_integer_safe<int64_t>(arg));
-         acts.push_back([&, l = l >= 0 ? std::optional<size_t>{l} : std::optional<size_t>{std::nullopt}] {
+@@ -6396,2 +6397,1 @@
 -          td::actor::send_closure(x, &ValidatorEngine::set_quic_options,
 -                                  ton::quic::QuicServer::Options{.flood_control = l});
 +          td::actor::send_closure(x, &ValidatorEngine::set_quic_flood_control, l);
-         });
-         return td::Status::OK();
-       });
 diff --git a/validator-engine/validator-engine.hpp b/validator-engine/validator-engine.hpp
-@@ -284,7 +284,11 @@ class ValidatorEngine : public td::actor::Actor {
-                                                                   .initial_sync_delay_ = 60.0};
- 
-   std::map<ton::BlockSeqno, std::pair<ton::CatchainSeqno, td::uint32>> unsafe_catchain_rotations_;
+@@ -287,1 +287,5 @@
 -  ton::quic::QuicServer::Options quic_options_ = {};
 +  // Production QUIC configuration = the struct defaults (quic-server.h, quic-flood-guard.h — the
 +  // latter carries the per-field rationale). CLI flags (--quic-flood-control) override on top;
 +  // effective flood limits are logged at startup.
 +  ton::quic::QuicServer::Options quic_options_;
 +  ton::quic::FloodLimits quic_flood_limits_;
- 
-  public:
-   static constexpr td::uint8 max_cat() {
-@@ -442,6 +446,9 @@ class ValidatorEngine : public td::actor::Actor {
-   void set_quic_options(ton::quic::QuicServer::Options options) {
-     quic_options_ = std::move(options);
-   }
+@@ -444,0 +449,3 @@
 +  void set_quic_flood_control(std::optional<size_t> flood_control) {
 +    quic_flood_limits_.max_conns_per_ip = flood_control;  // nullopt = --quic-flood-control -1 (disabled)
 +  }
- 
-   void start_up() override;
-   ValidatorEngine() {

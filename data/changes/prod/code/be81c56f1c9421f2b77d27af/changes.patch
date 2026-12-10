@@ -1,97 +1,45 @@
 diff --git a/include/tinyasr.h b/include/tinyasr.h
-@@ -1,6 +1,9 @@
- /* tinyasr: on-device speech recognition (streaming with pause / end-of-turn detection, or a whole file).
-  * Audio: mono float, 16 kHz, [-1, 1]. Not thread-safe per object; models can serve several sessions.
+@@ -3,1 +3,4 @@
 - * Returned strings are UTF-8 JSON owned by the object, valid until its next call. */
 + * Returned strings are UTF-8 JSON owned by the object, valid until its next call.
 + * Model files are checked when loaded: a corrupted file, or one for another version, makes tinyasr_load return NULL
 + * with the reason; it never crashes. Every function accepts NULL for its object and then does nothing: it returns
 + * NULL (pointers), 0 (tinyasr_chunk_ms) or -1 (tinyasr_file_progress). So a failed load needs no special path. */
- #ifndef TINYASR_H
- #define TINYASR_H
- #include <stddef.h>
-@@ -13,15 +16,15 @@ typedef struct tinyasr_models tinyasr_models;
- typedef struct tinyasr_session tinyasr_session;
- typedef struct tinyasr_file tinyasr_file;
- 
+@@ -16,1 +19,1 @@
 -/* Version of the library (its API and the model files it reads): 1. */
 +/* Version of the library (its API and the model files it reads): 2. */
- uint32_t tinyasr_version(void);
- 
- /* Model files from memory (copied): the recognizer (.tzf, int4, uncompressed; with its end-of-turn head, else a
-  * sentence ends after 1.6 s of silence) and silero_vad.onnx. NULL on failure, with the reason in err. */
- tinyasr_models *tinyasr_load(const uint8_t *asr, size_t asr_len, const uint8_t *vad, size_t vad_len, char *err,
-                              size_t err_len);
- void tinyasr_free(tinyasr_models *m);
+@@ -24,1 +27,1 @@
 -uint32_t tinyasr_chunk_ms(const tinyasr_models *m);
 +uint32_t tinyasr_chunk_ms(const tinyasr_models *m); /* 0 for NULL */
- 
- /* Live audio. langs: the languages to recognize in, comma-separated ("en", "en,ru"; NULL or "": all), e.g. from a
-  * language ID the host runs. One fixes the language; with several every full-context pass runs in each of them and
-@@ -33,6 +36,7 @@ uint32_t tinyasr_chunk_ms(const tinyasr_models *m);
-  *   {"type":"language","lang":"uk"}      several languages: the recognizer switched to this one
-  *   {"type":"eou","at":3.1,"p":0.93}   the end-of-turn head at a pause (> 0.5: the sentence ends)
-  */
+@@ -35,0 +39,1 @@
 +/* NULL if m is NULL. */
- tinyasr_session *tinyasr_session_new(const tinyasr_models *m, const char *langs, const char *start_lang,
-                                      double (*clock)(void), uint32_t beam);
- const char *tinyasr_session_push(tinyasr_session *s, const float *pcm, size_t n);
-@@ -41,11 +45,11 @@ const char *tinyasr_session_lang(const tinyasr_session *s);
- void tinyasr_session_free(tinyasr_session *s);
- 
- /* A recorded file (copied; langs and beam as for sessions): only the full-context pass, piece by piece. next returns the next piece's final
+@@ -44,1 +48,1 @@
 - * words as a JSON array of {"text","start","end"} (seconds), or NULL at the end. */
 + * words as a JSON array of {"text","start","end"} (seconds), or NULL at the end. NULL if m is NULL. */
- tinyasr_file *tinyasr_file_new(const tinyasr_models *m, const float *pcm, size_t n, const char *langs, uint32_t beam);
- const char *tinyasr_file_lang(const tinyasr_file *f);
- const char *tinyasr_file_next(tinyasr_file *f);
+@@ -48,1 +52,1 @@
 -float tinyasr_file_progress(const tinyasr_file *f);
 +float tinyasr_file_progress(const tinyasr_file *f); /* 0..1; -1 for NULL */
- void tinyasr_file_free(tinyasr_file *f);
- 
- #ifdef __cplusplus
 diff --git a/src/ffi.rs b/src/ffi.rs
-@@ -25,6 +25,12 @@ unsafe fn bytes<'a>(p: *const u8, n: usize) -> Option<&'a [u8]> {
-     if p.is_null() { None } else { Some(unsafe { core::slice::from_raw_parts(p, n) }) }
- }
- 
+@@ -27,0 +28,6 @@
 +/// n samples at p; null (or n = 0): none.
 +/// # Safety: p is null or points to n floats.
 +unsafe fn samples<'a>(p: *const f32, n: usize) -> &'a [f32] {
 +    if p.is_null() || n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } }
 +}
 +
- /// # Safety: p is null or a NUL-terminated string.
- unsafe fn lang(p: *const c_char) -> Option<Lang> {
-     if p.is_null() {
-@@ -163,8 +169,8 @@ pub unsafe extern "C" fn tinyasr_free(m: *mut Models) {
- /// Streaming chunk of the recognizer (ms).
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_chunk_ms(m: *const Models) -> u32 {
+@@ -166,2 +172,2 @@
 -    // SAFETY: m came from tinyasr_load.
 -    unsafe { &*m }.chunk_ms()
 +    // SAFETY: m is null or came from tinyasr_load.
 +    unsafe { m.as_ref() }.map_or(0, |m| m.chunk_ms())
- }
- 
- /// A live session. `langs`: the languages to recognize in, comma-separated ("en,ru"; null or "": all). One fixes the
-@@ -178,8 +184,10 @@ pub unsafe extern "C" fn tinyasr_session_new(
-     clock: Option<extern "C" fn() -> f64>,
-     beam: u32,
- ) -> *mut CSession {
+@@ -181,2 +187,4 @@
 -    // SAFETY: m came from tinyasr_load and outlives the session (the caller's contract).
 -    let m: &'static Models = unsafe { &*m };
 +    // SAFETY: m is null or came from tinyasr_load and outlives the session (the caller's contract).
 +    let Some(m): Option<&'static Models> = (unsafe { m.as_ref() }) else {
 +        return core::ptr::null_mut();
 +    };
-     let mut opt = Options::default();
-     if beam > 0 {
-         opt.beam = beam as usize;
-@@ -198,27 +206,30 @@ pub unsafe extern "C" fn tinyasr_session_new(
- /// Feed n samples (16 kHz); returns the events (JSON array).
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_session_push(s: *mut CSession, pcm: *const f32, n: usize) -> *const c_char {
+@@ -201,4 +209,5 @@
 -    // SAFETY: s came from tinyasr_session_new; pcm points to n floats.
 -    let s = unsafe { &mut *s };
 -    let x = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(pcm, n) } };
@@ -101,36 +49,19 @@ diff --git a/src/ffi.rs b/src/ffi.rs
 +        return core::ptr::null();
 +    };
 +    let e = events_json(&s.s.push(unsafe { samples(pcm, n) }));
-     put(&mut s.out, &e)
- }
- 
- /// End of audio: the last events (everything final).
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_session_finish(s: *mut CSession) -> *const c_char {
+@@ -211,2 +220,4 @@
 -    // SAFETY: s came from tinyasr_session_new.
 -    let s = unsafe { &mut *s };
 +    // SAFETY: s is null or came from tinyasr_session_new.
 +    let Some(s) = (unsafe { s.as_mut() }) else {
 +        return core::ptr::null();
 +    };
-     let e = events_json(&s.s.finish());
-     put(&mut s.out, &e)
- }
- 
- /// The session's language code (static string).
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_session_lang(s: *const CSession) -> *const c_char {
+@@ -220,2 +231,2 @@
 -    // SAFETY: s came from tinyasr_session_new.
 -    lang_str(unsafe { &*s }.s.lang())
 +    // SAFETY: s is null or came from tinyasr_session_new.
 +    unsafe { s.as_ref() }.map_or(core::ptr::null(), |s| lang_str(s.s.lang()))
- }
- 
- #[unsafe(no_mangle)]
-@@ -236,25 +247,30 @@ fn lang_str(l: Lang) -> *const c_char {
- /// A recorded file (n samples, 16 kHz, copied): VAD runs here. `langs` and `beam` as for sessions.
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_file_new(m: *const Models, pcm: *const f32, n: usize, lang_list: *const c_char, beam: u32) -> *mut CFile {
+@@ -239,3 +250,6 @@
 -    // SAFETY: m came from tinyasr_load and outlives the file; pcm points to n floats; lang is null or a C string.
 -    let m: &'static Models = unsafe { &*m };
 -    let x = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(pcm, n) } };
@@ -140,39 +71,22 @@ diff --git a/src/ffi.rs b/src/ffi.rs
 +        return core::ptr::null_mut();
 +    };
 +    let x = unsafe { samples(pcm, n) };
-     let beam = if beam > 0 { beam as usize } else { crate::DEFAULT_BEAM };
-     let f = Transcription::new(m, x, &unsafe { langs(lang_list) }, beam);
-     Box::into_raw(Box::new(CFile { f, out: Vec::new() }))
- }
- 
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_file_lang(f: *const CFile) -> *const c_char {
+@@ -249,2 +263,2 @@
 -    // SAFETY: f came from tinyasr_file_new.
 -    lang_str(unsafe { &*f }.f.lang())
 +    // SAFETY: f is null or came from tinyasr_file_new.
 +    unsafe { f.as_ref() }.map_or(core::ptr::null(), |f| lang_str(f.f.lang()))
- }
- 
- /// The next piece's final words (JSON array of {"text", "start", "end"}), or null when the file is done.
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_file_next(f: *mut CFile) -> *const c_char {
+@@ -256,2 +270,4 @@
 -    // SAFETY: f came from tinyasr_file_new.
 -    let f = unsafe { &mut *f };
 +    // SAFETY: f is null or came from tinyasr_file_new.
 +    let Some(f) = (unsafe { f.as_mut() }) else {
 +        return core::ptr::null();
 +    };
-     match f.f.next() {
-         Some(ws) => {
-             let mut o = String::new();
-@@ -265,11 +281,14 @@ pub unsafe extern "C" fn tinyasr_file_next(f: *mut CFile) -> *const c_char {
-     }
- }
- 
+@@ -268,1 +284,1 @@
 -/// How far the file is recognized (0..1).
 +/// How far the file is recognized (0..1); -1 for null.
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_file_progress(f: *const CFile) -> f32 {
+@@ -271,2 +287,5 @@
 -    // SAFETY: f came from tinyasr_file_new.
 -    let f = &unsafe { &*f }.f;
 +    // SAFETY: f is null or came from tinyasr_file_new.
@@ -180,33 +94,15 @@ diff --git a/src/ffi.rs b/src/ffi.rs
 +        return -1.0;
 +    };
 +    let f = &f.f;
-     if f.duration() > 0.0 { (f.position() / f.duration()).min(1.0) } else { 1.0 }
- }
- 
 diff --git a/src/lib.rs b/src/lib.rs
-@@ -62,7 +62,7 @@ pub const DEFAULT_BEAM: usize = 4;
- 
- /// Version of the library (its API and the model files it reads); C: `tinyasr_version()`.
- pub fn version() -> u32 {
+@@ -65,1 +65,1 @@
 -    1
 +    2
- }
- 
- /// Recognition languages (the order of the model's language embeddings).
 diff --git a/src/model.rs b/src/model.rs
-@@ -21,7 +21,7 @@ use alloc::format;
- // ---------------------------------------------------------------------------------------------- weights
- 
- pub struct Tensors {
+@@ -24,1 +24,1 @@
 -    pub cfg: BTreeMap<String, i32>,
 +    cfg: BTreeMap<String, i32>,
-     t: BTreeMap<String, (Vec<usize>, Data)>,
-     pub pieces: Vec<String>,
- }
-@@ -75,42 +75,55 @@ fn f16(h: u16) -> f32 {
-     f32::from_bits(bits)
- }
- 
+@@ -77,0 +78,8 @@
 +type R<T> = Result<T, &'static str>;
 +
 +const TRUNCATED: &str = "model file: truncated";
@@ -215,12 +111,7 @@ diff --git a/src/model.rs b/src/model.rs
 +const SHAPE: &str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)";
 +const SETTING: &str = "model file: a setting is missing or out of range (corrupted or wrong version?)";
 +
- struct Rd<'a> {
-     b: &'a [u8],
-     p: usize,
- }
- 
- impl<'a> Rd<'a> {
+@@ -84,3 +92,4 @@
 -    fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
 -        let s = self.b.get(self.p..self.p + n).ok_or("truncated model file")?;
 -        self.p += n;
@@ -228,109 +119,82 @@ diff --git a/src/model.rs b/src/model.rs
 +        let end = self.p.checked_add(n).ok_or(TRUNCATED)?;
 +        let s = self.b.get(self.p..end).ok_or(TRUNCATED)?;
 +        self.p = end;
-         Ok(s)
-     }
+@@ -89,1 +98,4 @@
 -    fn u8(&mut self) -> Result<u8, &'static str> {
 +    fn align4(&mut self) {
 +        self.p = self.p.saturating_add((4 - self.p % 4) % 4);
 +    }
 +    fn u8(&mut self) -> R<u8> {
-         Ok(self.take(1)?[0])
-     }
+@@ -92,1 +104,1 @@
 -    fn u16(&mut self) -> Result<usize, &'static str> {
 +    fn u16(&mut self) -> R<usize> {
-         let s = self.take(2)?;
-         Ok(u16::from_le_bytes([s[0], s[1]]) as usize)
-     }
+@@ -96,1 +108,1 @@
 -    fn u32(&mut self) -> Result<usize, &'static str> {
 +    fn u32(&mut self) -> R<usize> {
-         let s = self.take(4)?;
-         Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
-     }
+@@ -100,1 +112,1 @@
 -    fn str(&mut self) -> Result<String, &'static str> {
 +    fn str(&mut self) -> R<String> {
-         let n = self.u16()?;
+@@ -102,1 +114,1 @@
 -        core::str::from_utf8(self.take(n)?).map(String::from).map_err(|_| "bad utf-8 in model file")
 +        core::str::from_utf8(self.take(n)?).map(String::from).map_err(|_| "model file: bad utf-8")
-     }
- }
- 
- impl Tensors {
+@@ -107,2 +119,3 @@
 -    /// The `.tzf` file written by `export_tzf.py` (TZF1: f32) or `export_tzf2.py` (TZF2: integer weights).
 -    pub fn parse(b: &[u8]) -> Result<Tensors, &'static str> {
 +    /// The `.tzf` file written by `export_tzf.py` (TZF1: f32) or `export_tzf2.py` (TZF2: integer weights). Every size
 +    /// is checked against the file, so a corrupted file is an error here, never a crash.
 +    pub fn parse(b: &[u8]) -> R<Tensors> {
-         let mut r = Rd { b, p: 0 };
-         let v2 = match r.take(4)? {
-             b"TZF1" => false,
-             b"TZF2" => true,
+@@ -113,1 +126,1 @@
 -            _ => return Err("not a tinyzipf model (TZF1/TZF2)"),
 +            _ => return Err("not a tinyasr model file (TZF1/TZF2)"),
-         };
-         let mut cfg = BTreeMap::new();
-         for _ in 0..r.u32()? {
-@@ -123,75 +136,97 @@ impl Tensors {
-             let k = r.str()?;
-             let integer = v2 && r.u8()? == 1;
-             let nd = r.u8()? as usize;
+@@ -126,2 +139,2 @@
 -            let dims = (0..nd).map(|_| r.u32()).collect::<Result<Vec<_>, _>>()?;
 -            let n: usize = dims.iter().product();
 +            let dims = (0..nd).map(|_| r.u32()).collect::<R<Vec<_>>>()?;
 +            let n = dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d)).ok_or(BAD)?;
-             if !integer {
+@@ -129,2 +142,2 @@
 -                r.p += (4 - r.p % 4) % 4;
 -                let raw = r.take(4 * n)?;
 +                r.align4();
 +                let raw = r.take(n.checked_mul(4).ok_or(BAD)?)?;
-                 let v = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-                 t.insert(k, (dims, Data::F32(v)));
-                 continue;
-             }
-             let (bits, group, st) = (r.u8()?, r.u32()?, r.u8()?);
+@@ -136,1 +149,4 @@
 -            r.p += (4 - r.p % 4) % 4;
 +            if dims.is_empty() || n == 0 || group == 0 {
 +                return Err(BAD);
 +            }
 +            r.align4();
-             let rows = dims[0];
+@@ -138,1 +154,2 @@
 -            let row = (n / rows).div_ceil(group) * group;
 +            let row = (n / rows).div_ceil(group).checked_mul(group).ok_or(BAD)?;
 +            let total = rows.checked_mul(row).ok_or(BAD)?;
-             let q: Vec<i8> = match bits {
+@@ -140,3 +157,3 @@
 -                8 => r.take(rows * row)?.iter().map(|&c| c as i8).collect(),
 -                4 => r.take((rows * row).div_ceil(2))?.iter().flat_map(|&c| [(c & 15) as i8 - 8, (c >> 4) as i8 - 8]).take(rows * row).collect(),
 -                _ => return Err("unsupported integer width in model file"),
 +                8 => r.take(total)?.iter().map(|&c| c as i8).collect(),
 +                4 => r.take(total.div_ceil(2))?.iter().flat_map(|&c| [(c & 15) as i8 - 8, (c >> 4) as i8 - 8]).take(total).collect(),
 +                _ => return Err("model file: unsupported integer width"),
-             };
+@@ -144,2 +161,2 @@
 -            r.p += (4 - r.p % 4) % 4;
 -            let ns = rows * row / group;
 +            r.align4();
 +            let ns = total / group;
-             let scale = if st == 1 {
+@@ -147,1 +164,1 @@
 -                r.take(2 * ns)?.chunks_exact(2).map(|c| f16(u16::from_le_bytes([c[0], c[1]]))).collect()
 +                r.take(ns.checked_mul(2).ok_or(BAD)?)?.chunks_exact(2).map(|c| f16(u16::from_le_bytes([c[0], c[1]]))).collect()
-             } else {
+@@ -149,1 +166,1 @@
 -                r.take(4 * ns)?.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 +                r.take(ns.checked_mul(4).ok_or(BAD)?)?.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
-             };
-             t.insert(k, (dims, Data::Int { group, row, scale, q }));
-         }
+@@ -153,1 +170,1 @@
 -        let pieces = (0..r.u32()?).map(|_| r.str()).collect::<Result<Vec<_>, _>>()?;
 +        let pieces = (0..r.u32()?).map(|_| r.str()).collect::<R<Vec<_>>>()?;
-         Ok(Tensors { cfg, t, pieces })
-     }
- 
+@@ -157,2 +174,4 @@
 -    pub fn c(&self, k: &str) -> usize {
 -        self.cfg[k] as usize
 +    /// A setting, which must lie in lo..=hi.
 +    fn c(&self, k: &str, lo: usize, hi: usize) -> R<usize> {
 +        let v = *self.cfg.get(k).ok_or(SETTING)?;
 +        usize::try_from(v).ok().filter(|v| (lo..=hi).contains(v)).ok_or(SETTING)
-     }
- 
+@@ -161,4 +180,4 @@
 -    fn get(&mut self, k: &str) -> (Vec<usize>, Vec<f32>) {
 -        let (d, v) = self.t.remove(k).unwrap_or_else(|| panic!("missing tensor {k}"));
 -        let v = v.f32(&d);
@@ -339,16 +203,14 @@ diff --git a/src/model.rs b/src/model.rs
 +        let (d, v) = self.t.remove(k).ok_or(MISSING)?;
 +        let v = v.f32(&d); // integer tensors always have a row dimension (parse)
 +        Ok((d, v))
-     }
- 
+@@ -167,2 +186,4 @@
 -    fn vec(&mut self, k: &str) -> Vec<f32> {
 -        self.get(k).1
 +    /// A tensor of exactly n values.
 +    fn vec(&mut self, k: &str, n: usize) -> R<Vec<f32>> {
 +        let v = self.get(k)?.1;
 +        if v.len() == n { Ok(v) } else { Err(SHAPE) }
-     }
- 
+@@ -171,2 +192,8 @@
 -    fn scalar(&mut self, k: &str) -> f32 {
 -        self.get(k).1[0]
 +    /// A tensor of lo..=hi values.
@@ -359,23 +221,16 @@ diff --git a/src/model.rs b/src/model.rs
 +
 +    fn scalar(&mut self, k: &str) -> R<f32> {
 +        Ok(self.vec(k, 1)?[0])
-     }
- 
-     fn has(&self, k: &str) -> bool {
-         self.t.contains_key(k)
-     }
- 
+@@ -179,2 +206,3 @@
 -    /// Integer weights stay integer (`Quant`) when the groups tile the row exactly; otherwise f32.
 -    fn linear(&mut self, k: &str, bias: bool) -> Linear {
 +    /// `k`.weight (n x kk; n None: any n >= 1) and, with `bias`, `k`.bias (n). Integer weights stay integer (`Quant`)
 +    /// when the groups tile the row exactly; otherwise f32.
 +    fn linear(&mut self, k: &str, bias: bool, n: Option<usize>, kk: usize) -> R<Linear> {
-         let b = if bias { Some(alloc::format!("{k}.bias")) } else { None };
+@@ -182,1 +210,1 @@
 -        self.linear_named(&alloc::format!("{k}.weight"), b.as_deref())
 +        self.linear_named(&alloc::format!("{k}.weight"), b.as_deref(), n, kk)
-     }
- 
-     /// As `linear`, for tensors not named X.weight / X.bias (the LSTM's weight_ih_l0 ...).
+@@ -186,4 +214,11 @@
 -    fn linear_named(&mut self, name: &str, bias: Option<&str>) -> Linear {
 -        let (d, data) = self.t.remove(name).unwrap_or_else(|| panic!("missing tensor {name}"));
 -        let (n, kk): (usize, usize) = (d[0], d[1..].iter().product());
@@ -391,32 +246,20 @@ diff --git a/src/model.rs b/src/model.rs
 +            Some(k) => Some(self.vec(k, rows)?),
 +            None => None,
 +        };
-         let w = match data {
+@@ -191,2 +226,2 @@
 -            Data::Int { group, row, scale, q } if row == kk => Weight::Int(Quant::new(n, kk, group, scale, q)),
 -            data => Weight::F32(Packed::from_rows(&data.f32(&d), n, kk)),
 +            Data::Int { group, row, scale, q } if row == kk => Weight::Int(Quant::new(rows, kk, group, scale, q)),
 +            data => Weight::F32(Packed::from_rows(&data.f32(&d), rows, kk)),
-         };
+@@ -194,1 +229,1 @@
 -        Linear { w, b }
 +        Ok(Linear { w, b })
-     }
- }
- 
-@@ -218,8 +253,8 @@ struct BiasNorm {
- }
- 
- impl BiasNorm {
+@@ -221,2 +256,2 @@
 -    fn load(w: &mut Tensors, k: &str) -> BiasNorm {
 -        BiasNorm { bias: w.vec(&alloc::format!("{k}.bias")), scale: exp(w.scalar(&alloc::format!("{k}.log_scale"))) }
 +    fn load(w: &mut Tensors, k: &str, dim: usize) -> R<BiasNorm> {
 +        Ok(BiasNorm { bias: w.vec(&alloc::format!("{k}.bias"), dim)?, scale: exp(w.scalar(&alloc::format!("{k}.log_scale"))?) })
-     }
-     fn apply(&self, x: &mut [f32]) {
-         let d = self.bias.len();
-@@ -736,18 +771,23 @@ fn gelu(x: &mut [f32]) {
- }
- 
- impl Head {
+@@ -739,3 +774,4 @@
 -    fn load(w: &mut Tensors) -> Option<Head> {
 -        if !w.t.contains_key("eou_head.e.0.weight") {
 -            return None;
@@ -424,7 +267,7 @@ diff --git a/src/model.rs b/src/model.rs
 +    fn load(w: &mut Tensors, enc_dim: usize, dec_dim: usize) -> R<Option<Head>> {
 +        if !w.has("eou_head.e.0.weight") {
 +            return Ok(None);
-         }
+@@ -743,8 +779,12 @@
 -        Some(Head {
 -            e: w.linear("eou_head.e.0", true),
 -            pos: w.vec("eou_head.pos"),
@@ -445,18 +288,11 @@ diff --git a/src/model.rs b/src/model.rs
 +            d,
 +            out0,
 +        }))
-     }
- 
-     /// enc: HEAD_K x 512 right-aligned (the first HEAD_K - valid rows unused), dec: decoder output before the joiner.
-@@ -858,152 +898,228 @@ fn max_symbols() -> usize {
- }
- 
- impl Model {
+@@ -860,0 +901,3 @@
 +    /// The recognizer from its .tzf file. Every shape the model runs with is checked here against the settings and
 +    /// the other tensors, so a corrupted file or one for another version of the library is an error, never a crash
 +    /// later.
-     pub fn from_bytes(b: &[u8]) -> Result<Model, &'static str> {
-         let mut w = Tensors::parse(b)?;
+@@ -863,3 +906,6 @@
 -        let ns = w.c("n_stacks");
 -        let pos_dim = w.c("pos_dim");
 -        let mut stacks = Vec::new();
@@ -466,7 +302,7 @@ diff --git a/src/model.rs b/src/model.rs
 +        let chunk = w.c("chunk", 1, 512)?;
 +        let context = w.c("context", 1, 16)?;
 +        let mut stacks: Vec<Stack> = Vec::new();
-         for s in 0..ns {
+@@ -867,3 +913,10 @@
 -            let g = |k: &str| w.c(&format!("{k}.{s}"));
 -            let (dim, nl, ds, heads, qd, pd, kernel) =
 -                (g("encoder_dim"), g("num_encoder_layers"), g("downsampling_factor"), g("num_heads"), g("query_head_dim"), g("pos_head_dim"), g("cnn_module_kernel"));
@@ -480,11 +316,10 @@ diff --git a/src/model.rs b/src/model.rs
 +            let kernel = g(&w, "cnn_module_kernel", 1, 255)?;
 +            let half = kernel / 2 + 1;
 +            let hid = 3 * dim / 4;
-             let base = if ds == 1 { format!("encoder.encoders.{s}") } else { format!("encoder.encoders.{s}.encoder") };
+@@ -871,1 +924,1 @@
 -            let mut layers = Vec::new();
 +            let mut layers: Vec<Layer> = Vec::new();
-             for l in 0..nl {
-                 let p = format!("{base}.layers.{l}");
+@@ -874,13 +927,46 @@
 -                let ff = |w: &mut Tensors, n: &str| FeedForward { inp: w.linear(&format!("{p}.{n}.in_proj"), true), out: w.linear(&format!("{p}.{n}.out_proj"), true) };
 -                let conv = |w: &mut Tensors, n: &str| Conv {
 -                    inp: w.linear(&format!("{p}.{n}.in_proj"), true),
@@ -544,7 +379,7 @@ diff --git a/src/model.rs b/src/model.rs
 +                        inp: w.linear(&format!("{p}.nonlin_attention.in_proj"), true, Some(3 * hid), dim)?,
 +                        out: w.linear(&format!("{p}.nonlin_attention.out_proj"), true, Some(dim), hid)?,
 +                        hid,
-                     },
+@@ -888,3 +974,7 @@
 -                    out: w.linear(&format!("{p}.{n}.out_proj"), true),
 -                    dim,
 -                    kernel,
@@ -555,7 +390,7 @@ diff --git a/src/model.rs b/src/model.rs
 +                    norm: BiasNorm::load(&mut w, &format!("{p}.norm"), dim)?,
 +                    bypass: w.vec(&format!("{p}.bypass.bypass_scale"), dim)?,
 +                    bypass_mid: w.vec(&format!("{p}.bypass_mid.bypass_scale"), dim)?,
-                 };
+@@ -892,15 +982,7 @@
 -                let sa = |w: &mut Tensors, n: &str| SelfAttn { inp: w.linear(&format!("{p}.{n}.in_proj"), true), out: w.linear(&format!("{p}.{n}.out_proj"), true), heads };
 -                layers.push(Layer {
 -                    attn: AttnWeights { in_proj: w.linear(&format!("{p}.self_attn_weights.in_proj"), true), pos: w.linear(&format!("{p}.self_attn_weights.linear_pos"), false), heads, qd, pd },
@@ -578,38 +413,30 @@ diff --git a/src/model.rs b/src/model.rs
 +                    }
 +                }
 +                layers.push(layer);
-             }
-             let (down, combine) = if ds == 1 {
-                 (vec![], vec![])
-             } else {
+@@ -911,1 +993,1 @@
 -                (softmax(&w.vec(&format!("encoder.encoders.{s}.downsample.bias"))), w.vec(&format!("encoder.encoders.{s}.out_combiner.bypass_scale")))
 +                (softmax(&w.vec(&format!("encoder.encoders.{s}.downsample.bias"), ds)?), w.vec(&format!("encoder.encoders.{s}.out_combiner.bypass_scale"), dim)?)
-             };
-             stacks.push(Stack { layers, dim, ds, down, combine });
-         }
+@@ -915,1 +997,3 @@
 -        let out_down = softmax(&w.vec("encoder.downsample_output.bias"));
 +        let d0 = stacks[0].dim;
 +        let enc_dim = stacks.iter().map(|s| s.dim).max().unwrap_or(d0); // the full-dim output (`encode`)
 +        let out_down = softmax(&w.vec_in("encoder.downsample_output.bias", 1, 64)?);
-         // front end: im2col weights stay PyTorch (cout, cin*9); `out` takes (f, c) instead of (c, f)
+@@ -917,1 +1001,5 @@
 -        let (od, ow) = w.get("encoder_embed.out.weight");
 +        let (od, ow) = w.get("encoder_embed.out.weight")?;
 +        if od.first() != Some(&d0) || ow.len() != d0 * FW * C3 {
 +            return Err(SHAPE);
 +        }
 +        let ok = FW * C3;
-         let mut ow2 = vec![0.0; ow.len()];
+@@ -919,1 +1007,1 @@
 -        for n in 0..od[0] {
 +        for n in 0..d0 {
-             for c in 0..C3 {
-                 for f in 0..FW {
+@@ -922,1 +1010,1 @@
 -                    ow2[n * od[1] + f * C3 + c] = ow[n * od[1] + c * FW + f];
 +                    ow2[n * ok + f * C3 + c] = ow[n * ok + c * FW + f];
-                 }
-             }
-         }
+@@ -925,0 +1014,1 @@
 +        let pw1 = w.linear("encoder_embed.convnext.pointwise_conv1", true, None, C3)?;
-         let embed = Embed {
+@@ -927,9 +1016,9 @@
 -            c0: w.linear("encoder_embed.conv.0", true),
 -            c1: w.linear("encoder_embed.conv.4", true),
 -            c2: w.linear("encoder_embed.conv.7", true),
@@ -628,28 +455,18 @@ diff --git a/src/model.rs b/src/model.rs
 +            pw1,
 +            out: Linear { w: Weight::F32(Packed::from_rows(&ow2, d0, ok)), b: Some(w.vec("encoder_embed.out.bias", d0)?) },
 +            norm: BiasNorm::load(&mut w, "encoder_embed.out_norm", d0)?,
-         };
-         use crate::Lang;
-         // the language set: "lang.K" = Lang index of the K-th language (files from en-ru-uz on); older files by its size
+@@ -939,1 +1028,1 @@
 -        let n = w.c("n_langs");
 +        let n = w.c("n_langs", 1, Lang::ALL.len())?;
-         let langs = if w.cfg.contains_key("lang.0") {
-             let mut v = alloc::vec::Vec::new();
-             for k in 0..n {
+@@ -943,2 +1032,2 @@
 -                let i = *w.cfg.get(&alloc::format!("lang.{k}")).ok_or("missing language code")? as usize;
 -                v.push(*Lang::ALL.get(i).ok_or("unknown language code")?);
 +                let i = w.c(&alloc::format!("lang.{k}"), 0, Lang::ALL.len() - 1)?;
 +                v.push(Lang::ALL[i]);
-             }
-             v
-         } else {
-             match n {
-                 3 => alloc::vec![Lang::En, Lang::Ru, Lang::Uk],
-                 4 => alloc::vec![Lang::En, Lang::Es, Lang::It, Lang::Pt],
+@@ -951,1 +1040,1 @@
 -                _ => return Err("unknown language set"),
 +                _ => return Err("model file: unknown language set"),
-             }
-         };
+@@ -954,7 +1043,25 @@
 -        let le = w.vec("lang_embed.weight");
 -        let d0 = stacks[0].dim;
 -        let lang_vec = (0..langs.len()).map(|k| le[k * d0..(k + 1) * d0].to_vec()).collect();
@@ -682,23 +499,16 @@ diff --git a/src/model.rs b/src/model.rs
 +        let jb = w.vec("joiner.output_linear.bias", vocab)?;
 +        let (shared, size) = (shared as u32, size as u32);
 +        let out = (0..n as u32)
-             .map(|k| {
-                 // shared block + English; ґ pieces in the shared block (reserved ids, tok_dir/extra.json) only for Ukrainian
-                 let uk_only = |i: u32| i < shared && w.pieces.get(i as usize).is_some_and(|p| p.contains('ґ') || p.contains('Ґ'));
-                 let mut ids: Vec<u32> = (0..shared + size).filter(|&i| langs[k as usize] == Lang::Uk || !uk_only(i)).collect();
-                 if k != 0 {
-                     ids.extend(shared + k * size..shared + (k + 1) * size);
-                 }
+@@ -968,1 +1075,1 @@
 -                let mut rows = Vec::with_capacity(ids.len() * jd[1]);
 +                let mut rows = Vec::with_capacity(ids.len() * jdim);
-                 for &i in &ids {
+@@ -970,1 +1077,1 @@
 -                    rows.extend_from_slice(&jw[i as usize * jd[1]..(i as usize + 1) * jd[1]]);
 +                    rows.extend_from_slice(&jw[i as usize * jdim..(i as usize + 1) * jdim]);
-                 }
-                 let b = ids.iter().map(|&i| jb[i as usize]).collect();
+@@ -973,1 +1080,1 @@
 -                (Linear { w: Weight::F32(Packed::from_rows(&rows, ids.len(), jd[1])), b: Some(b) }, ids)
 +                (Linear { w: Weight::F32(Packed::from_rows(&rows, ids.len(), jdim)), b: Some(b) }, ids)
-             })
+@@ -975,3 +1082,9 @@
 -            .collect();
 -        let joiner = Joiner { enc: w.linear("joiner.encoder_proj", true), dec: w.linear("joiner.decoder_proj", true), out };
 -        let dur = if w.has("joiner.duration_linear.weight") { Some(w.linear("joiner.duration_linear", true)) } else { None };
@@ -711,14 +521,14 @@ diff --git a/src/model.rs b/src/model.rs
 +        if dur.as_ref().is_some_and(|d| d.n() < 2) {
 +            return Err(SHAPE);
 +        }
-         let lstm = if w.has("decoder.lstm.weight_ih_l0") {
+@@ -979,5 +1092,1 @@
 -            let mut ih = w.linear_named("decoder.lstm.weight_ih_l0", None);
 -            let (b1, b2) = (w.vec("decoder.lstm.bias_ih_l0"), w.vec("decoder.lstm.bias_hh_l0"));
 -            ih.b = Some(b1.iter().zip(&b2).map(|(a, b)| a + b).collect());
 -            let hh = w.linear_named("decoder.lstm.weight_hh_l0", None);
 -            let proj = w.linear_named("decoder.lstm_proj.weight", None);
 +            let b2 = w.vec_in("decoder.lstm.bias_hh_l0", 4, 1 << 16)?;
-             let hidden = b2.len() / 4;
+@@ -985,1 +1094,9 @@
 -            Some(Lstm { ih, hh, proj, gate: w.scalar("decoder.lstm_gate_m.g"), hidden })
 +            if b2.len() % 4 != 0 {
 +                return Err(SHAPE);
@@ -729,166 +539,73 @@ diff --git a/src/model.rs b/src/model.rs
 +            let hh = w.linear_named("decoder.lstm.weight_hh_l0", None, Some(4 * hidden), hidden)?;
 +            let proj = w.linear_named("decoder.lstm_proj.weight", None, Some(dec_dim), hidden)?;
 +            Some(Lstm { ih, hh, proj, gate: w.scalar("decoder.lstm_gate_m.g")?, hidden })
-         } else {
-             None
-         };
+@@ -989,2 +1106,1 @@
 -        let (dd, dec_emb) = w.get("decoder.embedding.weight");
 -        let head = Head::load(&mut w);
 +        let head = Head::load(&mut w, enc_dim, dec_dim)?;
-         Ok(Model {
-             head,
-             embed,
-             stacks,
-             out_down,
-             lang_vec,
-             dec_emb,
+@@ -998,3 +1114,3 @@
 -            dec_conv: w.vec("decoder.conv.weight"),
 -            dec_dim: dd[1],
 -            context: w.c("context"),
 +            dec_conv,
 +            dec_dim,
 +            context,
-             joiner,
-             lstm,
-             dur,
-             pos_dim,
+@@ -1005,2 +1121,2 @@
 -            left: w.c("left_context"),
 -            chunk: w.c("chunk"),
 +            left,
 +            chunk,
-             pieces: core::mem::take(&mut w.pieces),
-             langs,
-         })
-@@ -1209,7 +1325,7 @@ impl Model {
-                 }
-             }
-             let n = beam.min(cand.len());
+@@ -1212,1 +1328,1 @@
 -            cand.select_nth_unstable_by(n - 1, |a, b| b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal));
 +            cand.select_nth_unstable_by(n - 1, |a, b| b.0.total_cmp(&a.0));
-             cand.truncate(n);
-             let mut next: Vec<Hyp> = Vec::with_capacity(n);
-             for &(score, hi, k, lp) in &cand {
-@@ -1264,7 +1380,7 @@ impl Model {
-                 if cur.is_empty() {
-                     break;
-                 }
+@@ -1267,1 +1383,1 @@
 -                cur.sort_by(|a, b| b.logp.partial_cmp(&a.logp).unwrap_or(core::cmp::Ordering::Equal));
 +                cur.sort_by(|a, b| b.logp.total_cmp(&a.logp));
-                 cur.truncate(beam);
-                 {  // decoder step for the survivors only, as one batch
-                     let pend: Vec<u32> = cur.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id).collect();
-@@ -1284,7 +1400,7 @@ impl Model {
-                     let mut cand: Vec<(f32, usize, usize)> = Vec::new();
-                     let mut order: Vec<usize> = (0..lt.len()).collect();
-                     let kk = beam.min(order.len());
+@@ -1287,1 +1403,1 @@
 -                    order.select_nth_unstable_by(kk - 1, |a, b| lt[*b].partial_cmp(&lt[*a]).unwrap_or(core::cmp::Ordering::Equal));
 +                    order.select_nth_unstable_by(kk - 1, |a, b| lt[*b].total_cmp(&lt[*a]));
-                     for &k in &order[..kk] {
-                         for (d, &l) in ld.iter().enumerate() {
-                             if ids[k] == 0 && d == 0 {
-@@ -1294,7 +1410,7 @@ impl Model {
-                         }
-                     }
-                     let n = beam.min(cand.len());
+@@ -1297,1 +1413,1 @@
 -                    cand.select_nth_unstable_by(n - 1, |a, b| b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal));
 +                    cand.select_nth_unstable_by(n - 1, |a, b| b.0.total_cmp(&a.0));
-                     for &(score, k, d) in &cand[..n] {
-                         let id = ids[k];
-                         let mut nh = hy.clone();
-@@ -1331,7 +1447,7 @@ impl Model {
-     }
- 
-     fn best(hyps: &[Hyp]) -> Vec<Token> {
+@@ -1334,1 +1450,1 @@
 -        hyps.iter().max_by(|a, b| a.logp.partial_cmp(&b.logp).unwrap_or(core::cmp::Ordering::Equal)).map(|h| h.toks.clone()).unwrap_or_default()
 +        hyps.iter().max_by(|a, b| a.logp.total_cmp(&b.logp)).map(|h| h.toks.clone()).unwrap_or_default()
-     }
- 
-     /// TDT greedy (tdt_decode.py): after a token or blank the frame pointer moves on by the predicted duration (a blank
 diff --git a/src/onnx.rs b/src/onnx.rs
-@@ -41,7 +41,7 @@ impl Graph {
-         for f in Fields(b) {
-             let (num, v) = f?;
-             if num == 7 {
+@@ -44,1 +44,1 @@
 -                g.graph(v.bytes()?)?;
 +                g.graph(v.bytes()?, 0)?;
-                 found = true;
-             }
-         }
-@@ -55,11 +55,15 @@ impl Graph {
-         self.tensors.get(name).ok_or("ONNX model: a weight is missing")
-     }
- 
+@@ -58,1 +58,5 @@
 -    fn graph(&mut self, b: &[u8]) -> Result<(), &'static str> {
 +    /// `depth`: how deep in subgraphs (bounded, so a crafted file cannot exhaust the stack).
 +    fn graph(&mut self, b: &[u8], depth: usize) -> Result<(), &'static str> {
 +        if depth > 8 {
 +            return Err("ONNX model: subgraphs nested too deep");
 +        }
-         for f in Fields(b) {
-             let (num, v) = f?;
-             match num {
+@@ -62,1 +66,1 @@
 -                1 => self.node(v.bytes()?)?,
 +                1 => self.node(v.bytes()?, depth)?,
-                 5 => {
-                     let (name, t) = tensor(v.bytes()?)?;
-                     self.tensors.insert(name, t);
-@@ -71,7 +75,7 @@ impl Graph {
-     }
- 
-     /// NodeProto (output 2, op_type 4, attribute 5): a Constant's value, and the tensors of subgraphs (If branches).
+@@ -74,1 +78,1 @@
 -    fn node(&mut self, b: &[u8]) -> Result<(), &'static str> {
 +    fn node(&mut self, b: &[u8], depth: usize) -> Result<(), &'static str> {
-         let (mut op, mut output, mut value) = (String::new(), None, None);
-         for f in Fields(b) {
-             let (num, v) = f?;
-@@ -84,7 +88,7 @@ impl Graph {
-                         let (an, av) = a?;
-                         match an {
-                             5 => value = Some(tensor(av.bytes()?)?.1),
+@@ -87,1 +91,1 @@
 -                            6 => self.graph(av.bytes()?)?,
 +                            6 => self.graph(av.bytes()?, depth + 1)?,
-                             _ => {}
-                         }
-                     }
-@@ -109,7 +113,9 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), &'static str> {
-             1 => {
-                 let mut d = Vec::new();
-                 v.ints(&mut d)?;
+@@ -112,1 +116,3 @@
 -                dims.extend(d.into_iter().map(|x| x as usize));
 +                for x in d {
 +                    dims.push(usize::try_from(x).map_err(|_| "ONNX model: negative tensor size")?);
 +                }
-             }
-             2 => ty = v.int()?,
-             4 => v.floats(&mut floats)?,
-@@ -120,7 +126,7 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), &'static str> {
-             _ => {}
-         }
-     }
+@@ -123,1 +129,1 @@
 -    let n: usize = dims.iter().product();
 +    let n = dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d)).ok_or("ONNX model: tensor too large")?;
-     let le4 = |c: &[u8]| [c[0], c[1], c[2], c[3]];
-     let data = match ty {
-         1 if !raw.is_empty() => Data::F32(raw.chunks_exact(4).map(|c| f32::from_le_bytes(le4(c))).collect()),
-@@ -235,11 +241,11 @@ impl<'a> Iterator for Fields<'a> {
-             let v = match key & 7 {
-                 0 => Value::Varint(varint(b, &mut p)?),
-                 1 => {
+@@ -238,1 +244,1 @@
 -                    p += 8;
 +                    p = p.checked_add(8).filter(|&e| e <= b.len()).ok_or("ONNX model: truncated")?;
-                     Value::Fixed64
-                 }
-                 2 => {
+@@ -242,1 +248,1 @@
 -                    let n = varint(b, &mut p)? as usize;
 +                    let n = usize::try_from(varint(b, &mut p)?).map_err(|_| "ONNX model: truncated")?;
-                     let end = p.checked_add(n).filter(|&e| e <= b.len()).ok_or("ONNX model: truncated")?;
-                     let s = &b[p..end];
-                     p = end;
 diff --git a/src/vad.rs b/src/vad.rs
-@@ -61,28 +61,26 @@ impl Vad {
-             key.push_str(name);
-             Ok(g.tensor(&key).map_err(|_| "silero_vad.onnx: weights not found (Silero VAD v5 expected)")?.f32s())
-         };
+@@ -64,4 +64,6 @@
 -        let basis = w("stft.forward_basis_buffer")?;
 -        if basis.len() != 258 * 256 {
 -            return Err("silero_vad.onnx: unexpected STFT size");
@@ -899,8 +616,7 @@ diff --git a/src/vad.rs b/src/vad.rs
 +            if v.len() == n { Ok(v) } else { Err("silero_vad.onnx: a weight has an unexpected size (Silero VAD v5 expected)") }
 +        };
 +        let basis = wn("stft.forward_basis_buffer", 258 * 256)?;
-         let mut convs = Vec::new();
-         for (i, (cin, cout, stride)) in [(129, 128, 1), (128, 64, 2), (64, 64, 2), (64, 128, 1)].into_iter().enumerate() {
+@@ -70,5 +72,2 @@
 -            let wt = w(&alloc::format!("encoder.{i}.reparam_conv.weight"))?;
 -            if wt.len() != cout * cin * 3 {
 -                return Err("silero_vad.onnx: unexpected encoder size");
@@ -908,22 +624,17 @@ diff --git a/src/vad.rs b/src/vad.rs
 -            convs.push(Conv { w: Packed::from_rows(&wt, cout, cin * 3), b: w(&alloc::format!("encoder.{i}.reparam_conv.bias"))?, stride });
 +            let wt = wn(&alloc::format!("encoder.{i}.reparam_conv.weight"), cout * cin * 3)?;
 +            convs.push(Conv { w: Packed::from_rows(&wt, cout, cin * 3), b: wn(&alloc::format!("encoder.{i}.reparam_conv.bias"), cout)?, stride });
-         }
+@@ -76,2 +75,1 @@
 -        let (bi, bh) = (w("decoder.rnn.bias_ih")?, w("decoder.rnn.bias_hh")?);
 -        let out_b = w("decoder.decoder.2.bias")?;
 +        let (bi, bh) = (wn("decoder.rnn.bias_ih", 4 * H)?, wn("decoder.rnn.bias_hh", 4 * H)?);
-         Ok(Vad {
-             basis: Packed::from_rows(&basis, 258, 256),
-             convs,
+@@ -81,2 +79,2 @@
 -            w_ih: Packed::from_rows(&w("decoder.rnn.weight_ih")?, 4 * H, H),
 -            w_hh: Packed::from_rows(&w("decoder.rnn.weight_hh")?, 4 * H, H),
 +            w_ih: Packed::from_rows(&wn("decoder.rnn.weight_ih", 4 * H * H)?, 4 * H, H),
 +            w_hh: Packed::from_rows(&wn("decoder.rnn.weight_hh", 4 * H * H)?, 4 * H, H),
-             b: bi.iter().zip(&bh).map(|(a, b)| a + b).collect(),
+@@ -84,2 +82,2 @@
 -            out_w: w("decoder.decoder.2.weight")?,
 -            out_b: out_b[0],
 +            out_w: wn("decoder.decoder.2.weight", H)?,
 +            out_b: wn("decoder.decoder.2.bias", 1)?[0],
-         })
-     }
- 

@@ -1,28 +1,16 @@
 diff --git a/Telegram/Common/GiftHelper.cs b/Telegram/Common/GiftHelper.cs
-@@ -6,18 +6,182 @@
- //
- 
- using System;
+@@ -8,0 +9,2 @@
 +using System.Linq;
 +using System.Numerics;
- using System.Text;
- using System.Threading.Tasks;
+@@ -10,0 +13,4 @@
 +using Telegram.Collections;
 +using Telegram.Controls.Cells;
 +using Telegram.Converters;
 +using Telegram.Navigation;
- using Telegram.Navigation.Services;
- using Telegram.Services;
- using Telegram.Td.Api;
- using Telegram.Views.Popups;
+@@ -14,0 +21,2 @@
 +using Telegram.Views.Premium.Popups;
 +using Windows.UI.Xaml;
- using Windows.UI.Xaml.Controls;
- 
- namespace Telegram.Common
- {
-     public static class GiftHelper
-     {
+@@ -20,0 +29,156 @@
 +        private const long NanogramsPerGram = 1_000_000_000;
 +
 +        private static readonly BigInteger UnitsPerCent = BigInteger.Pow(10, WalletHelper.CurrencyDecimals - 2);
@@ -179,39 +167,18 @@ diff --git a/Telegram/Common/GiftHelper.cs b/Telegram/Common/GiftHelper.cs
 +            }
 +        }
 +
-         /// <summary>
-         /// Takes an upgraded gift to the TON blockchain: into the current user's wallet when there
-         /// can be one, through Fragment otherwise.
-@@ -30,9 +194,9 @@ public static async void Export(IClientService clientService, INavigationService
-             }
- 
-             var now = DateTime.Now.ToUnixTimeSeconds();
+@@ -33,1 +197,1 @@
 -            if (now < gift.ExportDate)
 +            if (now < gift.MintDate)
-             {
+@@ -35,1 +199,1 @@
 -                var days = (int)Math.Ceiling((gift.ExportDate - now) / 86400d);
 +                var days = (int)Math.Ceiling((gift.MintDate - now) / 86400d);
-                 await navigation.ShowPopupAsync(Locale.Declension(Strings.R.Gift2ExportTONUnlocksAlertText, days), Strings.Gift2ExportTONUnlocksAlertTitle, Strings.OK);
-                 return;
-             }
-@@ -78,7 +242,7 @@ public static async void Export(IClientService clientService, INavigationService
- 
-             if (wallet)
-             {
+@@ -81,1 +245,1 @@
 -                var response = await clientService.SendAsync(new WithdrawUpgradedGift(gift.ReceivedGiftId, keepOnProfile));
 +                var response = await clientService.SendAsync(new MintGift(gift.ReceivedGiftId, keepOnProfile));
-                 if (response is Ok)
-                 {
-                     // Kept on the profile, it is still among the received gifts.
-@@ -96,7 +260,7 @@ public static async void Export(IClientService clientService, INavigationService
-             }
-             else
-             {
+@@ -99,1 +263,1 @@
 -                var response = await clientService.SendAsync(new GetUpgradedGiftWithdrawalUrl(gift.ReceivedGiftId));
 +                var response = await clientService.SendAsync(new GetGiftMintingUrl(gift.ReceivedGiftId));
-                 if (response is HttpUrl httpUrl)
-                 {
-                     MessageHelper.OpenUrl(null, null, httpUrl.Url);
 diff --git a/Telegram/Common/GiftOnChainHelper.cs b/Telegram/Common/GiftOnChainHelper.cs
 @@ -0,0 +1,1188 @@
 +//
@@ -1403,28 +1370,13 @@ diff --git a/Telegram/Common/GiftOnChainHelper.cs b/Telegram/Common/GiftOnChainH
 +    }
 +}
 diff --git a/Telegram/Common/MessageHelper.cs b/Telegram/Common/MessageHelper.cs
-@@ -35,6 +35,7 @@
- using Telegram.Views.Premium.Popups;
- using Telegram.Views.Settings;
- using Telegram.Views.Stars.Popups;
+@@ -37,0 +38,1 @@
 +using Telegram.Views.Wallet;
- using Telegram.Views.Wallet.Popups;
- using Windows.ApplicationModel.DataTransfer;
- using Windows.Foundation;
-@@ -714,6 +715,9 @@ public static void OpenTelegramUrl(IClientService clientService, INavigationServ
-                 case InternalLinkTypeBotAddToChannel botAddToChannel:
-                     NavigateToBotAddToChannel(clientService, navigation, botAddToChannel.BotUsername, botAddToChannel.AdministratorRights);
-                     break;
+@@ -716,0 +718,3 @@
 +                case InternalLinkTypeBotInvite botInvite:
 +                    NavigateToBotInvite(clientService, navigation, botInvite.BotUsername);
 +                    break;
-                 case InternalLinkTypeDirectMessagesChat directMessagesChat:
-                     NavigateToDirectMessagesChat(clientService, navigation, directMessagesChat.ChannelUsername);
-                     break;
-@@ -1424,6 +1428,26 @@ private static async void NavigateToBotAddToChannel(IClientService clientService
-             }
-         }
- 
+@@ -1426,0 +1431,20 @@
 +        private static async void NavigateToBotInvite(IClientService clientService, INavigationService navigation, string botUsername)
 +        {
 +            var response = await clientService.SendAsync(new SearchPublicChat(botUsername));
@@ -1445,26 +1397,14 @@ diff --git a/Telegram/Common/MessageHelper.cs b/Telegram/Common/MessageHelper.cs
 +            }
 +        }
 +
-         public static async void NavigateToGroupCall(IClientService clientService, INavigationService navigation, InputGroupCall inputGroupCall)
-         {
-             var response = await clientService.SendAsync(new GetGroupCallParticipants(inputGroupCall, 3));
-@@ -1441,7 +1465,11 @@ public static async void NavigateToGroupCall(IClientService clientService, INavi
-             }
-         }
- 
+@@ -1444,1 +1468,5 @@
 -        public static async void NavigateToUpgradedGift(IClientService clientService, INavigationService navigation, string name)
 +        /// <summary>
 +        /// Opens the gift sheet for <paramref name="name"/>; for a <paramref name="collectible"/> in the
 +        /// wallet, with the wallet's actions on it.
 +        /// </summary>
 +        public static async void NavigateToUpgradedGift(IClientService clientService, INavigationService navigation, string name, TonNft collectible = null, IWalletCollectibleHost host = null)
-         {
-             var response = await clientService.SendAsync(new GetUpgradedGift(name));
-             if (response is UpgradedGift { IsBurned: true } || response is Error { Message: "STARGIFT_ALREADY_BURNED" })
-@@ -1450,10 +1478,14 @@ public static async void NavigateToUpgradedGift(IClientService clientService, IN
-             }
-             else if (response is UpgradedGift gift)
-             {
+@@ -1453,2 +1481,6 @@
 -                var text = gift.OriginalDetails?.Text ?? string.Empty.AsFormattedText();
 -                var receivedGift = new ReceivedGift(string.Empty, null, text, 0, true, false, false, false, false, false, false, 0, new SentGiftUpgraded(gift), Array.Empty<int>(), 0, 0, false, 0, 0, 0, 0, 0, string.Empty, 0);
 +                var popup = new ReceivedGiftPopup(clientService, navigation, ReceivedGiftPopup.Wrap(gift), null, null);
@@ -1473,29 +1413,15 @@ diff --git a/Telegram/Common/MessageHelper.cs b/Telegram/Common/MessageHelper.cs
 +                {
 +                    popup.ShowAsCollectible(collectible, host);
 +                }
- 
+@@ -1456,1 +1488,1 @@
 -                navigation.ShowPopup(new ReceivedGiftPopup(clientService, navigation, receivedGift, null, null));
 +                navigation.ShowPopup(popup);
-             }
-             else
-             {
 diff --git a/Telegram/Common/WalletHelper.cs b/Telegram/Common/WalletHelper.cs
-@@ -10,9 +10,11 @@
- using System.Text;
- using System.Threading.Tasks;
- using Telegram.Controls;
+@@ -12,0 +13,1 @@
 +using Telegram.Controls.Media;
- using Telegram.Navigation.Services;
- using Telegram.Services;
- using Telegram.Services.Wallet;
+@@ -15,0 +17,1 @@
 +using Telegram.Td.Api;
- using Telegram.Views.Popups;
- using Telegram.Views.Wallet.Popups;
- using Windows.UI.Xaml;
-@@ -79,6 +81,60 @@ public static bool IsValidAddress(string address)
-             }
-         }
- 
+@@ -81,0 +84,54 @@
 +        /// <summary>
 +        /// Somewhere to send to, typed: an address, or a .ton name resolved to one. Null when the
 +        /// user cancels or what they typed leads nowhere, which has been said by then.
@@ -1550,13 +1476,7 @@ diff --git a/Telegram/Common/WalletHelper.cs b/Telegram/Common/WalletHelper.cs
 +            return new WalletRecipient(address, domain);
 +        }
 +
-         /// <summary>
-         /// An address in the 48-character form the send card has room for: a raw one is written
-         /// as the bounceable friendly address it stands for, anything else is returned as it is.
-@@ -464,6 +520,154 @@ public WalletBindOutcome(bool isBound, string password)
-             public string Password { get; }
-         }
- 
+@@ -466,0 +523,148 @@
 +        /// <summary>
 +        /// A top-up comes from a card unless the provider is the crypto one.
 +        /// </summary>
@@ -1705,100 +1625,48 @@ diff --git a/Telegram/Common/WalletHelper.cs b/Telegram/Common/WalletHelper.cs
 +            }
 +        }
 +
-         private enum BindOutcome
-         {
-             Bound,
-@@ -522,4 +726,8 @@ private static Task<ContentDialogResult> ShowMessageAsync(XamlRoot xamlRoot, str
-                 : MessagePopup.ShowAsync(xamlRoot, message, title, Strings.OK);
-         }
-     }
+@@ -524,0 +729,4 @@
 +
 +    /// <param name="Domain">The .ton name the address was resolved from, or empty: kept because it
 +    /// is what the user typed, and what the history should say the transfer went to.</param>
 +    public sealed record WalletRecipient(string Address, string Domain);
- }
 diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs b/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs
-@@ -151,7 +151,7 @@ public void UpdateGift(IClientService clientService, ReceivedGift gift)
-                     }
- 
-                     ResaleStarCountRoot.Background = new SolidColorBrush(edgeColor.Darken());
+@@ -154,1 +154,1 @@
 -                    UpdateResalePrice(upgraded.Gift.ResaleParameters);
 +                    UpdateResalePrice(upgraded.Gift);
-                 }
-                 else
-                 {
-@@ -165,12 +165,12 @@ public void UpdateGift(IClientService clientService, ReceivedGift gift)
-             }
-         }
- 
+@@ -168,1 +168,1 @@
 -        private void UpdateResalePrice(GiftResaleParameters parameters)
 +        private void UpdateResalePrice(UpgradedGift gift)
-         {
-             // The glyphs are drawn for Segoe UI's baseline, so they go inline rather than beside the text.
+@@ -171,3 +171,3 @@
 -            ResaleStarCount.Text = parameters.GramOnly
 -                ? Icons.Gram14 + " " + (parameters.GramCentCount / 100d).ToString("0.##")
 -                : Icons.Star14 + " " + parameters.StarCount.ToString("N0");
 +            ResaleStarCount.Text = GiftHelper.IsResaleInGrams(gift)
 +                ? Icons.Gram14 + " " + GiftHelper.FormatResaleGrams(gift, false)
 +                : Icons.Star14 + " " + gift.ResaleParameters.StarCount.ToString("N0");
-         }
- 
-         public void UpdateGift(IClientService clientService, SentGiftUpgraded upgraded)
-@@ -252,7 +252,7 @@ public void UpdateGift(IClientService clientService, GiftForResale gift)
- 
-             FindName(nameof(ResaleStarCountRoot));
-             ResaleStarCountRoot.Background = new SolidColorBrush(edgeColor.Darken());
+@@ -255,1 +255,1 @@
 -            UpdateResalePrice(gift.Gift.ResaleParameters);
 +            UpdateResalePrice(gift.Gift);
- 
-             Ribbon.Visibility = Visibility.Visible;
-             Ribbon.Text = string.Format("#{0:N0}", gift.Gift.Number);
 diff --git a/Telegram/Controls/Cells/WalletTransactionCell.xaml.cs b/Telegram/Controls/Cells/WalletTransactionCell.xaml.cs
-@@ -43,13 +43,19 @@ public WalletTransactionCell()
- 
-         public void UpdateInfo(IClientService clientService, TonWalletTransaction transaction)
-         {
+@@ -45,0 +46,6 @@
 +            if (WalletHelper.GiftMarketActivity.TryGet(transaction.Type, out var activity))
 +            {
 +                UpdateGiftMarket(clientService, transaction, activity);
 +                return;
 +            }
 +
-             var transfer = transaction.Type as TonWalletTransactionTypeTransfer;
-             var onRampDeposit = transaction.Type as TonWalletTransactionTypeOnRampDeposit;
-             var nftTransfer = transaction.Type as TonWalletTransactionTypeNftTransfer;
-             var giftTransfer = transaction.Type as TonWalletTransactionTypeTelegramGiftTransfer;
- 
-             UpdatePeer(clientService, transaction);
+@@ -52,1 +58,1 @@
 -            UpdateNft(clientService, nftTransfer?.Nft ?? giftTransfer?.Nft, nftTransfer?.IsOutgoing ?? giftTransfer?.IsOutgoing ?? false);
 +            UpdateNft(clientService, nftTransfer?.Nft ?? giftTransfer?.Nft);
- 
-             if (transfer != null)
-             {
-@@ -59,6 +65,10 @@ public void UpdateInfo(IClientService clientService, TonWalletTransaction transa
-             {
-                 UpdateAmount(onRampDeposit.Amount);
-             }
+@@ -61,0 +68,4 @@
 +            else if (nftTransfer != null || giftTransfer != null)
 +            {
 +                UpdateItems((nftTransfer?.IsOutgoing ?? giftTransfer.IsOutgoing) ? -1 : 1);
 +            }
- 
-             if (transaction.State is TonWalletTransactionStateFailed)
-             {
-@@ -70,7 +80,7 @@ public void UpdateInfo(IClientService clientService, TonWalletTransaction transa
-             }
-             else if (onRampDeposit != null)
-             {
+@@ -73,1 +83,1 @@
 -                Subtitle.Text = onRampDeposit.ProviderName;
 +                Subtitle.Text = WalletHelper.CapitalizeProvider(onRampDeposit.ProviderName);
-             }
-             else if (nftTransfer != null)
-             {
-@@ -85,6 +95,40 @@ public void UpdateInfo(IClientService clientService, TonWalletTransaction transa
-                 Subtitle.Text = Shorten(transaction.PeerAddress);
-             }
- 
+@@ -87,0 +98,34 @@
 +            UpdateDate(transaction);
 +        }
 +
@@ -1833,16 +1701,10 @@ diff --git a/Telegram/Controls/Cells/WalletTransactionCell.xaml.cs b/Telegram/Co
 +
 +        private void UpdateDate(TonWalletTransaction transaction)
 +        {
-             if (transaction.State is TonWalletTransactionStatePending)
-             {
-                 Date.Text = Strings.WalletSending;
-@@ -102,10 +146,18 @@ private void UpdatePeer(IClientService clientService, TonWalletTransaction trans
-                 Title.Text = Strings.WalletKeyUpdate;
-                 Photo.Source = ProfilePictureSourceText.GetGlyph(Icons.KeyFilled, long.MinValue);
-             }
+@@ -105,1 +149,1 @@
 -            else if (transaction.Type is TonWalletTransactionTypeOnRampDeposit)
 +            else if (transaction.Type is TonWalletTransactionTypeOnRampDeposit onRampDeposit)
-             {
+@@ -107,2 +151,10 @@
 -                Title.Text = Strings.WalletTransactionTopUp;
 -                Photo.Source = ProfilePictureSourceText.GetGlyph(Icons.PaymentFilled);
 +                if (WalletHelper.IsCryptoTopUp(onRampDeposit))
@@ -1855,63 +1717,27 @@ diff --git a/Telegram/Controls/Cells/WalletTransactionCell.xaml.cs b/Telegram/Co
 +                    Title.Text = Strings.WalletTransactionTopUp;
 +                    Photo.Source = ProfilePictureSourceText.GetGlyph(Icons.PaymentFilled);
 +                }
-             }
-             else if (transaction.Type is TonWalletTransactionTypeTelegramGiftTransfer giftTransfer)
-             {
-@@ -244,7 +296,7 @@ private void UpdateAmount(long value)
-             }
-         }
- 
+@@ -247,1 +299,1 @@
 -        private void UpdateNft(IClientService clientService, TonNft nft, bool outgoing)
 +        private void UpdateNft(IClientService clientService, TonNft nft)
-         {
-             if (nft == null)
-             {
-@@ -267,10 +319,13 @@ private void UpdateNft(IClientService clientService, TonNft nft, bool outgoing)
-             CollectibleName.Text = nft.Name;
-             CollectibleInfo.Text = Strings.WalletCollectibleGift;
-             CollectibleRoot.Visibility = Visibility.Visible;
+@@ -269,0 +322,1 @@
 +        }
- 
+@@ -271,1 +324,3 @@
 -            //var outgoing = transfer.IsOutgoing;
 +        private void UpdateItems(int items)
 +        {
 +            var outgoing = items < 0;
- 
+@@ -273,1 +328,1 @@
 -            AmountInteger.Text = string.Format("{0}{1} {2}", outgoing ? "-" : "+", Locale.Declension(Strings.R.items, 1), Icons.Gift14);
 +            AmountInteger.Text = string.Format("{0}{1} {2}", outgoing ? "-" : "+", Locale.Declension(Strings.R.items, Math.Abs(items)), Icons.Gift14);
-             AmountFraction.Text = string.Empty;
-             AmountGlyph.Text = string.Empty;
- 
 diff --git a/Telegram/Controls/Messages/MessageServiceText.cs b/Telegram/Controls/Messages/MessageServiceText.cs
-@@ -17,6 +17,7 @@
- using Telegram.Td;
- using Telegram.Td.Api;
- using Telegram.ViewModels;
+@@ -19,0 +20,1 @@
 +using Telegram.Views.Popups;
- 
- namespace Telegram.Controls.Messages
- {
-@@ -38,6 +39,7 @@ public static FormattedText GetEntities(MessageWithOwner message, bool history)
-             {
-                 MessageBasicGroupChatCreate basicGroupChatCreate => UpdateBasicGroupChatCreate(message, basicGroupChatCreate, history),
-                 MessageBotWriteAccessAllowed botWriteAccessAllowed => UpdateBotWriteAccessAllowed(message, botWriteAccessAllowed, history),
+@@ -40,0 +42,1 @@
 +                MessageBotInvite botInvite => UpdateBotInvite(message, botInvite, history),
-                 MessageChatAddMembers chatAddMembers => UpdateChatAddMembers(message, chatAddMembers, history),
-                 MessageChatAddedToCommunity chatAddedToCommunity => UpdateChatAddedToCommunity(message, chatAddedToCommunity, history),
-                 MessageChatRemovedFromCommunity chatRemovedFromCommunity => UpdateChatRemovedFromCommunity(message, chatRemovedFromCommunity, history),
-@@ -88,6 +90,7 @@ public static FormattedText GetEntities(MessageWithOwner message, bool history)
-                 MessageTonConnectRequest tonConnectRequest => UpdateTonConnectRequest(tonConnectRequest),
-                 MessageUpgradedGift upgradedGift => UpdateUpgradedGift(message, upgradedGift, history),
-                 MessageUpgradedGiftPurchaseOffer upgradedGiftPurchaseOffer => UpdateUpgradedGiftPurchaseOffer(message, upgradedGiftPurchaseOffer, history),
+@@ -90,0 +93,1 @@
 +                MessageUpgradedGiftOnChainPurchaseOffer onChainPurchaseOffer => UpdateUpgradedGiftOnChainPurchaseOffer(message, onChainPurchaseOffer, history),
-                 MessageUpgradedGiftPurchaseOfferRejected upgradedGiftPurchaseOfferRejected => UpdateUpgradedGiftPurchaseOfferRejected(message, upgradedGiftPurchaseOfferRejected, history),
-                 MessageUsersShared usersShared => UpdateUsersShared(message, usersShared, history),
-                 MessageVideoChatEnded videoChatEnded => UpdateVideoChatEnded(message, videoChatEnded, history),
-@@ -831,6 +834,16 @@ private static FormattedText UpdateBotWriteAccessAllowed(MessageWithOwner messag
-             return Strings.ActionBotAllowedWebapp.AsFormattedText();
-         }
- 
+@@ -833,0 +837,10 @@
 +        private static FormattedText UpdateBotInvite(MessageWithOwner message, MessageBotInvite botInvite, bool history)
 +        {
 +            if (message.ClientService.TryGetUser(botInvite.InviterUserId, out User inviter))
@@ -1922,39 +1748,21 @@ diff --git a/Telegram/Controls/Messages/MessageServiceText.cs b/Telegram/Control
 +            return Strings.ActionBotInviteUnknown.AsFormattedText();
 +        }
 +
-         private static FormattedText UpdateChatAddMembers(MessageWithOwner message, MessageChatAddMembers chatAddMembers, bool history)
-         {
-             try
-@@ -2058,6 +2071,12 @@ private static FormattedText UpdateTonWalletTransfer(MessageWithOwner message, M
-             {
-                 return ReplaceWithLink(string.Format(Strings.WalletActionSentGrams, amount), message.ClientService.GetUser(message.Chat));
-             }
+@@ -2060,0 +2074,6 @@
 +            else if (tonWalletTransfer.OnRampProviderName.Length > 0 && message.ChatId is 777000 or 333000 or 42777)
 +            {
 +                // Only Telegram's own accounts report top-ups; anywhere else the name is not trusted.
 +                var provider = char.ToUpper(tonWalletTransfer.OnRampProviderName[0]) + tonWalletTransfer.OnRampProviderName.Substring(1);
 +                return ClientEx.ParseMarkdown(string.Format(Strings.WalletActionReceivedGramsOnramp, amount, provider));
 +            }
-             else if (message.ClientService.TryGetUser(tonWalletTransfer.SenderUserId, out User user))
-             {
-                 return ReplaceWithLink(string.Format(Strings.WalletActionReceivedGrams, amount), user);
-@@ -2101,7 +2120,11 @@ private static FormattedText UpdateTonConnectRequest(MessageTonConnectRequest to
- 
-         private static FormattedText UpdateUpgradedGift(MessageWithOwner message, MessageUpgradedGift upgradedGift, bool history)
-         {
+@@ -2104,1 +2123,5 @@
 -            if (upgradedGift.Origin is UpgradedGiftOriginUpgrade)
 +            if (TryGetResalePrice(upgradedGift.Origin, out long starCount, out string grams, out bool offer))
 +            {
 +                return UpdateUpgradedGiftResale(message, upgradedGift, starCount, grams, offer);
 +            }
 +            else if (upgradedGift.Origin is UpgradedGiftOriginUpgrade)
-             {
-                 if (upgradedGift.ReceiverId.IsUser(message.ClientService.Options.MyId))
-                 {
-@@ -2139,6 +2162,260 @@ private static FormattedText UpdateUpgradedGift(MessageWithOwner message, Messag
-             return _emptyString;
-         }
- 
+@@ -2141,0 +2165,254 @@
 +        /// <summary>
 +        /// What a bought gift cost: a number of Stars, or Grams already written out to the last
 +        /// digit, and whether it was bought through an offer. The on-chain origins read as the
@@ -2209,9 +2017,6 @@ diff --git a/Telegram/Controls/Messages/MessageServiceText.cs b/Telegram/Control
 +            };
 +        }
 +
-         private static FormattedText UpdateUpgradedGiftPurchaseOffer(MessageWithOwner message, MessageUpgradedGiftPurchaseOffer upgradedGift, bool history)
-         {
-             if (!message.ClientService.TryGetUser(message.Chat, out User user))
 diff --git a/Telegram/Controls/Messages/Service/MessageUpgradedGiftOnChainPurchaseOfferContent.xaml.cs b/Telegram/Controls/Messages/Service/MessageUpgradedGiftOnChainPurchaseOfferContent.xaml.cs
 @@ -0,0 +1,154 @@
 +﻿//
@@ -2369,36 +2174,15 @@ diff --git a/Telegram/Controls/Messages/Service/MessageUpgradedGiftOnChainPurcha
 +    }
 +}
 diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/NotificationsService.cs
-@@ -10,6 +10,7 @@
- using System.Globalization;
- using System.IO;
- using System.Linq;
+@@ -12,0 +13,1 @@
 +using System.Security;
- using System.Threading.Tasks;
- using Telegram.Common;
- using Telegram.Controls;
-@@ -24,9 +25,6 @@
- using Windows.UI.Notifications;
- using Windows.UI.Xaml;
- using Windows.UI.Xaml.Controls;
+@@ -27,3 +27,0 @@
 -#if UNPACKAGED
 -using System.Security;
 -#endif
- 
- namespace Telegram.Services
- {
-@@ -101,7 +99,6 @@ private void Subscribe()
-         {
-             _aggregator.Subscribe<UpdateUnreadMessageCount>(this, Handle)
-                 .Subscribe<UpdateUnreadChatCount>(Handle)
+@@ -104,1 +101,0 @@
 -                .Subscribe<UpdateSuggestedActions>(Handle)
-                 .Subscribe<UpdateServiceNotification>(Handle)
-                 .Subscribe<UpdateNewOauthRequest>(Handle)
-                 .Subscribe<UpdateTermsOfService>(Handle)
-@@ -238,55 +235,14 @@ async void DeleteAccount(XamlRoot xamlRoot)
-             }
-         }
- 
+@@ -241,41 +237,0 @@
 -        public async void Handle(UpdateSuggestedActions update)
 -        {
 -            Logger.Info("UpdateSuggestedActions");
@@ -2440,31 +2224,19 @@ diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/Notif
 -            });
 -        }
 -
-         public void Handle(UpdateNewOauthRequest update)
-         {
-             // A notification even with the app in front: the request comes from another device,
-             // and nothing on screen is waiting for it.
-             var launch = string.Format(CultureInfo.InvariantCulture, "oauth={0}&amp;session={1}", Toast.ToBase64(update.Url), _clientService.SessionId);
-             var date = DateTime.UtcNow.ToString("s") + "Z";
- 
+@@ -289,1 +245,1 @@
 -            UpdateToast(Strings.BotAuthNotificationTitle, string.Format(Strings.BotAuthNotification, update.Domain, update.Location), $"{_sessionService.Id}", false, false, null, launch, null, null, null, date, false, DateTimeOffset.Now.AddSeconds(60));
 +            UpdateToast(Strings.BotAuthNotificationTitle, string.Format(Strings.BotAuthNotification, update.Domain, update.Location), $"{_sessionService.Id}", false, false, null, launch, 0, null, null, date, false, DateTimeOffset.Now.AddSeconds(60));
-         }
- 
-         public async void Handle(UpdateServiceNotification update)
-@@ -483,23 +439,29 @@ public void Handle(UpdateHavePendingNotifications update)
- 
-         public async void Handle(UpdateNotificationGroup update)
-         {
+@@ -486,1 +442,3 @@
 -            try
 +            var applicationId = Toast.ApplicationId;
 +
 +            lock (_pendingLock)
-             {
+@@ -488,2 +446,1 @@
 -                var applicationId = Toast.ApplicationId;
 -                if (applicationId != null)
 +                foreach (var removed in update.RemovedNotificationIds)
-                 {
+@@ -491,1 +448,6 @@
 -                    var history = ToastNotificationManager.History;
 +                    // A toast is shown only after a dispatch and maybe a sound lookup, so a removal
 +                    // can overtake it. Taking it out of _pending is what stops it from appearing.
@@ -2472,30 +2244,22 @@ diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/Notif
 +                    {
 +                        continue;
 +                    }
- 
+@@ -493,1 +455,5 @@
 -                    foreach (var removed in update.RemovedNotificationIds)
 +                    try
 +                    {
 +                        ToastNotificationManager.History.Remove($"{removed}", $"{_clientService.SessionId}_{update.NotificationGroupId}", applicationId);
 +                    }
 +                    catch
-                     {
+@@ -495,1 +461,1 @@
 -                        history.Remove($"{removed}", $"{_clientService.SessionId}_{update.NotificationGroupId}", applicationId);
 +                        // All the remote procedure calls must be wrapped in a try-catch block
-                     }
-                 }
-             }
+@@ -499,4 +464,0 @@
 -            catch
 -            {
 -                // All the remote procedure calls must be wrapped in a try-catch block
 -            }
- 
-             if (_suppress == true)
-             {
-@@ -524,10 +486,29 @@ public async void Handle(UpdateNotificationGroup update)
-                 return;
-             }
- 
+@@ -526,0 +489,9 @@
 +            // All of them before the first await, or a removal arriving meanwhile would miss the later ones.
 +            lock (_pendingLock)
 +            {
@@ -2505,8 +2269,7 @@ diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/Notif
 +                }
 +            }
 +
-             foreach (var notification in update.AddedNotifications)
-             {
+@@ -529,2 +500,12 @@
 -                await ProcessNotification(update.NotificationGroupId, update.NotificationSoundId, update.ChatId, notification);
 -                //_clientService.Send(new RemoveNotification(update.NotificationGroupId, notification.Id));
 +                await ProcessNotification(update.NotificationGroupId, update.Type, update.NotificationSoundId, notification);
@@ -2521,31 +2284,19 @@ diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/Notif
 +            lock (_pendingLock)
 +            {
 +                _pending.Remove(id);
-             }
-         }
- 
-@@ -542,37 +523,52 @@ public void Handle(UpdateNotification update)
-             //ProcessNotification(update.NotificationGroupId, 0, update.Notification);
-         }
- 
+@@ -545,1 +526,1 @@
 -        private async Task ProcessNotification(int group, long soundId, long chatId, Td.Api.Notification notification)
 +        private async Task ProcessNotification(int group, NotificationGroupType groupType, long soundId, Td.Api.Notification notification)
-         {
-             var time = Formatter.ToLocalTime(notification.Date);
-             if (time < DateTime.Now.AddHours(-1))
-             {
+@@ -549,0 +531,1 @@
 +                Forget(notification.Id);
-                 _clientService.Send(new RemoveNotification(group, notification.Id));
-                 return;
-             }
- 
+@@ -554,1 +536,5 @@
 -            switch (notification.Type)
 +            if (notification.Type is NotificationTypeNewMessage newMessage)
 +            {
 +                await ProcessNewMessage(group, groupType, notification.Id, newMessage.Message, newMessage.ShowPreview, time, soundId, notification.IsSilent);
 +            }
 +            else
-             {
+@@ -556,7 +542,1 @@
 -                case NotificationTypeNewCall:
 -                    break;
 -                case NotificationTypeNewMessage newMessage:
@@ -2554,20 +2305,12 @@ diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/Notif
 -                case NotificationTypeNewSecretChat:
 -                    break;
 +                Forget(notification.Id);
-             }
-         }
- 
+@@ -566,1 +546,1 @@
 -        private async Task ProcessNewMessage(int groupId, int id, Message message, DateTime date, long soundId, bool silent)
 +        private async Task ProcessNewMessage(int groupId, NotificationGroupType groupType, int id, Message message, bool showPreview, DateTime date, long soundId, bool silent)
-         {
-             var chat = _clientService.GetChat(message.ChatId);
-             if (chat == null)
-             {
-                 Logger.Info("Chat is null");
+@@ -571,0 +552,1 @@
 +                Forget(id);
-                 return;
-             }
- 
+@@ -575,1 +556,16 @@
 -            UpdateAsync(chat, message, async () =>
 +            // TDLib applies the chat's mute but not the topic's. Mentions are left alone: TDLib
 +            // already decided those by the sender's settings.
@@ -2585,96 +2328,44 @@ diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/Notif
 +            }
 +
 +            UpdateAsync(chat, message, id, async () =>
-             {
-                 var caption = GetCaption(chat, silent);
-                 var content = GetContent(chat, message);
-@@ -603,8 +599,6 @@ private async Task ProcessNewMessage(int groupId, int id, Message message, DateT
-                     }
-                 }
- 
+@@ -606,2 +601,0 @@
 -                var showPreview = _settings.Notifications.GetShowPreview(chat);
 -
-                 if (chat.Type is ChatTypeSecret || !showPreview || !_settings.Notifications.ShowName || LifetimeService.Current.Passcode.IsLockscreenRequired)
-                 {
-                     picture = string.Empty;
-@@ -622,11 +616,11 @@ private async Task ProcessNewMessage(int groupId, int id, Message message, DateT
-                     canReply = false;
-                 }
- 
+@@ -625,1 +619,1 @@
 -                UpdateToast(caption, content, $"{_sessionService.Id}", silent, silent || soundId == 0, soundFile, launch, $"{id}", $"{groupId}", picture, dateTime, canReply);
 +                UpdateToast(caption, content, $"{_sessionService.Id}", silent, silent || soundId == 0, soundFile, launch, id, $"{groupId}", picture, dateTime, canReply);
-             });
-         }
- 
+@@ -629,1 +623,1 @@
 -        private void UpdateAsync(Chat chat, Message message, Action action)
 +        private void UpdateAsync(Chat chat, Message message, int id, Action action)
-         {
-             try
-             {
-@@ -651,12 +645,14 @@ private void UpdateAsync(Chat chat, Message message, Action action)
-                         if (args.ChatId == chat.Id && args.MessageTopic.AreTheSame(message.TopicId))
-                         {
-                             Logger.Info("Topic is open");
+@@ -653,0 +648,1 @@
 +                            Forget(id);
-                             return;
-                         }
-                     }
-                     else if (service.IsChatOpen(chat.Id, true))
-                     {
-                         Logger.Info("Chat is open");
+@@ -659,0 +655,1 @@
 +                        Forget(id);
-                         return;
-                     }
- 
-@@ -669,7 +665,7 @@ private void UpdateAsync(Chat chat, Message message, Action action)
-             }
-         }
- 
+@@ -672,1 +668,1 @@
 -        private void UpdateToast(string caption, string message, string account, bool suppressPopup, bool silent, Td.Api.File soundFile, string launch, string tag, string group, string picture, string date, bool canReply, DateTimeOffset? expirationTime = null)
 +        private void UpdateToast(string caption, string message, string account, bool suppressPopup, bool silent, Td.Api.File soundFile, string launch, int notificationId, string group, string picture, string date, bool canReply, DateTimeOffset? expirationTime = null)
-         {
-             var applicationId = Toast.ApplicationId;
-             if (applicationId == null)
-@@ -692,16 +688,17 @@ private void UpdateToast(string caption, string message, string account, bool su
-                 caption = string.Format("{0} \u2b62 {1}", caption, user.FullName());
-             }
- 
+@@ -695,1 +691,2 @@
 -            xml += $"<text><![CDATA[{caption}]]></text><text><![CDATA[{message}]]></text>";
 +            // Escaped, not CDATA: a message or a title holding "]]>" would end the section early.
 +            xml += $"<text>{SecurityElement.Escape(caption)}</text><text>{SecurityElement.Escape(message)}</text>";
-             xml += "</binding></visual>";
- 
-             if (!string.IsNullOrEmpty(group) && canReply)
-             {
+@@ -700,1 +697,1 @@
 -                xml += string.Format("<actions><input id='input' type='text' placeHolderContent='{0}' /><action activationType='background' placement='contextMenu' arguments='action=markAsRead&amp;", Strings.Reply);
 +                xml += string.Format("<actions><input id='input' type='text' placeHolderContent='{0}' /><action activationType='background' placement='contextMenu' arguments='action=markAsRead&amp;", SecurityElement.Escape(Strings.Reply));
-                 xml += launch;
+@@ -702,1 +699,1 @@
 -                xml += string.Format("' content='{0}'/><action activationType='background' arguments='action=reply&amp;", Strings.MarkAsRead);
 +                xml += string.Format("' content='{0}'/><action activationType='background' arguments='action=reply&amp;", SecurityElement.Escape(Strings.MarkAsRead));
-                 xml += launch;
+@@ -704,1 +701,1 @@
 -                xml += string.Format("' hint-inputId='input' content='{0}'/></actions>", Strings.Send);
 +                xml += string.Format("' hint-inputId='input' content='{0}'/></actions>", SecurityElement.Escape(Strings.Send));
-             }
- 
-             /* Single notification with unread count:
-@@ -735,10 +732,10 @@ private void UpdateToast(string caption, string message, string account, bool su
-                 var notification = new ToastNotification(document);
-                 notification.ExpirationTime = expirationTime;
- 
+@@ -738,1 +735,1 @@
 -                if (!string.IsNullOrEmpty(tag))
 +                if (notificationId != 0)
-                 {
+@@ -740,2 +737,2 @@
 -                    notification.Tag = tag;
 -                    notification.RemoteId = tag;
 +                    notification.Tag = $"{notificationId}";
 +                    notification.RemoteId = notification.Tag;
-                 }
- 
-                 if (!string.IsNullOrEmpty(group))
-@@ -752,7 +749,17 @@ private void UpdateToast(string caption, string message, string account, bool su
-                 var suppress = suppressPopup || ticks - _lastShownToast <= 7000;
- 
-                 notification.SuppressPopup = suppress;
+@@ -755,1 +752,11 @@
 -                notifier.Show(notification);
 +
 +                lock (_pendingLock)
@@ -2687,55 +2378,34 @@ diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/Notif
 +
 +                    notifier.Show(notification);
 +                }
- 
-                 if (ticks - _lastShownToast <= 7000)
-                 {
-@@ -764,7 +771,9 @@ private void UpdateToast(string caption, string message, string account, bool su
-                     SoundEffects.Play(soundFile);
-                 }
- 
+@@ -767,1 +774,3 @@
 -                if (_lastShownToast == 0 || ticks - _lastShownToast > 7000)
 +                // Only a toast that popped up starts the window, so a silent one sent straight to
 +                // Action Center doesn't hide the next.
 +                if (!suppress)
-                 {
-                     _lastShownToast = ticks;
-                 }
-@@ -829,28 +838,53 @@ public async Task ProcessAsync(Dictionary<string, string> data)
-                     return;
-                 }
- 
+@@ -831,0 +841,2 @@
 +                var forumTopicId = data.TryGetValue("forum_topic_id", out string forum_topic_id) && int.TryParse(forum_topic_id, out int topicId) ? topicId : 0;
 +
-                 if (string.Equals(action, "reply", StringComparison.OrdinalIgnoreCase) && data.TryGetValue("input", out string text))
-                 {
-                     var messageText = text.Replace("\r\n", "\n").Replace('\v', '\n').Replace('\r', '\n');
-                     var formatted = ClientEx.ParseMarkdown(messageText);
- 
+@@ -837,1 +848,2 @@
 -                    // TODO: topic id
 +                    // TODO: the other topic kinds GetLaunch writes
 +                    var topic = forumTopicId != 0 ? new MessageTopicForum(forumTopicId) : null;
- 
-                     var replyToMessage = data.TryGetValue("msg_id", out string msg_id) && long.TryParse(msg_id, out long messageId) ? new InputMessageReplyToMessage(messageId, null, 0, string.Empty) : null;
+@@ -840,1 +852,1 @@
 -                    var response = await _clientService.SendAsync(new SendMessage(chat.Id, null, replyToMessage, new MessageSendOptions(null, false, true, 0, false, null, 0, 0, false), new InputMessageText(formatted, null, false)));
 +                    var response = await _clientService.SendAsync(new SendMessage(chat.Id, topic, replyToMessage, new MessageSendOptions(null, false, true, 0, false, null, 0, 0, false), new InputMessageText(formatted, null, false)));
- 
+@@ -842,1 +854,1 @@
 -                    if (chat.Type is ChatTypePrivate && chat.LastMessage != null)
 +                    if (chat.Type is ChatTypePrivate)
-                     {
+@@ -844,1 +856,1 @@
 -                        await _clientService.SendAsync(new ViewMessages(chat.Id, new long[] { chat.LastMessage.Id }, new MessageSourceNotification(), true));
 +                        await MarkAsReadAsync(chat, forumTopicId);
-                     }
-                 }
+@@ -847,1 +859,1 @@
 -                else if (string.Equals(action, "markasread", StringComparison.OrdinalIgnoreCase) && chat.LastMessage != null)
 +                else if (string.Equals(action, "markasread", StringComparison.OrdinalIgnoreCase))
-                 {
+@@ -849,1 +861,1 @@
 -                    await _clientService.SendAsync(new ViewMessages(chat.Id, new long[] { chat.LastMessage.Id }, new MessageSourceNotification(), true));
 +                    await MarkAsReadAsync(chat, forumTopicId);
-                 }
-             }
-         }
- 
+@@ -853,0 +866,22 @@
 +        private async Task MarkAsReadAsync(Chat chat, int forumTopicId)
 +        {
 +            // A forum is read topic by topic, so the chat's last message may sit in another topic
@@ -2758,148 +2428,68 @@ diff --git a/Telegram/Services/NotificationsService.cs b/Telegram/Services/Notif
 +            }
 +        }
 +
- 
- 
- 
 diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsService.cs
-@@ -2,7 +2,7 @@
- // <auto-generatedInfo>
- //  This code was generated by TdParseOptions (http://github.com/UnigramDev/UnigramUtils/TdParseOptions)
- // 
+@@ -5,1 +5,1 @@
 -//  Generated: 11/09/2026 12:55:29
 +//  Generated: 11/25/2026 12:13:56
- // </auto-generatedInfo>
- // --------------------------------------------------------------------------------------------------
- using System.Collections.Generic;
-@@ -25,41 +25,35 @@ public interface IOptionsService
- 
- 
-         /// <summary>
+@@ -28,1 +28,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of active stories posted by the current user
 +        /// The maximum number of active stories posted by the current user
-         /// </summary>
-         /// <value>active_story_count_max</value>
-         long ActiveStoryCountMax { get; }
- 
-         /// <summary>
+@@ -34,1 +34,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of added shareable chat folders for the current user
 +        /// The maximum number of added shareable chat folders for the current user
-         /// </summary>
-         /// <value>added_shareable_chat_folder_count_max</value>
-         long AddedShareableChatFolderCountMax { get; }
- 
-         /// <summary>
+@@ -40,1 +40,1 @@
 -        /// Since TDLib 1.8.65. The maximum number of added custom text composition styles
 +        /// The maximum number of added custom text composition styles
-         /// </summary>
-         /// <value>added_text_composition_style_count_max</value>
-         long AddedTextCompositionStyleCountMax { get; }
- 
-         /// <summary>
+@@ -46,1 +46,1 @@
 -        /// Since TDLib 1.8.41. The maximum commission that can be used for an affiliate program
 +        /// The maximum commission that can be used for an affiliate program
-         /// </summary>
-         /// <value>affiliate_program_commission_per_mille_max</value>
-         long AffiliateProgramCommissionPerMilleMax { get; }
- 
-         /// <summary>
+@@ -52,1 +52,1 @@
 -        /// Since TDLib 1.8.41. The minimum commission that can be used for an affiliate program
 +        /// The minimum commission that can be used for an affiliate program
-         /// </summary>
-         /// <value>affiliate_program_commission_per_mille_min</value>
-         long AffiliateProgramCommissionPerMilleMin { get; }
- 
+@@ -57,6 +56,0 @@
 -        /// <summary>
 -        /// TBD
 -        /// </summary>
 -        /// <value>agent_bot_ids</value>
 -        string AgentBotIds { get; }
 -
-         /// <summary>
-         /// If true, text entities will be automatically parsed in all inputMessageText objects
-         /// </summary>
-@@ -73,13 +67,13 @@ public interface IOptionsService
-         string AnimationSearchBotUsername { get; }
- 
-         /// <summary>
+@@ -76,1 +70,1 @@
 -        /// Since TDLib 1.8.24. User identifier of the Telegram Anti-Spam bot
 +        /// User identifier of the Telegram Anti-Spam bot
-         /// </summary>
-         /// <value>anti_spam_bot_user_id</value>
-         long AntiSpamBotUserId { get; }
- 
-         /// <summary>
+@@ -82,1 +76,1 @@
 -        /// TBD
 +        /// Username of a bot which can be used in inline mode for audios search
-         /// </summary>
-         /// <value>audio_search_bot_username</value>
-         string AudioSearchBotUsername { get; }
-@@ -103,37 +97,37 @@ public interface IOptionsService
-         long BasicGroupSizeMax { get; }
- 
-         /// <summary>
+@@ -106,1 +100,1 @@
 -        /// Since TDLib 1.8.24. The maximum allowed length of the current user's bio
 +        /// The maximum allowed length of the current user's bio
-         /// </summary>
-         /// <value>bio_length_max</value>
-         long BioLengthMax { get; }
- 
-         /// <summary>
+@@ -112,1 +106,1 @@
 -        /// Since TDLib 1.8.34. The maximum number of media previews that can be added for a bot
 +        /// The maximum number of media previews that can be added for a bot
-         /// </summary>
-         /// <value>bot_media_preview_count_max</value>
-         long BotMediaPreviewCountMax { get; }
- 
-         /// <summary>
+@@ -118,1 +112,1 @@
 -        /// Since TDLib 1.8.42. The maximum length of custom description for verification provided by a third-party organization
 +        /// The maximum length of custom description for verification provided by a third-party organization
-         /// </summary>
-         /// <value>bot_verification_custom_description_length_max</value>
-         long BotVerificationCustomDescriptionLengthMax { get; }
- 
-         /// <summary>
+@@ -124,1 +118,1 @@
 -        /// Since TDLib 1.8.28. The maximum number of created short chat links by a Telegram Business account
 +        /// The maximum number of created short chat links by a Telegram Business account
-         /// </summary>
-         /// <value>business_chat_link_count_max</value>
-         long BusinessChatLinkCountMax { get; }
- 
-         /// <summary>
+@@ -130,1 +124,1 @@
 -        /// Since TDLib 1.8.28. The maximum allowed length of the start page message of a Telegram Business account
 +        /// The maximum allowed length of the start page message of a Telegram Business account
-         /// </summary>
-         /// <value>business_start_page_message_length_max</value>
-         long BusinessStartPageMessageLengthMax { get; }
- 
-         /// <summary>
+@@ -136,1 +130,1 @@
 -        /// Since TDLib 1.8.28. The maximum allowed length of the start page title of a Telegram Business account
 +        /// The maximum allowed length of the start page title of a Telegram Business account
-         /// </summary>
-         /// <value>business_start_page_title_length_max</value>
-         long BusinessStartPageTitleLengthMax { get; }
-@@ -151,7 +145,7 @@ public interface IOptionsService
-         long CallPacketTimeoutMs { get; }
- 
-         /// <summary>
+@@ -154,1 +148,1 @@
 -        /// Since TDLib 1.8.48. If true, the user can accept calls from this device
 +        /// If true, the user can accept calls from this device
-         /// </summary>
-         /// <value>can_accept_calls</value>
-         bool CanAcceptCalls { get; }
-@@ -163,19 +157,31 @@ public interface IOptionsService
-         bool CanArchiveAndMuteNewChatsFromUnknownUsers { get; }
- 
-         /// <summary>
+@@ -166,1 +160,1 @@
 -        /// TBD
 +        /// If true, then the current user can buy upgraded gifts that are sold on-chain using a fixed-price sale contract
-         /// </summary>
+@@ -168,2 +162,2 @@
 -        /// <value>can_craft_from_withdrawn_first_gift</value>
 -        bool CanCraftFromWithdrawnFirstGift { get; }
 +        /// <value>can_buy_on_chain_fixed_price_gifts</value>
 +        bool CanBuyOnChainFixedPriceGifts { get; }
- 
-         /// <summary>
+@@ -172,1 +166,13 @@
 -        /// Since TDLib 1.8.46. If true, the user can enable paid messages
 +        /// If true, then the current user can buy upgraded gifts that are sold on-chain on Fragment
 +        /// </summary>
@@ -2914,27 +2504,13 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +
 +        /// <summary>
 +        /// If true, the user can enable paid messages
-         /// </summary>
-         /// <value>can_enable_paid_messages</value>
-         bool CanEnablePaidMessages { get; }
- 
-         /// <summary>
+@@ -178,1 +184,1 @@
 -        /// Since TDLib 1.8.34. If true, Telegram Stars can be gifted to other users
 +        /// If true, Telegram Stars can be gifted to other users
-         /// </summary>
-         /// <value>can_gift_stars</value>
-         bool CanGiftStars { get; }
-@@ -187,37 +193,43 @@ public interface IOptionsService
-         bool CanIgnoreSensitiveContentRestrictions { get; }
- 
-         /// <summary>
+@@ -190,1 +196,1 @@
 -        /// Since TDLib 1.8.34. If true, the current weather must be preloaded before adding the media area to the story. Otherwise, weather must be loaded only after the user has chosen weather media area.
 +        /// If true, the current weather must be preloaded before adding the media area to the story. Otherwise, weather must be loaded only after the user has chosen weather media area.
-         /// </summary>
-         /// <value>can_preload_weather</value>
-         bool CanPreloadWeather { get; }
- 
-         /// <summary>
+@@ -196,1 +202,7 @@
 -        /// Since TDLib 1.8.28. If true, then the current user can change privacy settings for new chats
 +        /// If true, then the current user can recognize speech in audio files without the speech recognition trial
 +        /// </summary>
@@ -2943,301 +2519,128 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +
 +        /// <summary>
 +        /// If true, then the current user can change privacy settings for new chats
-         /// </summary>
-         /// <value>can_set_new_chat_privacy_settings</value>
-         bool CanSetNewChatPrivacySettings { get; }
- 
-         /// <summary>
+@@ -202,1 +214,1 @@
 -        /// Since TDLib 1.8.59. If true, then passkey can be used to log in and new passkeys can be added
 +        /// If true, then passkey can be used to log in and new passkeys can be added
-         /// </summary>
-         /// <value>can_use_login_passkey</value>
-         bool CanUseLoginPasskey { get; }
- 
-         /// <summary>
+@@ -208,1 +220,1 @@
 -        /// Since TDLib 1.8.24. If true, then the current user can use text entities in story captions
 +        /// If true, then the current user can use text entities in story captions
-         /// </summary>
-         /// <value>can_use_text_entities_in_story_caption</value>
-         bool CanUseTextEntitiesInStoryCaption { get; }
- 
-         /// <summary>
+@@ -214,1 +226,1 @@
 -        /// Since TDLib 1.8.68. If true, then the current user can use TON Wallet
 +        /// If true, then the current user can use TON Wallet
-         /// </summary>
-         /// <value>can_use_ton_wallet</value>
-         bool CanUseTonWallet { get; }
- 
-         /// <summary>
+@@ -220,1 +232,1 @@
 -        /// Since TDLib 1.8.28. If true, then revenue from sponsored messages in chats can be withdrawn
 +        /// If true, then revenue from sponsored messages in chats can be withdrawn
-         /// </summary>
-         /// <value>can_withdraw_chat_revenue</value>
-         bool CanWithdrawChatRevenue { get; }
-@@ -229,79 +241,79 @@ public interface IOptionsService
-         long ChannelBotUserId { get; }
- 
-         /// <summary>
+@@ -232,1 +244,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of manually chosen reactions for a chat
 +        /// The maximum number of manually chosen reactions for a chat
-         /// </summary>
-         /// <value>chat_available_reaction_count_max</value>
-         long ChatAvailableReactionCountMax { get; }
- 
-         /// <summary>
+@@ -238,1 +250,1 @@
 -        /// Since TDLib 1.8.24. The maximum boost level available to a chat
 +        /// The maximum boost level available to a chat
-         /// </summary>
-         /// <value>chat_boost_level_max</value>
-         long ChatBoostLevelMax { get; }
- 
-         /// <summary>
+@@ -244,1 +256,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of always included or excluded chats in a chat folder for the current user
 +        /// The maximum number of always included or excluded chats in a chat folder for the current user
-         /// </summary>
-         /// <value>chat_folder_chosen_chat_count_max</value>
-         long ChatFolderChosenChatCountMax { get; }
- 
-         /// <summary>
+@@ -250,1 +262,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of chat folders that the current user can have
 +        /// The maximum number of chat folders that the current user can have
-         /// </summary>
-         /// <value>chat_folder_count_max</value>
-         long ChatFolderCountMax { get; }
- 
-         /// <summary>
+@@ -256,1 +268,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of shareable chat folders with owned invite links
 +        /// The maximum number of shareable chat folders with owned invite links
-         /// </summary>
-         /// <value>chat_folder_invite_link_count_max</value>
-         long ChatFolderInviteLinkCountMax { get; }
- 
-         /// <summary>
+@@ -262,1 +274,1 @@
 -        /// Since TDLib 1.8.24. The minimum interval between calls to getChatFolderNewChats in shareable chat folders
 +        /// The minimum interval between calls to getChatFolderNewChats in shareable chat folders
-         /// </summary>
-         /// <value>chat_folder_new_chats_update_period</value>
-         long ChatFolderNewChatsUpdatePeriod { get; }
- 
-         /// <summary>
+@@ -268,1 +280,1 @@
 -        /// Since TDLib 1.8.51. The maximum number of tasks in a checklist
 +        /// The maximum number of tasks in a checklist
-         /// </summary>
-         /// <value>checklist_task_count_max</value>
-         long ChecklistTaskCountMax { get; }
- 
-         /// <summary>
+@@ -274,1 +286,1 @@
 -        /// Since TDLib 1.8.51. The maximum length of text of a task in a checklist
 +        /// The maximum length of text of a task in a checklist
-         /// </summary>
-         /// <value>checklist_task_text_length_max</value>
-         long ChecklistTaskTextLengthMax { get; }
- 
-         /// <summary>
+@@ -280,1 +292,1 @@
 -        /// Since TDLib 1.8.51. The maximum length of title of a checklist
 +        /// The maximum length of title of a checklist
-         /// </summary>
-         /// <value>checklist_title_length_max</value>
-         long ChecklistTitleLengthMax { get; }
- 
-         /// <summary>
+@@ -286,1 +298,1 @@
 -        /// Since TDLib 1.8.24. If known, the hash of the source code commit that was used to build TDLib. Can be received synchronously.
 +        /// If known, the hash of the source code commit that was used to build TDLib. Can be received synchronously.
-         /// </summary>
-         /// <value>commit_hash</value>
-         string CommitHash { get; }
- 
-         /// <summary>
+@@ -292,1 +304,1 @@
 -        /// Since TDLib 1.8.67. The maximum number of bots that can be added to a community
 +        /// The maximum number of bots that can be added to a community
-         /// </summary>
-         /// <value>community_bot_count_max</value>
-         long CommunityBotCountMax { get; }
- 
-         /// <summary>
+@@ -298,1 +310,1 @@
 -        /// Since TDLib 1.8.67. The maximum number of supergroups and channels that can be added to a community
 +        /// The maximum number of supergroups and channels that can be added to a community
-         /// </summary>
-         /// <value>community_chat_count_max</value>
-         long CommunityChatCountMax { get; }
- 
-         /// <summary>
+@@ -304,1 +316,1 @@
 -        /// Since TDLib 1.8.50. Default value for the price of incoming messages in direct channels
 +        /// Default value for the price of incoming messages in direct channels
-         /// </summary>
-         /// <value>direct_channel_message_star_count_default</value>
-         long DirectChannelMessageStarCountDefault { get; }
-@@ -319,7 +331,7 @@ public interface IOptionsService
-         bool DisableContactRegisteredNotifications { get; set; }
- 
-         /// <summary>
+@@ -322,1 +334,1 @@
 -        /// Since TDLib 1.8.24. If true, then network statistics will be completely disabled
 +        /// If true, then network statistics will be completely disabled
-         /// </summary>
-         /// <value>disable_network_statistics</value>
-         bool DisableNetworkStatistics { get; set; }
-@@ -361,7 +373,7 @@ public interface IOptionsService
-         bool ExpectBlocking { get; }
- 
-         /// <summary>
+@@ -364,1 +376,1 @@
 -        /// Since TDLib 1.8.30. The maximum allowed length of a fact-check
 +        /// The maximum allowed length of a fact-check
-         /// </summary>
-         /// <value>fact_check_length_max</value>
-         long FactCheckLengthMax { get; }
-@@ -379,121 +391,115 @@ public interface IOptionsService
-         long ForwardedMessageCountMax { get; }
- 
-         /// <summary>
+@@ -382,1 +394,1 @@
 -        /// Since TDLib 1.8.53. The maximum number of gift collections
 +        /// The maximum number of gift collections
-         /// </summary>
-         /// <value>gift_collection_count_max</value>
-         long GiftCollectionCountMax { get; }
- 
-         /// <summary>
+@@ -388,1 +400,1 @@
 -        /// Since TDLib 1.8.54. The maximum number of gifts in a gift collection
 +        /// The maximum number of gifts in a gift collection
-         /// </summary>
-         /// <value>gift_collection_size_max</value>
-         long GiftCollectionSizeMax { get; }
- 
-         /// <summary>
+@@ -394,1 +406,1 @@
 -        /// Since TDLib 1.8.24. If true, then a suggestion to gift Telegram Premium needs to be shown in the attachment menu if appropriate
 +        /// If true, then a suggestion to gift Telegram Premium needs to be shown in the attachment menu if appropriate
-         /// </summary>
-         /// <value>gift_premium_from_attachment_menu</value>
-         bool GiftPremiumFromAttachmentMenu { get; }
- 
-         /// <summary>
+@@ -400,1 +412,1 @@
 -        /// Since TDLib 1.8.24. If true, then a suggestion to gift Telegram Premium needs to be shown in the input field if appropriate
 +        /// If true, then a suggestion to gift Telegram Premium needs to be shown in the input field if appropriate
-         /// </summary>
-         /// <value>gift_premium_from_input_field</value>
-         bool GiftPremiumFromInputField { get; }
- 
-         /// <summary>
+@@ -406,1 +418,1 @@
 -        /// TDLib 1.8.53-1.8.64. The maximum price in 1/100 of TON Gram for a gift that is available for resale
 +        /// The maximum price in 1/100 of TON Gram for a gift that is available for resale
-         /// </summary>
-         /// <value>gift_resale_gram_cent_count_max</value>
-         long GiftResaleGramCentCountMax { get; }
- 
-         /// <summary>
+@@ -412,1 +424,1 @@
 -        /// TDLib 1.8.53-1.8.64. The minimum price in 1/100 of TON Gram for a gift that is available for resale
 +        /// The minimum price in 1/100 of TON Gram for a gift that is available for resale
-         /// </summary>
-         /// <value>gift_resale_gram_cent_count_min</value>
-         long GiftResaleGramCentCountMin { get; }
- 
-         /// <summary>
+@@ -418,1 +430,1 @@
 -        /// TDLib 1.8.53-1.8.64. The amount of TON Grams received by the user for each 1000 Grams paid for gifts bought from them
 +        /// The amount of TON Grams received by the user for each 1000 Grams paid for gifts bought from them
-         /// </summary>
-         /// <value>gift_resale_gram_earnings_per_mille</value>
-         long GiftResaleGramEarningsPerMille { get; }
- 
-         /// <summary>
+@@ -424,1 +436,1 @@
 -        /// Since TDLib 1.8.49. The maximum price in Telegram Stars for a gift that is available for resale
 +        /// The maximum price in Telegram Stars for a gift that is available for resale
-         /// </summary>
-         /// <value>gift_resale_star_count_max</value>
-         long GiftResaleStarCountMax { get; }
- 
-         /// <summary>
+@@ -430,1 +442,1 @@
 -        /// Since TDLib 1.8.49. The minimum price in Telegram Stars for a gift that is available for resale
 +        /// The minimum price in Telegram Stars for a gift that is available for resale
-         /// </summary>
-         /// <value>gift_resale_star_count_min</value>
-         long GiftResaleStarCountMin { get; }
- 
-         /// <summary>
+@@ -436,1 +448,1 @@
 -        /// Since TDLib 1.8.53. The amount of Telegram Stars received by the user for each 1000 Telegram Stars paid for gifts bought from them
 +        /// The amount of Telegram Stars received by the user for each 1000 Telegram Stars paid for gifts bought from them
-         /// </summary>
-         /// <value>gift_resale_star_earnings_per_mille</value>
-         long GiftResaleStarEarningsPerMille { get; }
- 
-         /// <summary>
+@@ -442,1 +454,1 @@
 -        /// Since TDLib 1.8.38. The number of seconds after gift receiving for which it can be sold for Telegram Stars
 +        /// The number of seconds after gift receiving for which it can be sold for Telegram Stars
-         /// </summary>
-         /// <value>gift_sell_period</value>
-         long GiftSellPeriod { get; }
- 
-         /// <summary>
+@@ -448,1 +460,1 @@
 -        /// Since TDLib 1.8.37. The maximum length of a message added to a sent gift
 +        /// The maximum length of a message added to a sent gift
-         /// </summary>
-         /// <value>gift_text_length_max</value>
-         long GiftTextLengthMax { get; }
- 
-         /// <summary>
+@@ -454,1 +466,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of additional chats that can be added to a giveaway
 +        /// The maximum number of additional chats that can be added to a giveaway
-         /// </summary>
-         /// <value>giveaway_additional_chat_count_max</value>
-         long GiveawayAdditionalChatCountMax { get; }
- 
-         /// <summary>
+@@ -460,1 +472,1 @@
 -        /// Since TDLib 1.8.24. The number of boosts that received by the channel for each giveaway prize
 +        /// The number of boosts that received by the channel for each giveaway prize
-         /// </summary>
-         /// <value>giveaway_boost_count_per_premium</value>
-         long GiveawayBoostCountPerPremium { get; }
- 
-         /// <summary>
+@@ -466,1 +478,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of countries that can be added to a giveaway
 +        /// The maximum number of countries that can be added to a giveaway
-         /// </summary>
-         /// <value>giveaway_country_count_max</value>
-         long GiveawayCountryCountMax { get; }
- 
-         /// <summary>
+@@ -472,1 +484,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of additional chats that can be added to a giveaway
 +        /// The maximum number of additional chats that can be added to a giveaway
-         /// </summary>
-         /// <value>giveaway_duration_max</value>
-         long GiveawayDurationMax { get; }
- 
+@@ -477,6 +488,0 @@
 -        /// <summary>
 -        /// TDLib 1.8.52-1.8.64. The URL that can be used to top up TON Gram balance of the current user
 -        /// </summary>
 -        /// <value>gram_top_up_url</value>
 -        string GramTopUpUrl { get; }
 -
-         /// <summary>
-         /// Identifier of the bot which is shown as the sender of anonymous messages in groups when viewed from an outdated client
-         /// </summary>
-         /// <value>group_anonymous_bot_user_id</value>
-         long GroupAnonymousBotUserId { get; }
- 
-         /// <summary>
+@@ -490,1 +496,1 @@
 -        /// Since TDLib 1.8.56. The maximum length of a message text in a group call that isn't a live story
 +        /// The maximum length of a message text in a group call that isn't a live story
-         /// </summary>
-         /// <value>group_call_message_text_length_max</value>
-         long GroupCallMessageTextLengthMax { get; }
- 
-         /// <summary>
+@@ -496,1 +502,1 @@
 -        /// Since TDLib 1.8.48. The maximum number of participants in a group call that is not bound to a chat
 +        /// The maximum number of participants in a group call that is not bound to a chat
-         /// </summary>
-         /// <value>group_call_participant_count_max</value>
-         long GroupCallParticipantCountMax { get; }
-@@ -511,7 +517,7 @@ public interface IOptionsService
-         bool IgnoreDefaultDisableNotification { get; set; }
- 
-         /// <summary>
+@@ -514,1 +520,1 @@
 -        /// Since TDLib 1.8.24. If true, document file names will be ignored and numerical names will be used instead
 +        /// If true, document file names will be ignored and numerical names will be used instead
-         /// </summary>
-         /// <value>ignore_file_names</value>
-         bool IgnoreFileNames { get; set; }
-@@ -535,19 +541,13 @@ public interface IOptionsService
-         bool IgnoreSensitiveContentRestrictions { get; set; }
- 
-         /// <summary>
+@@ -538,7 +544,1 @@
 -        /// TDLib 1.8.36-1.8.44. If true, added paid reactions are anonymous by default. If false, they are non-anonymous.
 -        /// </summary>
 -        /// <value>is_paid_reaction_anonymous</value>
@@ -3246,264 +2649,109 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 -        /// <summary>
 -        /// Since TDLib 1.8.24. If true, then the current user subscribed to Telegram Premium
 +        /// If true, then the current user subscribed to Telegram Premium
-         /// </summary>
-         /// <value>is_premium</value>
-         bool IsPremium { get; }
- 
-         /// <summary>
+@@ -550,1 +550,1 @@
 -        /// Since TDLib 1.8.24. If true, then the current user can subscribe to Telegram Premium. Otherwise, all premium-related features must be hidden
 +        /// If true, then the current user can subscribe to Telegram Premium. Otherwise, all premium-related features must be hidden
-         /// </summary>
-         /// <value>is_premium_available</value>
-         bool IsPremiumAvailable { get; }
-@@ -571,7 +571,7 @@ public interface IOptionsService
-         string LocalizationTarget { get; set; }
- 
-         /// <summary>
+@@ -574,1 +574,1 @@
 -        /// Since TDLib 1.8.59. The maximum number of login passkeys that can be added
 +        /// The maximum number of login passkeys that can be added
-         /// </summary>
-         /// <value>login_passkey_count_max</value>
-         long LoginPasskeyCountMax { get; }
-@@ -583,7 +583,7 @@ public interface IOptionsService
-         long MessageCaptionLengthMax { get; }
- 
-         /// <summary>
+@@ -586,1 +586,1 @@
 -        /// Since TDLib 1.8.24. The maximum length of quote from the replied message
 +        /// The maximum length of quote from the replied message
-         /// </summary>
-         /// <value>message_reply_quote_length_max</value>
-         long MessageReplyQuoteLengthMax { get; }
-@@ -601,13 +601,13 @@ public interface IOptionsService
-         long MessageUnloadDelay { get; set; }
- 
-         /// <summary>
+@@ -604,1 +604,1 @@
 -        /// TDLib 1.8.52-1.8.64. The number of US dollars that can be received by selling 1000000 TON Grams on a third-party exchange
 +        /// The number of US dollars that can be received by selling 1000000 TON Grams on a third-party exchange
-         /// </summary>
-         /// <value>million_gram_to_usd_rate</value>
-         long MillionGramToUsdRate { get; }
- 
-         /// <summary>
+@@ -610,1 +610,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of stories that can be posted per month by the current user
 +        /// The maximum number of stories that can be posted per month by the current user
-         /// </summary>
-         /// <value>monthly_sent_story_count_max</value>
-         long MonthlySentStoryCountMax { get; }
-@@ -631,19 +631,19 @@ public interface IOptionsService
-         long NotificationGroupSizeMax { get; set; }
- 
-         /// <summary>
+@@ -634,1 +634,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of saved notification sounds
 +        /// The maximum number of saved notification sounds
-         /// </summary>
-         /// <value>notification_sound_count_max</value>
-         long NotificationSoundCountMax { get; }
- 
-         /// <summary>
+@@ -640,1 +640,1 @@
 -        /// Since TDLib 1.8.24. The maximum duration of an audio that can be used as a notification sound
 +        /// The maximum duration of an audio that can be used as a notification sound
-         /// </summary>
-         /// <value>notification_sound_duration_max</value>
-         long NotificationSoundDurationMax { get; }
- 
-         /// <summary>
+@@ -646,1 +646,1 @@
 -        /// Since TDLib 1.8.24. The maximum size of the audio file that can be used as a notification sound
 +        /// The maximum size of the audio file that can be used as a notification sound
-         /// </summary>
-         /// <value>notification_sound_size_max</value>
-         long NotificationSoundSizeMax { get; }
-@@ -655,43 +655,43 @@ public interface IOptionsService
-         bool Online { get; set; }
- 
-         /// <summary>
+@@ -658,1 +658,1 @@
 -        /// Since TDLib 1.8.63. The maximum number of bots that can be owned by the current user
 +        /// The maximum number of bots that can be owned by the current user
-         /// </summary>
-         /// <value>owned_bot_count_max</value>
-         long OwnedBotCountMax { get; }
- 
-         /// <summary>
+@@ -664,1 +664,1 @@
 -        /// Since TDLib 1.8.57. The maximum number of Telegram Stars that can be set as the price for paid group call messages
 +        /// The maximum number of Telegram Stars that can be set as the price for paid group call messages
-         /// </summary>
-         /// <value>paid_group_call_message_star_count_max</value>
-         long PaidGroupCallMessageStarCountMax { get; }
- 
-         /// <summary>
+@@ -670,1 +670,1 @@
 -        /// Since TDLib 1.8.32. The maximum price of a paid post in Telegram Stars
 +        /// The maximum price of a paid post in Telegram Stars
-         /// </summary>
-         /// <value>paid_media_message_star_count_max</value>
-         long PaidMediaMessageStarCountMax { get; }
- 
-         /// <summary>
+@@ -676,1 +676,1 @@
 -        /// Since TDLib 1.8.46. The amount of Telegram Stars received by the user or the supergroup for each 1000 Telegram Stars paid for their incoming messages
 +        /// The amount of Telegram Stars received by the user or the supergroup for each 1000 Telegram Stars paid for their incoming messages
-         /// </summary>
-         /// <value>paid_message_earnings_per_mille</value>
-         long PaidMessageEarningsPerMille { get; }
- 
-         /// <summary>
+@@ -682,1 +682,1 @@
 -        /// Since TDLib 1.8.46. The maximum number of Telegram Stars that can be set as the price for paid messages
 +        /// The maximum number of Telegram Stars that can be set as the price for paid messages
-         /// </summary>
-         /// <value>paid_message_star_count_max</value>
-         long PaidMessageStarCountMax { get; }
- 
-         /// <summary>
+@@ -688,1 +688,1 @@
 -        /// Since TDLib 1.8.35. The maximum number of Telegram Stars that can be added as paid reaction to a message in one request
 +        /// The maximum number of Telegram Stars that can be added as paid reaction to a message in one request
-         /// </summary>
-         /// <value>paid_reaction_star_count_max</value>
-         long PaidReactionStarCountMax { get; }
- 
-         /// <summary>
+@@ -694,1 +694,1 @@
 -        /// Since TDLib 1.8.56. The maximum number of seconds to show a pending message from a bot
 +        /// The maximum number of seconds to show a pending message from a bot
-         /// </summary>
-         /// <value>pending_text_message_period</value>
-         long PendingTextMessagePeriod { get; }
-@@ -715,43 +715,43 @@ public interface IOptionsService
-         long PinnedChatCountMax { get; }
- 
-         /// <summary>
+@@ -718,1 +718,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of pinned forum topics
 +        /// The maximum number of pinned forum topics
-         /// </summary>
-         /// <value>pinned_forum_topic_count_max</value>
-         long PinnedForumTopicCountMax { get; }
- 
-         /// <summary>
+@@ -724,1 +724,1 @@
 -        /// Since TDLib 1.8.46. The maximum number of pinned unique gifts
 +        /// The maximum number of pinned unique gifts
-         /// </summary>
-         /// <value>pinned_gift_count_max</value>
-         long PinnedGiftCountMax { get; }
- 
-         /// <summary>
+@@ -730,1 +730,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of pinned topics in Saved Messages for the current user
 +        /// The maximum number of pinned topics in Saved Messages for the current user
-         /// </summary>
-         /// <value>pinned_saved_messages_topic_count_max</value>
-         long PinnedSavedMessagesTopicCountMax { get; }
- 
-         /// <summary>
+@@ -736,1 +736,1 @@
 -        /// Since TDLib 1.8.29. The maximum number of pinned stories on a chat page
 +        /// The maximum number of pinned stories on a chat page
-         /// </summary>
-         /// <value>pinned_story_count_max</value>
-         long PinnedStoryCountMax { get; }
- 
-         /// <summary>
+@@ -742,1 +742,1 @@
 -        /// Since TDLib 1.8.50. The maximum number of options in a poll message
 +        /// The maximum number of options in a poll message
-         /// </summary>
-         /// <value>poll_answer_count_max</value>
-         long PollAnswerCountMax { get; }
- 
-         /// <summary>
+@@ -748,1 +748,1 @@
 -        /// Since TDLib 1.8.63. The maximum number of countries for which a poll can be restricted
 +        /// The maximum number of countries for which a poll can be restricted
-         /// </summary>
-         /// <value>poll_country_count_max</value>
-         long PollCountryCountMax { get; }
- 
-         /// <summary>
+@@ -754,1 +754,1 @@
 -        /// Since TDLib 1.8.63. The maximum amount of time after which the poll may be automatically closed; in seconds
 +        /// The maximum amount of time after which the poll may be automatically closed; in seconds
-         /// </summary>
-         /// <value>poll_open_period_max</value>
-         long PollOpenPeriodMax { get; }
-@@ -763,37 +763,37 @@ public interface IOptionsService
-         bool PreferIpv6 { get; set; }
- 
-         /// <summary>
+@@ -766,1 +766,1 @@
 -        /// Since TDLib 1.8.28. Approximate number of times file download speed will increase if the user subscribes to Telegram Premium
 +        /// Approximate number of times file download speed will increase if the user subscribes to Telegram Premium
-         /// </summary>
-         /// <value>premium_download_speedup</value>
-         long PremiumDownloadSpeedup { get; }
- 
-         /// <summary>
+@@ -772,1 +772,1 @@
 -        /// Since TDLib 1.8.24. The number of boosts that is obtained by gifting Telegram Premium to another user
 +        /// The number of boosts that is obtained by gifting Telegram Premium to another user
-         /// </summary>
-         /// <value>premium_gift_boost_count</value>
-         long PremiumGiftBoostCount { get; }
- 
-         /// <summary>
+@@ -778,1 +778,1 @@
 -        /// Since TDLib 1.8.28. Approximate number of times file upload speed will increase if the user subscribes to Telegram Premium
 +        /// Approximate number of times file upload speed will increase if the user subscribes to Telegram Premium
-         /// </summary>
-         /// <value>premium_upload_speedup</value>
-         long PremiumUploadSpeedup { get; }
- 
-         /// <summary>
+@@ -784,1 +784,1 @@
 -        /// Since TDLib 1.8.24. If true, then all pinned messages will be treated as mentions even posted without notification of chat members
 +        /// If true, then all pinned messages will be treated as mentions even posted without notification of chat members
-         /// </summary>
-         /// <value>process_pinned_messages_as_mentions</value>
-         bool ProcessPinnedMessagesAsMentions { get; set; }
- 
-         /// <summary>
+@@ -790,1 +790,1 @@
 -        /// Since TDLib 1.8.28. The maximum number of quick reply shortcuts that can be created by a Telegram Business account
 +        /// The maximum number of quick reply shortcuts that can be created by a Telegram Business account
-         /// </summary>
-         /// <value>quick_reply_shortcut_count_max</value>
-         long QuickReplyShortcutCountMax { get; }
- 
-         /// <summary>
+@@ -796,1 +796,1 @@
 -        /// Since TDLib 1.8.28. The maximum number of messages that can be added to a quick reply shortcut by a Telegram Business account
 +        /// The maximum number of messages that can be added to a quick reply shortcut by a Telegram Business account
-         /// </summary>
-         /// <value>quick_reply_shortcut_message_count_max</value>
-         long QuickReplyShortcutMessageCountMax { get; }
-@@ -805,73 +805,97 @@ public interface IOptionsService
-         long RepliesBotChatId { get; }
- 
-         /// <summary>
+@@ -808,1 +808,1 @@
 -        /// Since TDLib 1.8.65. The maximum number of blocks in a rich message
 +        /// The maximum number of blocks in a rich message
-         /// </summary>
-         /// <value>rich_message_block_count_max</value>
-         long RichMessageBlockCountMax { get; }
- 
-         /// <summary>
+@@ -814,1 +814,1 @@
 -        /// Since TDLib 1.8.65. The maximum depth of nested blocks in a rich message
 +        /// The maximum depth of nested blocks in a rich message
-         /// </summary>
-         /// <value>rich_message_depth_max</value>
-         long RichMessageDepthMax { get; }
- 
-         /// <summary>
+@@ -820,1 +820,1 @@
 -        /// Since TDLib 1.8.65. The maximum number of media files in a rich message
 +        /// The maximum number of media files in a rich message
-         /// </summary>
-         /// <value>rich_message_media_count_max</value>
-         long RichMessageMediaCountMax { get; }
- 
-         /// <summary>
+@@ -826,1 +826,1 @@
 -        /// Since TDLib 1.8.65. The maximum number of columns in a table of a rich message
 +        /// The maximum number of columns in a table of a rich message
-         /// </summary>
-         /// <value>rich_message_table_column_count_max</value>
-         long RichMessageTableColumnCountMax { get; }
- 
-         /// <summary>
+@@ -832,1 +832,1 @@
 -        /// Since TDLib 1.8.65. The maximum length of a rich message text
 +        /// The maximum length of a rich message text
-         /// </summary>
-         /// <value>rich_message_text_length_max</value>
-         long RichMessageTextLengthMax { get; }
- 
-         /// <summary>
+@@ -838,1 +838,1 @@
 -        /// Since TDLib 1.8.68. The maximum number of bots with a secondary username that can be owned by a Premium user
 +        /// The maximum number of bots with a secondary username that can be owned by a Premium user
-         /// </summary>
-         /// <value>secondary_bot_username_count_max</value>
-         long SecondaryBotUsernameCountMax { get; }
- 
+@@ -842,0 +843,24 @@
 +        /// <summary>
 +        /// If true, then the filter for gifts that can be bought using TON Grams must be selected by default in the list of gifts for resale
 +        /// </summary>
@@ -3528,305 +2776,125 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +        /// <value>show_gift_resale_star_filter</value>
 +        bool ShowGiftResaleStarFilter { get; }
 +
-         /// <summary>
-         /// If true, then message edit date must be shown along the message instead of the message send date
-         /// </summary>
-         /// <value>show_message_edit_date_by_default</value>
-         bool ShowMessageEditDateByDefault { get; }
- 
-         /// <summary>
+@@ -850,1 +874,1 @@
 -        /// Since TDLib 1.8.60. The maximum amount of TON Grams that can be staked for a roll in nanograms
 +        /// The maximum amount of TON Grams that can be staked for a roll in nanograms
-         /// </summary>
-         /// <value>stake_dice_stake_amount_max</value>
-         long StakeDiceStakeAmountMax { get; }
- 
-         /// <summary>
+@@ -856,1 +880,1 @@
 -        /// Since TDLib 1.8.60. The minimum amount of TON Grams that can be staked for a roll in nanograms
 +        /// The minimum amount of TON Grams that can be staked for a roll in nanograms
-         /// </summary>
-         /// <value>stake_dice_stake_amount_min</value>
-         long StakeDiceStakeAmountMin { get; }
- 
-         /// <summary>
+@@ -862,1 +886,1 @@
 -        /// Since TDLib 1.8.68. If true, then direct purchase of Telegram Stars for payments towards specific bots or chats isn't allowed
 +        /// If true, then direct purchase of Telegram Stars for payments towards specific bots or chats isn't allowed
-         /// </summary>
-         /// <value>star_top_up_disabled</value>
-         bool StarTopUpDisabled { get; }
- 
-         /// <summary>
+@@ -868,1 +892,1 @@
 -        /// Since TDLib 1.8.52. The maximum number of Telegram Stars that can be withdrawn
 +        /// The maximum number of Telegram Stars that can be withdrawn
-         /// </summary>
-         /// <value>star_withdrawal_count_max</value>
-         long StarWithdrawalCountMax { get; }
- 
-         /// <summary>
+@@ -874,1 +898,1 @@
 -        /// Since TDLib 1.8.31. The minimum number of Telegram Stars that can be withdrawn
 +        /// The minimum number of Telegram Stars that can be withdrawn
-         /// </summary>
-         /// <value>star_withdrawal_count_min</value>
-         long StarWithdrawalCountMin { get; }
-@@ -883,61 +907,61 @@ public interface IOptionsService
-         long StorageMaxTimeFromLastAccess { get; set; }
- 
-         /// <summary>
+@@ -886,1 +910,1 @@
 -        /// Since TDLib 1.8.53. The maximum number of story albums
 +        /// The maximum number of story albums
-         /// </summary>
-         /// <value>story_album_count_max</value>
-         long StoryAlbumCountMax { get; }
- 
-         /// <summary>
+@@ -892,1 +916,1 @@
 -        /// Since TDLib 1.8.54. The maximum number of stories in a story album
 +        /// The maximum number of stories in a story album
-         /// </summary>
-         /// <value>story_album_size_max</value>
-         long StoryAlbumSizeMax { get; }
- 
-         /// <summary>
+@@ -898,1 +922,1 @@
 -        /// Since TDLib 1.8.24. The maximum length of story caption for the current user
 +        /// The maximum length of story caption for the current user
-         /// </summary>
-         /// <value>story_caption_length_max</value>
-         long StoryCaptionLengthMax { get; }
- 
-         /// <summary>
+@@ -904,1 +928,1 @@
 -        /// Since TDLib 1.8.31. The maximum number of link areas that can be added to a story by Telegram Premium users
 +        /// The maximum number of link areas that can be added to a story by Telegram Premium users
-         /// </summary>
-         /// <value>story_link_area_count_max</value>
-         long StoryLinkAreaCountMax { get; }
- 
-         /// <summary>
+@@ -910,1 +934,1 @@
 -        /// Since TDLib 1.8.24. The number of seconds that must pass between before Stealth Mode can be enabled again
 +        /// The number of seconds that must pass between before Stealth Mode can be enabled again
-         /// </summary>
-         /// <value>story_stealth_mode_cooldown_period</value>
-         long StoryStealthModeCooldownPeriod { get; }
- 
-         /// <summary>
+@@ -916,1 +940,1 @@
 -        /// Since TDLib 1.8.24. The number of seconds in the future the Stealth Mode will last
 +        /// The number of seconds in the future the Stealth Mode will last
-         /// </summary>
-         /// <value>story_stealth_mode_future_period</value>
-         long StoryStealthModeFuturePeriod { get; }
- 
-         /// <summary>
+@@ -922,1 +946,1 @@
 -        /// Since TDLib 1.8.24. The number of seconds in the past during which all views of stories from the current user will be hidden if Stealth Mode is enabled
 +        /// The number of seconds in the past during which all views of stories from the current user will be hidden if Stealth Mode is enabled
-         /// </summary>
-         /// <value>story_stealth_mode_past_period</value>
-         long StoryStealthModePastPeriod { get; }
- 
-         /// <summary>
+@@ -928,1 +952,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of suggested reaction areas that can be added to a story
 +        /// The maximum number of suggested reaction areas that can be added to a story
-         /// </summary>
-         /// <value>story_suggested_reaction_area_count_max</value>
-         long StorySuggestedReactionAreaCountMax { get; }
- 
-         /// <summary>
+@@ -934,1 +958,1 @@
 -        /// Since TDLib 1.8.24. The number of seconds after story expiration date for which story viewers still can be received
 +        /// The number of seconds after story expiration date for which story viewers still can be received
-         /// </summary>
-         /// <value>story_viewers_expiration_delay</value>
-         long StoryViewersExpirationDelay { get; }
- 
-         /// <summary>
+@@ -940,1 +964,1 @@
 -        /// Since TDLib 1.8.35. The maximum number of Telegram Stars that can be asked for monthly subscription to a chat
 +        /// The maximum number of Telegram Stars that can be asked for monthly subscription to a chat
-         /// </summary>
-         /// <value>subscription_star_count_max</value>
-         long SubscriptionStarCountMax { get; }
-@@ -949,55 +973,55 @@ public interface IOptionsService
-         string SuggestedLanguagePackId { get; }
- 
-         /// <summary>
+@@ -952,1 +976,1 @@
 -        /// TDLib 1.8.52-1.8.64. The maximum price of a suggested post in TON Gram cents
 +        /// The maximum price of a suggested post in TON Gram cents
-         /// </summary>
-         /// <value>suggested_post_gram_cent_count_max</value>
-         long SuggestedPostGramCentCountMax { get; }
- 
-         /// <summary>
+@@ -958,1 +982,1 @@
 -        /// TDLib 1.8.52-1.8.64. The minimum price of a suggested post in TON Gram cents
 +        /// The minimum price of a suggested post in TON Gram cents
-         /// </summary>
-         /// <value>suggested_post_gram_cent_count_min</value>
-         long SuggestedPostGramCentCountMin { get; }
- 
-         /// <summary>
+@@ -964,1 +988,1 @@
 -        /// TDLib 1.8.52-1.8.64. The amount of TON Grams received by a channel for each 1000 Grams paid for suggested post publication in the channel
 +        /// The amount of TON Grams received by a channel for each 1000 Grams paid for suggested post publication in the channel
-         /// </summary>
-         /// <value>suggested_post_gram_earnings_per_mille</value>
-         long SuggestedPostGramEarningsPerMille { get; }
- 
-         /// <summary>
+@@ -970,1 +994,1 @@
 -        /// Since TDLib 1.8.52. The minimum amount of time for which a suggested post must be published in a channel to receive payment for the post; in seconds
 +        /// The minimum amount of time for which a suggested post must be published in a channel to receive payment for the post; in seconds
-         /// </summary>
-         /// <value>suggested_post_lifetime_min</value>
-         long SuggestedPostLifetimeMin { get; }
- 
-         /// <summary>
+@@ -976,1 +1000,1 @@
 -        /// Since TDLib 1.8.52. The maximum delay for suggested post publish date; in seconds
 +        /// The maximum delay for suggested post publish date; in seconds
-         /// </summary>
-         /// <value>suggested_post_send_delay_max</value>
-         long SuggestedPostSendDelayMax { get; }
- 
-         /// <summary>
+@@ -982,1 +1006,1 @@
 -        /// Since TDLib 1.8.52. The minimum delay for suggested post publish date; in seconds
 +        /// The minimum delay for suggested post publish date; in seconds
-         /// </summary>
-         /// <value>suggested_post_send_delay_min</value>
-         long SuggestedPostSendDelayMin { get; }
- 
-         /// <summary>
+@@ -988,1 +1012,1 @@
 -        /// Since TDLib 1.8.52. The maximum price of a suggested post in Telegram Stars
 +        /// The maximum price of a suggested post in Telegram Stars
-         /// </summary>
-         /// <value>suggested_post_star_count_max</value>
-         long SuggestedPostStarCountMax { get; }
- 
-         /// <summary>
+@@ -994,1 +1018,1 @@
 -        /// Since TDLib 1.8.52. The minimum price of a suggested post in Telegram Stars
 +        /// The minimum price of a suggested post in Telegram Stars
-         /// </summary>
-         /// <value>suggested_post_star_count_min</value>
-         long SuggestedPostStarCountMin { get; }
- 
-         /// <summary>
+@@ -1000,1 +1024,1 @@
 -        /// Since TDLib 1.8.52. The amount of Telegram Stars received by a channel for each 1000 Telegram Stars paid for suggested post publication in the channel
 +        /// The amount of Telegram Stars received by a channel for each 1000 Telegram Stars paid for suggested post publication in the channel
-         /// </summary>
-         /// <value>suggested_post_star_earnings_per_mille</value>
-         long SuggestedPostStarEarningsPerMille { get; }
-@@ -1045,49 +1069,49 @@ public interface IOptionsService
-         bool TestMode { get; }
- 
-         /// <summary>
+@@ -1048,1 +1072,1 @@
 -        /// Since TDLib 1.8.64. The number of examples that are available for each text composition style
 +        /// The number of examples that are available for each text composition style
-         /// </summary>
-         /// <value>text_composition_style_example_count</value>
-         long TextCompositionStyleExampleCount { get; }
- 
-         /// <summary>
+@@ -1054,1 +1078,1 @@
 -        /// Since TDLib 1.8.64. The maximum allowed length of the text composition style prompt
 +        /// The maximum allowed length of the text composition style prompt
-         /// </summary>
-         /// <value>text_composition_style_prompt_length_max</value>
-         long TextCompositionStylePromptLengthMax { get; }
- 
-         /// <summary>
+@@ -1060,1 +1084,1 @@
 -        /// Since TDLib 1.8.64. The maximum allowed length of the text composition style title
 +        /// The maximum allowed length of the text composition style title
-         /// </summary>
-         /// <value>text_composition_style_title_length_max</value>
-         long TextCompositionStyleTitleLengthMax { get; }
- 
-         /// <summary>
+@@ -1066,1 +1090,1 @@
 -        /// Since TDLib 1.8.35. The number of US dollars that can be received by withdrawing 1000 Telegram Stars
 +        /// The number of US dollars that can be received by withdrawing 1000 Telegram Stars
-         /// </summary>
-         /// <value>thousand_star_to_usd_rate</value>
-         long ThousandStarToUsdRate { get; }
- 
-         /// <summary>
+@@ -1072,1 +1096,1 @@
 -        /// Since TDLib 1.8.45. A prefix of the URL that can be used to get information about a TON blockchain address
 +        /// A prefix of the URL that can be used to get information about a TON blockchain address
-         /// </summary>
-         /// <value>ton_blockchain_explorer_url</value>
-         string TonBlockchainExplorerUrl { get; }
- 
-         /// <summary>
+@@ -1078,1 +1102,1 @@
 -        /// Since TDLib 1.8.68. The minimum amount of TON Grams that can be transfered in a gasless transfer in nanograms
 +        /// The minimum amount of TON Grams that can be transfered in a gasless transfer in nanograms
-         /// </summary>
-         /// <value>ton_wallet_gasless_transfer_amount_min</value>
-         long TonWalletGaslessTransferAmountMin { get; }
- 
-         /// <summary>
+@@ -1084,1 +1108,1 @@
 -        /// Since TDLib 1.8.68. The maximum number of allowed gasless transfers per day
 +        /// The maximum number of allowed gasless transfers per day
-         /// </summary>
-         /// <value>ton_wallet_gasless_transfer_daily_count_max</value>
-         long TonWalletGaslessTransferDailyCountMax { get; }
- 
-         /// <summary>
+@@ -1090,1 +1114,1 @@
 -        /// Since TDLib 1.8.68. The minimum amount of TON Grams that can be transfered in a regular transfer in nanograms
 +        /// The minimum amount of TON Grams that can be transfered in a regular transfer in nanograms
-         /// </summary>
-         /// <value>ton_wallet_transfer_amount_min</value>
-         long TonWalletTransferAmountMin { get; }
-@@ -1099,7 +1123,7 @@ public interface IOptionsService
-         long UnixTime { get; }
- 
-         /// <summary>
+@@ -1102,1 +1126,1 @@
 -        /// Since TDLib 1.8.35. The number of US dollars needed to buy 1000 Telegram Stars
 +        /// The number of US dollars needed to buy 1000 Telegram Stars
-         /// </summary>
-         /// <value>usd_to_thousand_star_rate</value>
-         long UsdToThousandStarRate { get; }
-@@ -1123,7 +1147,7 @@ public interface IOptionsService
-         bool UseStorageOptimizer { get; set; }
- 
-         /// <summary>
+@@ -1126,1 +1150,1 @@
 -        /// Since TDLib 1.8.56. The maximum length of text of a user note
 +        /// The maximum length of text of a user note
-         /// </summary>
-         /// <value>user_note_text_length_max</value>
-         long UserNoteTextLengthMax { get; }
-@@ -1135,7 +1159,7 @@ public interface IOptionsService
-         long UtcTimeOffset { get; set; }
- 
-         /// <summary>
+@@ -1138,1 +1162,1 @@
 -        /// Since TDLib 1.8.37. Identifier of the Verification Codes chat with codes from Telegram Gateway
 +        /// Identifier of the Verification Codes chat with codes from Telegram Gateway
-         /// </summary>
-         /// <value>verification_codes_bot_chat_id</value>
-         long VerificationCodesBotChatId { get; }
-@@ -1147,19 +1171,19 @@ public interface IOptionsService
-         string Version { get; }
- 
-         /// <summary>
+@@ -1150,1 +1174,1 @@
 -        /// Since TDLib 1.8.32. A space-separated list of URL protocols that are allowed to be open by the call to web_app_open_link from Web Apps.
 +        /// A space-separated list of URL protocols that are allowed to be open by the call to web_app_open_link from Web Apps.
-         /// </summary>
-         /// <value>web_app_allowed_protocols</value>
-         string WebAppAllowedProtocols { get; }
- 
-         /// <summary>
+@@ -1156,1 +1180,1 @@
 -        /// Since TDLib 1.8.24. The maximum number of stories that can be posted per week by the current user
 +        /// The maximum number of stories that can be posted per week by the current user
-         /// </summary>
-         /// <value>weekly_sent_story_count_max</value>
-         long WeeklySentStoryCountMax { get; }
- 
-         /// <summary>
+@@ -1162,1 +1186,1 @@
 -        /// Since TDLib 1.8.67. The maximum number of welcome messages that can be added for a chat
 +        /// The maximum number of welcome messages that can be added for a chat
-         /// </summary>
-         /// <value>welcome_message_count_max</value>
-         long WelcomeMessageCountMax { get; }
-@@ -1206,9 +1230,6 @@ public void Update(string name, OptionValue value)
-                 case "affiliate_program_commission_per_mille_min":
-                     _affiliateProgramCommissionPerMilleMin = GetValue<long>(value);
-                     break;
+@@ -1209,3 +1232,0 @@
 -                case "agent_bot_ids":
 -                    _agentBotIds = GetValue<string>(value);
 -                    break;
-                 case "always_parse_markdown":
-                     _alwaysParseMarkdown = GetValue<bool>(value);
-                     break;
-@@ -1260,8 +1281,14 @@ public void Update(string name, OptionValue value)
-                 case "can_archive_and_mute_new_chats_from_unknown_users":
-                     _canArchiveAndMuteNewChatsFromUnknownUsers = GetValue<bool>(value);
-                     break;
+@@ -1263,2 +1284,8 @@
 -                case "can_craft_from_withdrawn_first_gift":
 -                    _canCraftFromWithdrawnFirstGift = GetValue<bool>(value);
 +                case "can_buy_on_chain_fixed_price_gifts":
@@ -3837,43 +2905,19 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +                    break;
 +                case "can_craft_with_minted_first_gift":
 +                    _canCraftWithMintedFirstGift = GetValue<bool>(value);
-                     break;
-                 case "can_enable_paid_messages":
-                     _canEnablePaidMessages = GetValue<bool>(value);
-@@ -1275,6 +1302,9 @@ public void Update(string name, OptionValue value)
-                 case "can_preload_weather":
-                     _canPreloadWeather = GetValue<bool>(value);
-                     break;
+@@ -1277,0 +1305,3 @@
 +                case "can_recognize_speech":
 +                    _canRecognizeSpeech = GetValue<bool>(value);
 +                    break;
-                 case "can_set_new_chat_privacy_settings":
-                     _canSetNewChatPrivacySettings = GetValue<bool>(value);
-                     break;
-@@ -1416,9 +1446,6 @@ public void Update(string name, OptionValue value)
-                 case "giveaway_duration_max":
-                     _giveawayDurationMax = GetValue<long>(value);
-                     break;
+@@ -1419,3 +1448,0 @@
 -                case "gram_top_up_url":
 -                    _gramTopUpUrl = GetValue<string>(value);
 -                    break;
-                 case "group_anonymous_bot_user_id":
-                     _groupAnonymousBotUserId = GetValue<long>(value);
-                     break;
-@@ -1446,9 +1473,6 @@ public void Update(string name, OptionValue value)
-                 case "ignore_sensitive_content_restrictions":
-                     _ignoreSensitiveContentRestrictions = GetValue<bool>(value);
-                     break;
+@@ -1449,3 +1475,0 @@
 -                case "is_paid_reaction_anonymous":
 -                    _isPaidReactionAnonymous = GetValue<bool>(value);
 -                    break;
-                 case "is_premium":
-                     _isPremium = GetValue<bool>(value);
-                     break;
-@@ -1599,6 +1623,18 @@ public void Update(string name, OptionValue value)
-                 case "secondary_bot_username_count_max":
-                     _secondaryBotUsernameCountMax = GetValue<long>(value);
-                     break;
+@@ -1601,0 +1626,12 @@
 +                case "select_gift_resale_gram_filter_by_default":
 +                    _selectGiftResaleGramFilterByDefault = GetValue<bool>(value);
 +                    break;
@@ -3886,23 +2930,11 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +                case "show_gift_resale_star_filter":
 +                    _showGiftResaleStarFilter = GetValue<bool>(value);
 +                    break;
-                 case "show_message_edit_date_by_default":
-                     _showMessageEditDateByDefault = GetValue<bool>(value);
-                     break;
-@@ -1872,9 +1908,6 @@ public void Clear()
-         private long _affiliateProgramCommissionPerMilleMin;
-         public long AffiliateProgramCommissionPerMilleMin => _affiliateProgramCommissionPerMilleMin;
- 
+@@ -1875,3 +1910,0 @@
 -        private string _agentBotIds;
 -        public string AgentBotIds => _agentBotIds ?? string.Empty;
 -
-         private bool _alwaysParseMarkdown;
-         public bool AlwaysParseMarkdown
-         {
-@@ -1934,8 +1967,14 @@ public bool AlwaysParseMarkdown
-         private bool _canArchiveAndMuteNewChatsFromUnknownUsers;
-         public bool CanArchiveAndMuteNewChatsFromUnknownUsers => _canArchiveAndMuteNewChatsFromUnknownUsers;
- 
+@@ -1937,2 +1970,8 @@
 -        private bool _canCraftFromWithdrawnFirstGift;
 -        public bool CanCraftFromWithdrawnFirstGift => _canCraftFromWithdrawnFirstGift;
 +        private bool _canBuyOnChainFixedPriceGifts;
@@ -3913,33 +2945,15 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +
 +        private bool _canCraftWithMintedFirstGift;
 +        public bool CanCraftWithMintedFirstGift => _canCraftWithMintedFirstGift;
- 
-         private bool _canEnablePaidMessages;
-         public bool CanEnablePaidMessages => _canEnablePaidMessages;
-@@ -1949,6 +1988,9 @@ public bool AlwaysParseMarkdown
-         private bool _canPreloadWeather;
-         public bool CanPreloadWeather => _canPreloadWeather;
- 
+@@ -1951,0 +1991,3 @@
 +        private bool _canRecognizeSpeech;
 +        public bool CanRecognizeSpeech => _canRecognizeSpeech;
 +
-         private bool _canSetNewChatPrivacySettings;
-         public bool CanSetNewChatPrivacySettings => _canSetNewChatPrivacySettings;
- 
-@@ -2146,9 +2188,6 @@ public bool DisableTopChats
-         private long _giveawayDurationMax;
-         public long GiveawayDurationMax => _giveawayDurationMax;
- 
+@@ -2149,3 +2190,0 @@
 -        private string _gramTopUpUrl;
 -        public string GramTopUpUrl => _gramTopUpUrl ?? string.Empty;
 -
-         private long _groupAnonymousBotUserId;
-         public long GroupAnonymousBotUserId => _groupAnonymousBotUserId;
- 
-@@ -2224,17 +2263,6 @@ public bool IgnoreSensitiveContentRestrictions
-             }
-         }
- 
+@@ -2227,11 +2265,0 @@
 -        private bool _isPaidReactionAnonymous;
 -        public bool IsPaidReactionAnonymous
 -        {
@@ -3951,13 +2965,7 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 -            }
 -        }
 -
-         private bool _isPremium;
-         public bool IsPremium => _isPremium;
- 
-@@ -2478,6 +2506,18 @@ public bool ProcessPinnedMessagesAsMentions
-         private long _secondaryBotUsernameCountMax;
-         public long SecondaryBotUsernameCountMax => _secondaryBotUsernameCountMax;
- 
+@@ -2480,0 +2509,12 @@
 +        private bool _selectGiftResaleGramFilterByDefault;
 +        public bool SelectGiftResaleGramFilterByDefault => _selectGiftResaleGramFilterByDefault;
 +
@@ -3970,76 +2978,31 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +        private bool _showGiftResaleStarFilter;
 +        public bool ShowGiftResaleStarFilter => _showGiftResaleStarFilter;
 +
-         private bool _showMessageEditDateByDefault;
-         public bool ShowMessageEditDateByDefault => _showMessageEditDateByDefault;
- 
-@@ -2701,7 +2741,6 @@ public static class R
-             public const string AddedTextCompositionStyleCountMax = "added_text_composition_style_count_max";
-             public const string AffiliateProgramCommissionPerMilleMax = "affiliate_program_commission_per_mille_max";
-             public const string AffiliateProgramCommissionPerMilleMin = "affiliate_program_commission_per_mille_min";
+@@ -2704,1 +2743,0 @@
 -            public const string AgentBotIds = "agent_bot_ids";
-             public const string AlwaysParseMarkdown = "always_parse_markdown";
-             public const string AnimationSearchBotUsername = "animation_search_bot_username";
-             public const string AntiSpamBotUserId = "anti_spam_bot_user_id";
-@@ -2719,11 +2758,14 @@ public static class R
-             public const string CallPacketTimeoutMs = "call_packet_timeout_ms";
-             public const string CanAcceptCalls = "can_accept_calls";
-             public const string CanArchiveAndMuteNewChatsFromUnknownUsers = "can_archive_and_mute_new_chats_from_unknown_users";
+@@ -2722,1 +2761,3 @@
 -            public const string CanCraftFromWithdrawnFirstGift = "can_craft_from_withdrawn_first_gift";
 +            public const string CanBuyOnChainFixedPriceGifts = "can_buy_on_chain_fixed_price_gifts";
 +            public const string CanBuyOnChainGifts = "can_buy_on_chain_gifts";
 +            public const string CanCraftWithMintedFirstGift = "can_craft_with_minted_first_gift";
-             public const string CanEnablePaidMessages = "can_enable_paid_messages";
-             public const string CanGiftStars = "can_gift_stars";
-             public const string CanIgnoreSensitiveContentRestrictions = "can_ignore_sensitive_content_restrictions";
-             public const string CanPreloadWeather = "can_preload_weather";
+@@ -2726,0 +2768,1 @@
 +            public const string CanRecognizeSpeech = "can_recognize_speech";
-             public const string CanSetNewChatPrivacySettings = "can_set_new_chat_privacy_settings";
-             public const string CanUseLoginPasskey = "can_use_login_passkey";
-             public const string CanUseTextEntitiesInStoryCaption = "can_use_text_entities_in_story_caption";
-@@ -2771,7 +2813,6 @@ public static class R
-             public const string GiveawayBoostCountPerPremium = "giveaway_boost_count_per_premium";
-             public const string GiveawayCountryCountMax = "giveaway_country_count_max";
-             public const string GiveawayDurationMax = "giveaway_duration_max";
+@@ -2774,1 +2815,0 @@
 -            public const string GramTopUpUrl = "gram_top_up_url";
-             public const string GroupAnonymousBotUserId = "group_anonymous_bot_user_id";
-             public const string GroupCallMessageTextLengthMax = "group_call_message_text_length_max";
-             public const string GroupCallParticipantCountMax = "group_call_participant_count_max";
-@@ -2781,7 +2822,6 @@ public static class R
-             public const string IgnoreInlineThumbnails = "ignore_inline_thumbnails";
-             public const string IgnorePlatformRestrictions = "ignore_platform_restrictions";
-             public const string IgnoreSensitiveContentRestrictions = "ignore_sensitive_content_restrictions";
+@@ -2784,1 +2824,0 @@
 -            public const string IsPaidReactionAnonymous = "is_paid_reaction_anonymous";
-             public const string IsPremium = "is_premium";
-             public const string IsPremiumAvailable = "is_premium_available";
-             public const string LanguagePackDatabasePath = "language_pack_database_path";
-@@ -2832,6 +2872,10 @@ public static class R
-             public const string RichMessageTableColumnCountMax = "rich_message_table_column_count_max";
-             public const string RichMessageTextLengthMax = "rich_message_text_length_max";
-             public const string SecondaryBotUsernameCountMax = "secondary_bot_username_count_max";
+@@ -2834,0 +2875,4 @@
 +            public const string SelectGiftResaleGramFilterByDefault = "select_gift_resale_gram_filter_by_default";
 +            public const string SelectGiftResaleStarFilterByDefault = "select_gift_resale_star_filter_by_default";
 +            public const string ShowGiftResaleGramFilter = "show_gift_resale_gram_filter";
 +            public const string ShowGiftResaleStarFilter = "show_gift_resale_star_filter";
-             public const string ShowMessageEditDateByDefault = "show_message_edit_date_by_default";
-             public const string StakeDiceStakeAmountMax = "stake_dice_stake_amount_max";
-             public const string StakeDiceStakeAmountMin = "stake_dice_stake_amount_min";
 diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Services/Wallet/Generated/wallet_engine.cs
-@@ -1040,6 +1040,10 @@ public struct UniffiVTableCallbackInterfaceWalletStatuslessHost
-     
-     
-     
+@@ -1042,0 +1043,4 @@
 +    
 +    
 +    
 +    
-     
-     
-     
-@@ -2199,6 +2203,17 @@ public static extern
-      ulong uniffi_wallet_engine_fn_func_ton_connect_session_restore(RustBuffer @persisted,RustBuffer @config,ref UniffiRustCallStatus _uniffi_out_err
-     );
- 
+@@ -2201,0 +2206,11 @@
 +    #if NET8_0_OR_GREATER
 +    [LibraryImport("wallet_engine")]
 +    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -4051,13 +3014,7 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +     RustBuffer uniffi_wallet_engine_fn_func_decode_ton_connect_sign_data_cell(RustBuffer @schema,RustBuffer @cell,sbyte @testnet,ref UniffiRustCallStatus _uniffi_out_err
 +    );
 +
-     #if NET8_0_OR_GREATER
-     [LibraryImport("wallet_engine")]
-     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
-@@ -2265,6 +2280,17 @@ public static extern
-      RustBuffer uniffi_wallet_engine_fn_func_rotation_mnemonic_public_key(RustBuffer @phrase,ref UniffiRustCallStatus _uniffi_out_err
-     );
- 
+@@ -2267,0 +2283,11 @@
 +    #if NET8_0_OR_GREATER
 +    [LibraryImport("wallet_engine")]
 +    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -4069,13 +3026,7 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +     RustBuffer uniffi_wallet_engine_fn_func_build_contract_state_init(RustBuffer @code,RustBuffer @data,ref UniffiRustCallStatus _uniffi_out_err
 +    );
 +
-     #if NET8_0_OR_GREATER
-     [LibraryImport("wallet_engine")]
-     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
-@@ -2881,6 +2907,17 @@ public static extern
-      ushort uniffi_wallet_engine_checksum_func_ton_connect_session_restore(
-     );
- 
+@@ -2883,0 +2910,11 @@
 +    #if NET8_0_OR_GREATER
 +    [LibraryImport("wallet_engine")]
 +    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -4087,13 +3038,7 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +     ushort uniffi_wallet_engine_checksum_func_decode_ton_connect_sign_data_cell(
 +    );
 +
-     #if NET8_0_OR_GREATER
-     [LibraryImport("wallet_engine")]
-     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
-@@ -2947,6 +2984,17 @@ public static extern
-      ushort uniffi_wallet_engine_checksum_func_rotation_mnemonic_public_key(
-     );
- 
+@@ -2949,0 +2987,11 @@
 +    #if NET8_0_OR_GREATER
 +    [LibraryImport("wallet_engine")]
 +    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -4105,50 +3050,26 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +     ushort uniffi_wallet_engine_checksum_func_build_contract_state_init(
 +    );
 +
-     #if NET8_0_OR_GREATER
-     [LibraryImport("wallet_engine")]
-     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
-@@ -3816,6 +3864,12 @@ static void uniffiCheckApiChecksums() {
-                 throw new UniffiContractChecksumException($"WalletEngine: uniffi bindings expected function `uniffi_wallet_engine_checksum_func_ton_connect_session_restore` checksum `63276`, library returned `{checksum}`");
-             }
-         }
+@@ -3818,0 +3867,6 @@
 +        {
 +            var checksum = _UniFFILib.uniffi_wallet_engine_checksum_func_decode_ton_connect_sign_data_cell();
 +            if (checksum != 37375) {
 +                throw new UniffiContractChecksumException($"WalletEngine: uniffi bindings expected function `uniffi_wallet_engine_checksum_func_decode_ton_connect_sign_data_cell` checksum `37375`, library returned `{checksum}`");
 +            }
 +        }
-         {
-             var checksum = _UniFFILib.uniffi_wallet_engine_checksum_func_convert_ton_address();
-             if (checksum != 28540) {
-@@ -3852,6 +3906,12 @@ static void uniffiCheckApiChecksums() {
-                 throw new UniffiContractChecksumException($"WalletEngine: uniffi bindings expected function `uniffi_wallet_engine_checksum_func_rotation_mnemonic_public_key` checksum `40177`, library returned `{checksum}`");
-             }
-         }
+@@ -3854,0 +3909,6 @@
 +        {
 +            var checksum = _UniFFILib.uniffi_wallet_engine_checksum_func_build_contract_state_init();
 +            if (checksum != 10988) {
 +                throw new UniffiContractChecksumException($"WalletEngine: uniffi bindings expected function `uniffi_wallet_engine_checksum_func_build_contract_state_init` checksum `10988`, library returned `{checksum}`");
 +            }
 +        }
-         {
-             var checksum = _UniFFILib.uniffi_wallet_engine_checksum_method_walletclient_cancel_load_more_activity();
-             if (checksum != 30855) {
-@@ -3950,8 +4010,8 @@ static void uniffiCheckApiChecksums() {
-         }
-         {
-             var checksum = _UniFFILib.uniffi_wallet_engine_checksum_method_walletclient_prepare_transfer();
+@@ -3953,2 +4013,2 @@
 -            if (checksum != 35005) {
 -                throw new UniffiContractChecksumException($"WalletEngine: uniffi bindings expected function `uniffi_wallet_engine_checksum_method_walletclient_prepare_transfer` checksum `35005`, library returned `{checksum}`");
 +            if (checksum != 26193) {
 +                throw new UniffiContractChecksumException($"WalletEngine: uniffi bindings expected function `uniffi_wallet_engine_checksum_method_walletclient_prepare_transfer` checksum `26193`, library returned `{checksum}`");
-             }
-         }
-         {
-@@ -4312,6 +4372,32 @@ static void uniffiCheckApiChecksums() {
- 
- 
- 
+@@ -4314,0 +4375,26 @@
 +class FfiConverterUInt8: FfiConverter<byte, byte> {
 +    public static FfiConverterUInt8 INSTANCE = new FfiConverterUInt8();
 +
@@ -4175,86 +3096,41 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +
 +
 +
- class FfiConverterUInt16: FfiConverter<ushort, ushort> {
-     public static FfiConverterUInt16 INSTANCE = new FfiConverterUInt16();
- 
-@@ -5477,8 +5563,7 @@ internal interface IWalletClient {
-     ///
-     /// The client fetches account state and `seqno` once, resolves one
-     /// `valid_until`, and unlocks the protected phrase once. Both returned BOCs
+@@ -5480,2 +5566,1 @@
 -    /// therefore authorize the same transfer and are mutually exclusive
 -    /// delivery alternatives. This method does not read or write the send
 +    /// share a sequence number and are mutually exclusive delivery alternatives. This method does not read or write the send
-     /// journal and does not submit either message.
-     /// </summary>
-     /// <exception cref="WalletClientException"></exception>
-@@ -6178,8 +6263,7 @@ public async Task<SendResult> SendNftTransfer(NftTransferRequest @request) {
-     ///
-     /// The client fetches account state and `seqno` once, resolves one
-     /// `valid_until`, and unlocks the protected phrase once. Both returned BOCs
+@@ -6181,2 +6266,1 @@
 -    /// therefore authorize the same transfer and are mutually exclusive
 -    /// delivery alternatives. This method does not read or write the send
 +    /// share a sequence number and are mutually exclusive delivery alternatives. This method does not read or write the send
-     /// journal and does not submit either message.
-     /// </summary>
-     /// <exception cref="WalletClientException"></exception>
-@@ -10448,17 +10532,24 @@ public override void Write(PrepareKeyRotationRequest value, BigEndianStream stre
- /// A unique identifier chosen by the application for the prepared transfer.
- /// </param>
- /// <param name="Intent">
+@@ -10451,1 +10535,4 @@
 -/// The immutable messages and expiration policy covered by both signatures.
 +/// The normal messages and the expiration policy shared by both forms.
 +/// </param>
 +/// <param name="GaslessMessages">
 +/// Optional alternate messages for internal delivery through the relayer.
- /// </param>
- internal record PrepareTransferRequest (
-     /// <summary>
-     /// A unique identifier chosen by the application for the prepared transfer.
-     /// </summary>
-     NonEmptyString OperationId, 
-     /// <summary>
+@@ -10459,1 +10546,1 @@
 -    /// The immutable messages and expiration policy covered by both signatures.
 +    /// The normal messages and the expiration policy shared by both forms.
-     /// </summary>
+@@ -10461,1 +10548,5 @@
 -    SendIntent Intent
 +    SendIntent Intent, 
 +    /// <summary>
 +    /// Optional alternate messages for internal delivery through the relayer.
 +    /// </summary>
 +    SendMessage[]? GaslessMessages
- ) {
- }
- 
-@@ -10468,19 +10559,22 @@ class FfiConverterTypePrepareTransferRequest: FfiConverterRustBuffer<PrepareTran
-     public override PrepareTransferRequest Read(BigEndianStream stream) {
-         return new PrepareTransferRequest(
-             OperationId: FfiConverterTypeNonEmptyString.INSTANCE.Read(stream),
+@@ -10471,1 +10562,2 @@
 -            Intent: FfiConverterTypeSendIntent.INSTANCE.Read(stream)
 +            Intent: FfiConverterTypeSendIntent.INSTANCE.Read(stream),
 +            GaslessMessages: FfiConverterOptionalSequenceTypeSendMessage.INSTANCE.Read(stream)
-         );
-     }
- 
-     public override int AllocationSize(PrepareTransferRequest value) {
-         return 0
-             + FfiConverterTypeNonEmptyString.INSTANCE.AllocationSize(value.OperationId)
+@@ -10478,1 +10570,2 @@
 -            + FfiConverterTypeSendIntent.INSTANCE.AllocationSize(value.Intent);
 +            + FfiConverterTypeSendIntent.INSTANCE.AllocationSize(value.Intent)
 +            + FfiConverterOptionalSequenceTypeSendMessage.INSTANCE.AllocationSize(value.GaslessMessages);
-     }
- 
-     public override void Write(PrepareTransferRequest value, BigEndianStream stream) {
-             FfiConverterTypeNonEmptyString.INSTANCE.Write(value.OperationId, stream);
-             FfiConverterTypeSendIntent.INSTANCE.Write(value.Intent, stream);
+@@ -10483,0 +10577,1 @@
 +            FfiConverterOptionalSequenceTypeSendMessage.INSTANCE.Write(value.GaslessMessages, stream);
-     }
- }
- 
-@@ -12732,6 +12826,63 @@ public override void Write(TonConnectSessionConfig value, BigEndianStream stream
- 
- 
- 
+@@ -12734,0 +12829,57 @@
 +/// <summary>
 +/// One decoded field of a `signData` cell.
 +/// </summary>
@@ -4312,60 +3188,30 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +
 +
 +
- /// <summary>
- /// A `signData` request already validated against the session's wallet.
- /// </summary>
-@@ -14720,6 +14871,11 @@ UnsignedDecimalString Nanograms
-     public record All: SendAmount {}
-     
-     
+@@ -14722,0 +14874,5 @@
 +    public record ExactWithMode (
 +        UnsignedDecimalString Nanograms,
 +        byte Mode
 +    ) : SendAmount {}
 +    
- 
-     
- }
-@@ -14737,6 +14893,11 @@ public override SendAmount Read(BigEndianStream stream) {
-             case 2:
-                 return new SendAmount.All(
-                 );
+@@ -14739,0 +14896,5 @@
 +            case 3:
 +                return new SendAmount.ExactWithMode(
 +                    FfiConverterTypeUnsignedDecimalString.INSTANCE.Read(stream),
 +                    FfiConverterUInt8.INSTANCE.Read(stream)
 +                );
-             default:
-                 throw new InternalException(String.Format("invalid enum value '{0}' in FfiConverterTypeSendAmount.Read()", value));
-         }
-@@ -14749,6 +14910,10 @@ public override int AllocationSize(SendAmount value) {
-                     + FfiConverterTypeUnsignedDecimalString.INSTANCE.AllocationSize(variant_value.Nanograms);
-             case SendAmount.All variant_value:
-                 return 4;
+@@ -14751,0 +14913,4 @@
 +            case SendAmount.ExactWithMode variant_value:
 +                return 4
 +                    + FfiConverterTypeUnsignedDecimalString.INSTANCE.AllocationSize(variant_value.Nanograms)
 +                    + FfiConverterUInt8.INSTANCE.AllocationSize(variant_value.Mode);
-             default:
-                 throw new InternalException(String.Format("invalid enum value '{0}' in FfiConverterTypeSendAmount.AllocationSize()", value));
-         }
-@@ -14763,6 +14928,11 @@ public override void Write(SendAmount value, BigEndianStream stream) {
-             case SendAmount.All variant_value:
-                 stream.WriteInt(2);
-                 break;
+@@ -14765,0 +14931,5 @@
 +            case SendAmount.ExactWithMode variant_value:
 +                stream.WriteInt(3);
 +                FfiConverterTypeUnsignedDecimalString.INSTANCE.Write(variant_value.Nanograms, stream);
 +                FfiConverterUInt8.INSTANCE.Write(variant_value.Mode, stream);
 +                break;
-             default:
-                 throw new InternalException(String.Format("invalid enum value '{0}' in FfiConverterTypeSendAmount.Write()", value));
-         }
-@@ -15888,6 +16058,168 @@ public override void Write(TonConnectSessionPhase value, BigEndianStream stream)
- 
- 
- 
+@@ -15890,0 +16061,162 @@
 +/// <summary>
 +/// The result of decoding a `signData` cell by its TL-B schema.
 +/// </summary>
@@ -4528,13 +3374,7 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +
 +
 +
- /// <summary>
- /// The data of one `signData` request, exactly as the dApp sent it.
- /// </summary>
-@@ -18020,6 +18352,37 @@ public override void Write(PendingReason? value, BigEndianStream stream) {
- 
- 
- 
+@@ -18022,0 +18355,31 @@
 +class FfiConverterOptionalSequenceTypeSendMessage: FfiConverterRustBuffer<SendMessage[]?> {
 +    public static FfiConverterOptionalSequenceTypeSendMessage INSTANCE = new FfiConverterOptionalSequenceTypeSendMessage();
 +
@@ -4566,13 +3406,7 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +
 +
 +
- class FfiConverterOptionalTypeBase64Hash: FfiConverterRustBuffer<Base64Hash?> {
-     public static FfiConverterOptionalTypeBase64Hash INSTANCE = new FfiConverterOptionalTypeBase64Hash();
- 
-@@ -18497,6 +18860,52 @@ public override void Write(SendMessage[] value, BigEndianStream stream) {
- 
- 
- 
+@@ -18499,0 +18863,46 @@
 +class FfiConverterSequenceTypeTonConnectSignDataCellField: FfiConverterRustBuffer<TonConnectSignDataCellField[]> {
 +    public static FfiConverterSequenceTypeTonConnectSignDataCellField INSTANCE = new FfiConverterSequenceTypeTonConnectSignDataCellField();
 +
@@ -4619,13 +3453,7 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +
 +
 +
- class FfiConverterSequenceTypeMnemonicScheme: FfiConverterRustBuffer<MnemonicScheme[]> {
-     public static FfiConverterSequenceTypeMnemonicScheme INSTANCE = new FfiConverterSequenceTypeMnemonicScheme();
- 
-@@ -18960,6 +19369,20 @@ public static TonConnectSession TonConnectSessionRestore(string @persisted, TonC
-     }
- 
- 
+@@ -18962,0 +19372,14 @@
 +    /// <summary>
 +    /// Decodes a `signData` cell by the last declaration of its TL-B schema.
 +    ///
@@ -4640,13 +3468,7 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +    }
 +
 +
-     /// <summary>
-     /// Converts a TON address to the requested canonical representation.
-     ///
-@@ -19060,5 +19483,13 @@ public static byte[] RotationMnemonicPublicKey(string @phrase) {
-     }
- 
- 
+@@ -19062,0 +19486,8 @@
 +    public static Boc? BuildContractStateInit(byte[] @code, byte[] @data) {
 +        return FfiConverterOptionalTypeBoc.INSTANCE.Lift(
 +    _UniffiHelpers.RustCall( (ref UniffiRustCallStatus _status) =>
@@ -4655,13 +3477,8 @@ diff --git a/Telegram/Services/Wallet/Generated/wallet_engine.cs b/Telegram/Serv
 +    }
 +
 +
- }
- 
 diff --git a/Telegram/Services/Wallet/IWalletService.cs b/Telegram/Services/Wallet/IWalletService.cs
-@@ -158,6 +158,26 @@ public interface IWalletService
-         /// as its pending sending state, so the caller can find it. Zero for none.</param>
-         Task<WalletTransferResult> SendAsync(string recipient, byte[] recipientPublicKey, long peerUserId, string peerDomain, BigInteger amountNanograms, string comment, bool isCommentPublic, bool allowGasless, int sendingId, WalletVault.WalletVaultLease lease);
- 
+@@ -160,0 +161,20 @@
 +        /// <summary>
 +        /// Signs messages TDLib prepared, exactly as given, and sends them with
 +        /// <c>sendTonWalletTransaction</c>.
@@ -4682,54 +3499,24 @@ diff --git a/Telegram/Services/Wallet/IWalletService.cs b/Telegram/Services/Wall
 +        /// </summary>
 +        Task<WalletTransactionResult> SendNftTransferAsync(WalletNftTransfer transfer, WalletVault.WalletVaultLease lease);
 +
-         /// <summary>
-         /// What the network would charge for a transfer, in nanograms, or null when it cannot be
-         /// said - no wallet, no recipient yet, or the estimate did not come back.
-@@ -168,6 +188,11 @@ public interface IWalletService
-         /// </remarks>
-         Task<BigInteger?> EstimateFeeAsync(string recipient, BigInteger amountNanograms, string comment, bool isCommentPublic);
- 
+@@ -170,0 +191,5 @@
 +        /// <summary>
 +        /// The same for messages TDLib prepared, or null when they cannot be signed as given.
 +        /// </summary>
 +        Task<BigInteger?> EstimateTransactionFeeAsync(IReadOnlyList<TonWalletMessage> messages);
 +
-         /// <summary>
-         /// What the network would charge to replace this wallet's signing key, in nanograms, or
-         /// null when it cannot be said.
 diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Wallet/WalletService.cs
-@@ -148,6 +148,10 @@ private sealed class WalletArchiveRecord
-         private List<TonWalletTransaction> _confirmed = new List<TonWalletTransaction>();
-         private List<TonWalletTransaction> _pending = new List<TonWalletTransaction>();
- 
+@@ -150,0 +151,4 @@
 +        // Who is waiting to hear how a sent transaction ended, by the pending row's id. Guarded by
 +        // _mutex, like the rows.
 +        private readonly Dictionary<string, TaskCompletionSource<bool>> _outcomes = new Dictionary<string, TaskCompletionSource<bool>>();
 +
-         // The two of them, as the view sees them. Rebuilt when either moves, never edited.
-         private IReadOnlyList<TonWalletTransaction> _activity = Array.Empty<TonWalletTransaction>();
-         private WalletResource _activityResource = WalletResource.Idle;
-@@ -539,6 +543,7 @@ private async Task ApplyAsync(TdTonWalletState wallet)
-                         // from the previous one survives the change.
-                         _confirmed = new List<TonWalletTransaction>();
-                         _pending = new List<TonWalletTransaction>();
+@@ -541,0 +546,1 @@
 +                        _outcomes.Clear();
- 
-                         // Whatever was in flight belonged to the wallet that is gone.
-                         StopResolver();
-@@ -1006,7 +1011,7 @@ public async Task<WalletTransferResult> SendAsync(string recipient, byte[] recip
-                 null);
- 
-             var intent = new SendIntent(new SendExpiration.EngineDefault(), new[] { message });
+@@ -1009,1 +1014,1 @@
 -            var prepared = await client.PrepareTransfer(new PrepareTransferRequest(NewRecordId(), intent));
 +            var prepared = await client.PrepareTransfer(new PrepareTransferRequest(NewRecordId(), intent, null));
- 
-             // Both messages cover the same seqno and expiry, so offering both is offering the server
-             // a choice, not two transfers: whichever it broadcasts, the other can never also land.
-@@ -1042,6 +1047,227 @@ public async Task<WalletTransferResult> SendAsync(string recipient, byte[] recip
-             return WalletTransferResult.Sent;
-         }
- 
+@@ -1044,0 +1050,221 @@
 +        public async Task<WalletTransactionResult> SendTransactionAsync(IReadOnlyList<TonWalletMessage> messages, IReadOnlyList<TonWalletMessage> gaslessMessages, WalletVault.WalletVaultLease lease)
 +        {
 +            var client = _client;
@@ -4951,38 +3738,14 @@ diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Walle
 +            return result;
 +        }
 +
-         /// <summary>
-         /// Settles the row SendAsync added, once the account answers the transfer.
-         /// </summary>
-@@ -1083,6 +1309,7 @@ private async Task CompleteTransferAsync(string operationId, Task<Object> reques
-                         _pending = items;
- 
-                         Succeed(pending.Id, result.Transaction);
+@@ -1085,0 +1312,1 @@
 +                        Settle(pending.Id, true);
-                         AddConfirmed(result.Transaction);
-                     }
-                     else if (response is TonWalletTransferResult accepted)
-@@ -1111,6 +1338,8 @@ private async Task CompleteTransferAsync(string operationId, Task<Object> reques
-                         items[index] = With(pending, new TonWalletTransactionStateFailed(), pending.Type);
-                         _pending = items;
- 
+@@ -1113,0 +1341,2 @@
 +                        Settle(pending.Id, false);
 +
-                         RebuildActivity();
-                     }
-                     else
-@@ -1154,6 +1383,7 @@ private static TonWalletTransaction With(TonWalletTransaction transaction, TonWa
-                 transaction.PeerDomain,
-                 transaction.Date,
-                 transaction.FeeAmount,
+@@ -1156,0 +1386,1 @@
 +                transaction.IsSuspectedSpam,
-                 state,
-                 type);
-         }
-@@ -1198,6 +1428,30 @@ private static TonWalletTransaction With(TonWalletTransaction transaction, TonWa
-             }
-         }
- 
+@@ -1200,0 +1431,24 @@
 +        public async Task<BigInteger?> EstimateTransactionFeeAsync(IReadOnlyList<TonWalletMessage> messages)
 +        {
 +            var client = _client;
@@ -5007,31 +3770,13 @@ diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Walle
 +            }
 +        }
 +
-         /// <summary>
-         /// Text that encodes to as many bytes as <paramref name="comment"/> will once encrypted.
-         /// </summary>
-@@ -1861,7 +2115,7 @@ public async Task<bool> AnswerRequestAsync(WalletRequest request, bool accept, W
- 
-             try
-             {
+@@ -1864,1 +2118,1 @@
 -                prepared = await client.PrepareTransfer(new PrepareTransferRequest(NewRecordId(), send.Request.Intent));
 +                prepared = await client.PrepareTransfer(new PrepareTransferRequest(NewRecordId(), send.Request.Intent, null));
-             }
-             catch (Exception ex) when (ex is not WalletAccessDeniedException)
-             {
-@@ -1986,7 +2240,7 @@ public async Task<WidgetQueryType> SendWidgetTransactionAsync(WalletRequest requ
- 
-             try
-             {
+@@ -1989,1 +2243,1 @@
 -                prepared = await client.PrepareTransfer(new PrepareTransferRequest(NewRecordId(), request.Intent));
 +                prepared = await client.PrepareTransfer(new PrepareTransferRequest(NewRecordId(), request.Intent, null));
-             }
-             catch (WalletClientException ex) when (ex is WalletClientException.InvalidSendRequest or WalletClientException.EmulationRejected
-                 or WalletClientException.InsufficientBalance or WalletClientException.InsufficientBalanceForFees)
-@@ -3004,6 +3258,15 @@ public string PredecessorOf(string transactionId)
-             }
-         }
- 
+@@ -3006,0 +3261,9 @@
 +        private void Settle(string pendingId, bool landed)
 +        {
 +            if (_outcomes.TryGetValue(pendingId, out var outcome))
@@ -5041,99 +3786,42 @@ diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Walle
 +            }
 +        }
 +
-         // Kept for the session: the list keys a transaction by its predecessor for as long as it
-         // holds it, and a pending row is rare enough that this never grows to matter.
-         private void Succeed(string pendingId, TonWalletTransaction transaction)
-@@ -3145,6 +3408,7 @@ private void AddPending(string recipient, long peerUserId, string peerDomain, Bi
-                 peerDomain ?? string.Empty,
-                 (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                 0,
+@@ -3147,0 +3411,1 @@
 +                false,
-                 new TonWalletTransactionStatePending(operationId, string.Empty, (int)validUntil),
-                 new TonWalletTransactionTypeTransfer(
-                     -(long)amountNanograms,
-@@ -3398,6 +3662,7 @@ private async Task<bool> ResolveByMessageHashAsync(List<TonWalletTransaction> wa
-                 foreach (var (id, transaction) in landed)
-                 {
-                     Succeed(id, transaction);
+@@ -3400,0 +3665,1 @@
 +                    Settle(id, true);
-                     AddConfirmed(transaction);
-                 }
- 
-@@ -3472,6 +3737,7 @@ private async Task<bool> ApplyResolutionAsync(SendSnapshot snapshot, List<TonWal
-                         Logger.Info(string.Format("wallet transfer confirmed: {0}", snapshot.Resolution?.TransactionHash));
- 
-                         items.RemoveAt(index);
+@@ -3474,0 +3740,1 @@
 +                        Settle(pending.Id, true);
- 
-                         landed = true;
-                         changed = true;
-@@ -3489,9 +3755,11 @@ private async Task<bool> ApplyResolutionAsync(SendSnapshot snapshot, List<TonWal
-                             pending.PeerDomain,
-                             pending.Date,
-                             pending.FeeAmount,
+@@ -3491,0 +3758,1 @@
 +                            pending.IsSuspectedSpam,
-                             new TonWalletTransactionStateFailed(),
-                             pending.Type);
- 
+@@ -3494,0 +3762,1 @@
 +                        Settle(pending.Id, false);
-                         changed = true;
-                     }
-                 }
-@@ -4221,7 +4489,7 @@ private double CurrencyRate(string currency)
-         /// <summary>
-         /// Whether two addresses name the same account, whichever form each is written in.
-         /// </summary>
+@@ -4224,1 +4492,1 @@
 -        private static bool IsSameAddress(string left, string right)
 +        internal static bool IsSameAddress(string left, string right)
-         {
-             if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right))
-             {
-@@ -4257,21 +4525,24 @@ private static bool IsSameAddress(string left, string right)
-         /// case the flag exists for, and sending to it unbounced is how the funds are lost.
-         ///
-         /// A raw `workchain:hex` address carries no flag, and bounceable is the safe reading of
+@@ -4260,1 +4528,3 @@
 -        /// silence - a bounce costs the fees, not the transfer.
 +        /// silence - a bounce costs the fees, not the transfer. The exception is a message that
 +        /// <paramref name="deploys"/> the contract it goes to, which is sent unbounced, the way a
 +        /// deployment always is.
-         /// </remarks>
+@@ -4262,1 +4532,1 @@
 -        private static bool Bounceable(string address)
 +        private static bool Bounceable(string address, bool deploys = false)
-         {
-             try
-             {
+@@ -4266,2 +4536,3 @@
 -                return WalletEngineMethods.ParseTonAddress(address).Format is not TonAddressFormat.UserFriendly friendly
 -                    || friendly.Bounceable;
 +                return WalletEngineMethods.ParseTonAddress(address).Format is TonAddressFormat.UserFriendly friendly
 +                    ? friendly.Bounceable
 +                    : !deploys;
-             }
-             catch (Exception ex)
-             {
-                 // Unparseable here means the transfer is about to fail anyway, and the engine is
-                 // the one that should say so.
-                 Logger.Error("wallet address could not be read for its bounce flag: " + ex.Message);
+@@ -4274,1 +4545,1 @@
 -                return true;
 +                return !deploys;
-             }
-         }
- 
 diff --git a/Telegram/Services/Wallet/WalletState.cs b/Telegram/Services/Wallet/WalletState.cs
-@@ -7,7 +7,9 @@
- 
- using System.Collections.Generic;
- using System.Numerics;
+@@ -9,0 +10,1 @@
 +using System.Threading.Tasks;
- using Telegram.Td.Api;
+@@ -10,0 +12,1 @@
 +using EngineSendMessage = WalletEngine.SendMessage;
- 
- namespace Telegram.Services.Wallet
- {
-@@ -414,4 +416,79 @@ private WalletTransferResult(bool commentUnavailable)
-         /// </remarks>
-         public bool IsCommentUnavailable { get; }
-     }
+@@ -416,0 +419,75 @@
 +
 +    public enum WalletTransactionStatus
 +    {
@@ -5209,12 +3897,8 @@ diff --git a/Telegram/Services/Wallet/WalletState.cs b/Telegram/Services/Wallet/
 +
 +        internal EngineSendMessage[] Messages { get; }
 +    }
- }
 diff --git a/Telegram/ViewModels/ChooseChatsViewModel.cs b/Telegram/ViewModels/ChooseChatsViewModel.cs
-@@ -189,6 +189,28 @@ protected override Task OnNavigatedToAsync(object parameter, NavigationMode mode
-                         break;
-                     }
- 
+@@ -191,0 +192,22 @@
 +                case ChooseChatsConfigurationInviteToBot:
 +                    SelectionMode = ListViewSelectionMode.Multiple;
 +                    Options = new ChooseChatsOptions()
@@ -5237,13 +3921,7 @@ diff --git a/Telegram/ViewModels/ChooseChatsViewModel.cs b/Telegram/ViewModels/C
 +
 +                    Title = Strings.BotInviteToBot;
 +                    break;
-                 case ChooseChatsConfigurationShareStory:
-                     SelectionMode = ListViewSelectionMode.Multiple;
-                     Options = ChooseChatsOptions.PostMessages;
-@@ -308,6 +330,15 @@ protected override Task OnNavigatedToAsync(object parameter, NavigationMode mode
- 
-                         break;
-                     }
+@@ -310,0 +333,9 @@
 +                case ChooseChatsConfigurationDepositGift:
 +                    SelectionMode = ListViewSelectionMode.None;
 +                    Options = ChooseChatsOptions.UsersAndChannels;
@@ -5253,25 +3931,13 @@ diff --git a/Telegram/ViewModels/ChooseChatsViewModel.cs b/Telegram/ViewModels/C
 +
 +                    Title = Strings.Gift2TransferShort;
 +                    break;
- 
-                 case ChooseChatsConfigurationCreateGroupCall:
-                     SelectionMode = ListViewSelectionMode.Multiple;
-@@ -879,6 +910,11 @@ private async void SendExecute()
-                     await TransferGiftPopup.TransferAsync(ClientService, NavigationService, transferGift.Gift, chats[0]);
-                 }
-             }
+@@ -881,0 +913,5 @@
 +            else if (_configuration is ChooseChatsConfigurationDepositGift depositGift)
 +            {
 +                NavigationService.HidePopup(typeof(ChooseChatsPopup));
 +                await GiftOnChainHelper.DepositAsync(ClientService, NavigationService, depositGift.Gift, chats[0].ToMessageSender());
 +            }
-             else if (_configuration is ChooseChatsConfigurationCreateGroupCall)
-             {
-                 Session.Resolve<IVoipService>().CreateGroupCall(NavigationService, Array.Empty<long>());
-@@ -896,6 +932,41 @@ private async void SendExecute()
-                 ClientService.Send(new SetChatTheme(chats[0].Id, new InputChatThemeGift(setTheme.Gift.Name)));
-                 NavigationService.NavigateToChat(chats[0]);
-             }
+@@ -898,0 +935,35 @@
 +            else if (_configuration is ChooseChatsConfigurationInviteToBot inviteToBot && ClientService.TryGetUser(inviteToBot.BotUserId, out User bot))
 +            {
 +                var users = chats
@@ -5307,14 +3973,8 @@ diff --git a/Telegram/ViewModels/ChooseChatsViewModel.cs b/Telegram/ViewModels/C
 +                    }
 +                }
 +            }
-             else if (_configuration is ChooseChatsConfigurationInviteToChat inviteToChat && ClientService.TryGetChat(inviteToChat.ChatId, out Chat chat))
-             {
-                 async Task<Object> AddChatMembers(Chat chat, IEnumerable<long> users)
 diff --git a/Telegram/ViewModels/DialogViewModel.Messages.cs b/Telegram/ViewModels/DialogViewModel.Messages.cs
-@@ -457,6 +457,18 @@ public void RevertMessage(MessageViewModel message)
- 
-         #endregion
- 
+@@ -459,0 +460,12 @@
 +        #region Gift offers
 +
 +        public void DeclineGiftOnChainPurchaseOffer(MessageViewModel message)
@@ -5327,40 +3987,19 @@ diff --git a/Telegram/ViewModels/DialogViewModel.Messages.cs b/Telegram/ViewMode
 +
 +        #endregion
 +
-         #region Delete
- 
-         public void DeleteMessage(MessageViewModel message)
-@@ -569,11 +581,16 @@ private async void DeleteMessages(Chat chat, IList<MessageViewModel> messages)
-                 ClientService.Send(new DeleteMessages(group.Key, group.Select(x => x.Id).ToVector(), revoke));
-             }
- 
+@@ -572,1 +584,1 @@
 -            foreach (var sender in popup.DeleteAll)
 +            foreach (var sender in popup.DeleteAllMessages)
-             {
-                 ClientService.Send(new DeleteChatMessagesBySender(chat.Id, sender));
-             }
- 
+@@ -576,0 +589,5 @@
 +            foreach (var sender in popup.DeleteAllReactions)
 +            {
 +                ClientService.Send(new DeleteAllRecentMessageReactionsFromSender(chat.Id, sender));
 +            }
 +
-             foreach (var sender in popup.BanUser)
-             {
-                 ClientService.Send(new SetChatMemberStatus(chat.Id, sender, popup.SelectedStatus));
-@@ -2579,7 +2596,7 @@ public async void ExecuteServiceMessage(MessageViewModel message)
-                     receivedGift = await ClientService.SendAsync(new GetReceivedGift(upgradedGift.ReceivedGiftId)) as ReceivedGift;
-                 }
- 
+@@ -2582,1 +2599,1 @@
 -                receivedGift ??= new ReceivedGift(upgradedGift.ReceivedGiftId, upgradedGift.SenderId, upgradedGift.Text, 0, upgradedGift.IsPrivate, upgradedGift.IsSaved, false, false, upgradedGift.CanBeTransferred, false, false, message.Date, new SentGiftUpgraded(upgradedGift.Gift), Array.Empty<int>(), 0, 0, false, upgradedGift.TransferStarCount, upgradedGift.DropOriginalDetailsStarCount, upgradedGift.NextTransferDate, upgradedGift.NextResaleDate, upgradedGift.ExportDate, string.Empty, upgradedGift.CraftDate);
 +                receivedGift ??= new ReceivedGift(upgradedGift.ReceivedGiftId, upgradedGift.SenderId, upgradedGift.Text, 0, upgradedGift.IsPrivate, upgradedGift.IsSaved, false, false, upgradedGift.CanBeTransferred, false, false, message.Date, new SentGiftUpgraded(upgradedGift.Gift), Array.Empty<int>(), 0, 0, false, upgradedGift.TransferStarCount, upgradedGift.DropOriginalDetailsStarCount, upgradedGift.NextTransferDate, upgradedGift.NextResaleDate, upgradedGift.MintDate, string.Empty, upgradedGift.CraftDate);
- 
-                 ShowPopup(new ReceivedGiftPopup(ClientService, NavigationService, receivedGift, upgradedGift.ReceiverId, null, fromMessage: true));
-             }
-@@ -2620,6 +2637,13 @@ public async void ExecuteServiceMessage(MessageViewModel message)
-                 // just sent - which the account does not know about yet - opens too.
-                 var wallet = Session.Resolve<IWalletService>();
- 
+@@ -2622,0 +2640,7 @@
 +                // The first incoming transfer is introduced before it is opened.
 +                if (!message.IsOutgoing && ClientService.TryGetSuggestedAction(out SuggestedActionViewFirstTonWalletTransferHint hint))
 +                {
@@ -5368,9 +4007,6 @@ diff --git a/Telegram/ViewModels/DialogViewModel.Messages.cs b/Telegram/ViewMode
 +                    await ShowPopupAsync(new Views.Wallet.Popups.WalletFirstGramsPopup(ClientService));
 +                }
 +
-                 var transaction = await wallet.GetTransactionAsync(tonWalletTransfer.TransactionId);
-                 if (transaction != null)
-                 {
 diff --git a/Telegram/ViewModels/MainViewModel.ChatListHint.cs b/Telegram/ViewModels/MainViewModel.ChatListHint.cs
 @@ -0,0 +1,500 @@
 +//
@@ -5988,29 +4624,14 @@ diff --git a/Telegram/ViewModels/MainViewModel.Suggestions.cs b/Telegram/ViewMod
 +    }
 +}
 diff --git a/Telegram/ViewModels/MainViewModel.cs b/Telegram/ViewModels/MainViewModel.cs
-@@ -39,15 +39,17 @@ public partial class MainViewModel : MultiViewModelBase, IDisposable
-         private readonly IVoipService _voipService;
-         private readonly ICloudUpdateService _cloudUpdateService;
-         private readonly IShortcutsService _shortcutService;
+@@ -41,0 +42,1 @@
 +        private readonly IProfilePhotoService _profilePhotoService;
- 
+@@ -43,1 +44,1 @@
 -        public MainViewModel(IClientService clientService, ISettingsService settingsService, IStorageService storageService, IEventAggregator aggregator, INotificationsService pushService, IContactsService contactsService, IPasscodeService passcodeService, IVoipService voipService, ISettingsSearchService settingsSearchService, ICloudUpdateService cloudUpdateService, IShortcutsService shortcutService)
 +        public MainViewModel(IClientService clientService, ISettingsService settingsService, IStorageService storageService, IEventAggregator aggregator, INotificationsService pushService, IContactsService contactsService, IPasscodeService passcodeService, IVoipService voipService, ISettingsSearchService settingsSearchService, ICloudUpdateService cloudUpdateService, IShortcutsService shortcutService, IProfilePhotoService profilePhotoService)
-             : base(clientService, settingsService, aggregator)
-         {
-             _contactsService = contactsService;
-             _passcodeService = passcodeService;
-             _voipService = voipService;
-             _cloudUpdateService = cloudUpdateService;
-             _shortcutService = shortcutService;
+@@ -50,0 +52,1 @@
 +            _profilePhotoService = profilePhotoService;
- 
-             Folders = new ChatFolderCollection();
- 
-@@ -491,42 +493,6 @@ public void UnfreezeAccount()
-             ShowPopup(new FrozenPopup(ClientService.FreezeState));
-         }
- 
+@@ -494,36 +495,0 @@
 -        public async void SetBirthdate()
 -        {
 -            async Task<UserPrivacySettingRule> GetPrimaryRuleAsync()
@@ -6047,34 +4668,16 @@ diff --git a/Telegram/ViewModels/MainViewModel.cs b/Telegram/ViewModels/MainView
 -            ClientService.Send(new HideSuggestedAction(new SuggestedActionSetBirthdate()));
 -        }
 -
-         public async void UpdateApp()
-         {
-             await _cloudUpdateService.LaunchAsync();
 diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs
-@@ -95,7 +95,7 @@ private static void Refresh(ReceivedGift cached, ReceivedGift gift)
-             cached.DropOriginalDetailsStarCount = gift.DropOriginalDetailsStarCount;
-             cached.NextTransferDate = gift.NextTransferDate;
-             cached.NextResaleDate = gift.NextResaleDate;
+@@ -98,1 +98,1 @@
 -            cached.ExportDate = gift.ExportDate;
 +            cached.MintDate = gift.MintDate;
-             cached.PrepaidUpgradeHash = gift.PrepaidUpgradeHash;
-             cached.CraftDate = gift.CraftDate;
-         }
-@@ -716,7 +716,9 @@ protected void OnItemsReady()
- 
-         public ReceivedGiftsCollection CreateItemsSource(GiftCollectionViewModel collection)
-         {
+@@ -719,1 +719,3 @@
 -            return new ReceivedGiftsCollection(this, _senderId, collection, _excludeUnsaved, _excludeSaved, _excludeUnlimited, _excludeUpgradable, _excludeNonUpgradable, _excludeUpgraded, _sortByPrice);
 +            // A collection keeps the order its owner gave it, which is also the order its gifts are dragged into.
 +            var sortByPrice = _sortByPrice && collection.Id == 0;
 +            return new ReceivedGiftsCollection(this, _senderId, collection, _excludeUnsaved, _excludeSaved, _excludeUnlimited, _excludeUpgradable, _excludeNonUpgradable, _excludeUpgraded, sortByPrice);
-         }
- 
-         public bool CompareItems(ReceivedGift oldItem, ReceivedGift newItem)
-@@ -1224,6 +1226,148 @@ public async void SetPinnedItems()
-             ItemsView.SetSource(_selectedCollection.Items);
-         }
- 
+@@ -1226,0 +1229,142 @@
 +        /// <summary>
 +        /// Gifts in a collection can be dragged only while the list shows all of it:
 +        /// reorderGiftCollectionGifts moves the given gifts to the front, so a filtered list would
@@ -6217,85 +4820,77 @@ diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/
 +            }
 +        }
 +
-         public void CopyGift(ReceivedGift gift)
-         {
-             if (gift.Gift is SentGiftUpgraded upgraded)
 diff --git a/Telegram/ViewModels/Profile/ProfileTabsViewModel.cs b/Telegram/ViewModels/Profile/ProfileTabsViewModel.cs
-@@ -427,56 +427,67 @@ protected async Task UpdateSharedCountAsync(Chat chat, IList<ProfileTabItem> tab
-                 savedMessagesTopicId = savedMessagesTopic.SavedMessagesTopicId;
-             }
- 
+@@ -430,1 +430,2 @@
 -            async Task<Count> GetMessageCountAsync(SearchMessagesFilter filter, bool returnLocal)
 +            // A local answer is -1 when TDLib does not know the count.
 +            async Task<IReadOnlyList<int>> GetMessageCountsAsync(SearchMessagesFilter[] query, bool returnLocal)
-             {
+@@ -432,1 +433,1 @@
 -                var countTask = ClientService.SendAsync(new GetChatMessageCount(chat.Id, Topic, filter, returnLocal));
 +                var countsTask = ClientService.SendAsync(new GetChatMessageCounts(chat.Id, Topic, query, returnLocal));
- 
+@@ -434,2 +435,1 @@
 -                // Polls open in their own chat history, which does not merge.
 -                if (_upgradedFromChatId == 0 || filter is SearchMessagesFilterPoll)
 +                if (_upgradedFromChatId == 0)
-                 {
+@@ -437,1 +437,1 @@
 -                    return await countTask as Count;
 +                    return await countsTask is ChatMessageCounts only ? only.Counts : null;
-                 }
- 
+@@ -440,1 +440,1 @@
 -                var upgradedFromTask = ClientService.SendAsync(new GetChatMessageCount(_upgradedFromChatId, null, filter, returnLocal));
 +                var upgradedFromTask = ClientService.SendAsync(new GetChatMessageCounts(_upgradedFromChatId, null, query, returnLocal));
- 
+@@ -442,2 +442,1 @@
 -                var count = await countTask as Count;
 -                if (count != null && await upgradedFromTask is Count upgradedFrom)
 +                if (await countsTask is not ChatMessageCounts counts)
-                 {
+@@ -445,4 +444,2 @@
 -                    if (count.CountValue < 0 || upgradedFrom.CountValue < 0)
 -                    {
 -                        return new Count(-1);
 -                    }
 +                    return null;
 +                }
- 
+@@ -450,1 +447,3 @@
 -                    return new Count(count.CountValue + upgradedFrom.CountValue);
 +                if (await upgradedFromTask is not ChatMessageCounts upgradedFrom)
 +                {
 +                    return counts.Counts;
-                 }
- 
+@@ -453,2 +452,1 @@
 -                return count;
 -            }
 +                var merged = new int[query.Length];
- 
+@@ -456,4 +454,1 @@
 -            // A local answer is -1 when TDLib does not know the count.
 -            async Task<Count> GetCountAsync(SearchMessagesFilter filter, bool returnLocal)
 -            {
 -                if (filter is SearchMessagesFilterEmpty)
 +                for (int i = 0; i < merged.Length; i++)
-                 {
+@@ -461,1 +456,5 @@
 -                    if (IsSavedMessages || MyProfile)
 +                    var count = counts.Counts[i];
 +                    var upgradedFromCount = upgradedFrom.Counts[i];
 +
 +                    // Polls open in their own chat history, which does not merge.
 +                    if (query[i] is SearchMessagesFilterPoll)
-                     {
+@@ -463,1 +462,1 @@
 -                        return new Count(0);
 +                        merged[i] = count;
-                     }
+@@ -465,1 +464,1 @@
 -                    else if (returnLocal)
 +                    else if (count < 0 || upgradedFromCount < 0)
-                     {
+@@ -467,1 +466,1 @@
 -                        return new Count(-1);
 +                        merged[i] = -1;
-                     }
+@@ -469,3 +468,1 @@
 -
 -                    var response = await ClientService.SendAsync(new GetSavedMessagesTopicHistory(chat.Id, 0, 0, 1));
 -                    if (response is Messages messages)
 +                    else
-                     {
+@@ -473,1 +470,1 @@
 -                        return new Count(messages.TotalCount);
 +                        merged[i] = count + upgradedFromCount;
-                     }
+@@ -474,0 +472,1 @@
 +                }
- 
+@@ -476,1 +474,14 @@
 -                    return new Count(0);
 +                return merged;
 +            }
@@ -6311,26 +4906,19 @@ diff --git a/Telegram/ViewModels/Profile/ProfileTabsViewModel.cs b/Telegram/View
 +                if (response is Messages messages)
 +                {
 +                    return messages.TotalCount;
-                 }
- 
+@@ -479,1 +490,1 @@
 -                return await GetMessageCountAsync(filter, returnLocal);
 +                return 0;
-             }
- 
-             void UpdateDataSource(SearchMessagesFilter filter, int count)
-@@ -524,16 +535,14 @@ ProfileTabItem CreateTab(SearchMessagesFilter filter, int count)
-                 };
-             }
- 
+@@ -527,1 +538,1 @@
 -            async Task<ProfileTabItem> LoadTabAsync(SearchMessagesFilter filter)
 +            async Task<ProfileTabItem> LoadTabAsync(SearchMessagesFilter filter, Task<int> request)
-             {
+@@ -529,3 +540,2 @@
 -                if (await GetCountAsync(filter, false) is Count count)
 -                {
 -                    UpdateDataSource(filter, count.CountValue);
 +                var count = await request;
 +                UpdateDataSource(filter, count);
- 
+@@ -533,4 +543,3 @@
 -                    if (count.CountValue > 0)
 -                    {
 -                        return CreateTab(filter, count.CountValue);
@@ -6338,24 +4926,18 @@ diff --git a/Telegram/ViewModels/Profile/ProfileTabsViewModel.cs b/Telegram/View
 +                if (count > 0)
 +                {
 +                    return CreateTab(filter, count);
-                 }
- 
-                 return null;
-@@ -552,38 +561,60 @@ bool IsMainTab(SearchMessagesFilter filter)
-                 };
-             }
- 
+@@ -555,1 +564,3 @@
 -            var local = new Task<Count>[filters.Length];
 +            // searchMessagesFilterEmpty fails the whole batch, and here it stands for the saved messages tab, which is counted apart.
 +            var messageFilters = Array.FindAll(filters, x => x is not SearchMessagesFilterEmpty);
 +            var local = await GetMessageCountsAsync(messageFilters, true);
- 
+@@ -557,1 +568,4 @@
 -            for (int i = 0; i < filters.Length; i++)
 +            var counts = new int[filters.Length];
 +            var unknown = new List<SearchMessagesFilter>();
 +
 +            for (int i = 0, j = 0; i < filters.Length; i++)
-             {
+@@ -559,2 +573,8 @@
 -                local[i] = GetCountAsync(filters[i], true);
 -            }
 +                if (filters[i] is SearchMessagesFilterEmpty)
@@ -6366,7 +4948,7 @@ diff --git a/Telegram/ViewModels/Profile/ProfileTabsViewModel.cs b/Telegram/View
 +                {
 +                    counts[i] = local != null ? local[j] : 0;
 +                    j++;
- 
+@@ -562,1 +582,6 @@
 -            var counts = await Task.WhenAll(local);
 +                    if (counts[i] < 0)
 +                    {
@@ -6374,39 +4956,31 @@ diff --git a/Telegram/ViewModels/Profile/ProfileTabsViewModel.cs b/Telegram/View
 +                    }
 +                }
 +            }
- 
-             // Sent before anything waits on one, as each is a server round trip.
+@@ -564,0 +590,1 @@
 +            var server = unknown.Count > 0 ? GetMessageCountsAsync(unknown.ToArray(), false) : null;
-             var requests = new Task<ProfileTabItem>[filters.Length];
- 
+@@ -567,1 +593,1 @@
 -            for (int i = 0; i < filters.Length; i++)
 +            for (int i = 0, j = 0; i < filters.Length; i++)
-             {
+@@ -569,1 +595,5 @@
 -                if (counts[i]?.CountValue < 0)
 +                if (counts[i] >= 0)
 +                {
 +                    continue;
 +                }
 +                else if (filters[i] is SearchMessagesFilterEmpty)
-                 {
+@@ -571,1 +601,5 @@
 -                    requests[i] = LoadTabAsync(filters[i]);
 +                    requests[i] = LoadTabAsync(filters[i], GetSavedMessagesCountAsync());
 +                }
 +                else
 +                {
 +                    requests[i] = LoadTabAsync(filters[i], GetCountAtAsync(server, j++));
-                 }
-             }
- 
-             for (int i = 0; i < filters.Length; i++)
-             {
-                 if (requests[i] == null)
-                 {
+@@ -579,3 +613,1 @@
 -                    if (counts[i] is Count count)
 -                    {
 -                        UpdateDataSource(filters[i], count.CountValue);
 +                    UpdateDataSource(filters[i], counts[i]);
- 
+@@ -583,4 +615,3 @@
 -                        if (count.CountValue > 0)
 -                        {
 -                            tabs.Add(CreateTab(filters[i], count.CountValue));
@@ -6414,43 +4988,19 @@ diff --git a/Telegram/ViewModels/Profile/ProfileTabsViewModel.cs b/Telegram/View
 +                    if (counts[i] > 0)
 +                    {
 +                        tabs.Add(CreateTab(filters[i], counts[i]));
-                     }
-                 }
-                 else if (IsMainTab(filters[i]))
 diff --git a/Telegram/ViewModels/Settings/SettingsProfileColorViewModel.cs b/Telegram/ViewModels/Settings/SettingsProfileColorViewModel.cs
-@@ -94,7 +94,7 @@ private async Task<LoadMoreItemsResult> LoadMoreItemsAsync(CancellationToken tok
-             {
-                 var totalCount = 0u;
- 
+@@ -97,1 +97,1 @@
 -                var response = await _clientService.SendAsync(new SearchGiftsForResale(_gift.Gift.Id, new GiftForResaleOrderPrice(), false, false, Array.Empty<UpgradedGiftAttributeId>(), _nextOffset, 24));
 +                var response = await _clientService.SendAsync(new SearchGiftsForResale(_gift.Gift.Id, new GiftForResaleOrderPrice(), false, false, false, false, Array.Empty<UpgradedGiftAttributeId>(), _nextOffset, 24));
-                 if (response is GiftsForResale gifts)
-                 {
-                     foreach (var gift in gifts.Gifts)
 diff --git a/Telegram/ViewModels/SettingsViewModel.cs b/Telegram/ViewModels/SettingsViewModel.cs
-@@ -78,6 +78,7 @@ protected override Task OnNavigatedToAsync(object parameter, NavigationMode mode
-                 ClientService.Send(new GetUserFullInfo(item.Id));
-             }
- 
+@@ -80,0 +81,1 @@
 +            UpdateSuggestion();
-             return Task.CompletedTask;
-         }
- 
-@@ -88,6 +89,7 @@ public override void Subscribe()
-                 .Subscribe<UpdateOwnedStarCount>(Handle)
-                 .Subscribe<UpdateOwnedGramCount>(Handle)
-                 .Subscribe<UpdateTonWalletState>(Handle)
+@@ -90,0 +92,1 @@
 +                .Subscribe<UpdateSuggestedActions>(Handle)
-                 .Subscribe<UpdateOption>(Handle);
-         }
- 
-@@ -171,69 +173,9 @@ public async void Ask()
-             }
-         }
- 
+@@ -174,1 +176,1 @@
 -        public async void PremiumGifting()
 +        public void PremiumGifting()
-         {
+@@ -176,61 +178,1 @@
 -            var popup = ChooseChatsPopup.Create(NavigationService, Strings.GiftTelegramPremiumOrStarsTitle);
 -
 -            if (ClientService.TryGetUser(ClientService.Options.MyId, out User self))
@@ -6513,64 +5063,32 @@ diff --git a/Telegram/ViewModels/SettingsViewModel.cs b/Telegram/ViewModels/Sett
 -                }
 -            }
 +            GiftHelper.ChooseRecipient(ClientService, NavigationService);
-         }
- 
-         public void Search(string query)
 diff --git a/Telegram/ViewModels/Stories/StoryListViewModel.cs b/Telegram/ViewModels/Stories/StoryListViewModel.cs
-@@ -24,7 +24,9 @@
- using Telegram.Services.Factories;
- using Telegram.Td.Api;
- using Telegram.Views;
+@@ -26,0 +27,1 @@
 +using Telegram.ViewModels.Supergroups;
- using Telegram.Views.Chats;
+@@ -27,0 +29,1 @@
 +using Telegram.Views.Chats.Popups;
- using Telegram.Views.Popups;
- using Telegram.Views.Premium.Popups;
- using Telegram.Views.Stories.Popups;
-@@ -221,12 +223,19 @@ public async Task RetryStoryAsync(StoryViewModel story)
-         {
-             // A post that failed on a limit would only fail again. Any other failure shows on the
-             // story itself, with the new error.
+@@ -224,1 +226,2 @@
 -            if (await CanPostStoryAsync(story.PosterChatId, ElementTheme.Dark))
 +            var canPost = await CanPostStoryAsync(story.PosterChatId, ElementTheme.Dark);
 +            if (canPost)
-             {
-                 await _storyService.RetryAsync(story);
-             }
-         }
- 
+@@ -229,0 +233,6 @@
 +        // Over the publish sheet, which is dark.
 +        private Task<bool> CanPostStoryDarkAsync(long chatId)
 +        {
 +            return CanPostStoryAsync(chatId, ElementTheme.Dark);
 +        }
 +
-         // Says why not, where a story cannot be posted to the chat now.
-         private async Task<bool> CanPostStoryAsync(long chatId, ElementTheme requestedTheme = ElementTheme.Default)
-         {
-@@ -236,7 +245,10 @@ private async Task<bool> CanPostStoryAsync(long chatId, ElementTheme requestedTh
-                 case CanPostStoryResultOk:
-                     return true;
-                 case CanPostStoryResultPremiumNeeded:
+@@ -239,1 +248,4 @@
 -                    NavigationService.ShowPromo(new PremiumFeatureUpgradedStories());
 +                    ToastPopup.ShowFeaturePromo(NavigationService, Strings.StoriesPremiumHint2, new PremiumFeatureUpgradedStories());
 +                    break;
 +                case CanPostStoryResultBoostNeeded:
 +                    await ShowBoostNeededAsync(chatId, requestedTheme);
-                     break;
-                 case CanPostStoryResultActiveStoryLimitExceeded:
-                     await ShowPopupAsync(new LimitReachedPopup(NavigationService, ClientService, new PremiumLimitTypeActiveStoryCount()), requestedTheme: requestedTheme);
-@@ -253,13 +265,29 @@ private async Task<bool> CanPostStoryAsync(long chatId, ElementTheme requestedTh
-                 case Error error:
-                     ToastPopup.ShowError(XamlRoot, error);
-                     break;
+@@ -256,2 +267,0 @@
 -
 -                    // CanPostStoryResultBoostNeeded is for channels, which cannot post stories yet.
-             }
- 
-             return false;
-         }
- 
+@@ -262,0 +273,18 @@
 +        private async Task ShowBoostNeededAsync(long chatId, ElementTheme requestedTheme)
 +        {
 +            if (!ClientService.TryGetChat(chatId, out Chat chat))
@@ -6589,13 +5107,7 @@ diff --git a/Telegram/ViewModels/Stories/StoryListViewModel.cs b/Telegram/ViewMo
 +            }
 +        }
 +
-         public async Task DiscardStoryAsync(StoryViewModel story)
-         {
-             var response = await _storyService.DiscardAsync(story);
-@@ -293,7 +321,16 @@ public void ArchiveStory(StoryViewModel story)
-         {
-             ClientService.Send(new ToggleStoryIsPostedToChatPage(story.PosterChatId, story.Id, !story.IsPostedToChatPage));
- 
+@@ -296,1 +324,10 @@
 -            ShowToast(story.IsPostedToChatPage ? Strings.StoryRemovedFromProfile : Strings.StorySavedToProfile);
 +            if (story.Chat.Type is ChatTypeSupergroup)
 +            {
@@ -6607,13 +5119,7 @@ diff --git a/Telegram/ViewModels/Stories/StoryListViewModel.cs b/Telegram/ViewMo
 +            {
 +                ShowToast(story.IsPostedToChatPage ? Strings.StoryRemovedFromProfile : Strings.StorySavedToProfile);
 +            }
-         }
- 
-         public async Task ReportStoryAsync(StoryViewModel story)
-@@ -304,12 +341,28 @@ await ShowPopupAsync(new ReportStoryPopup(ClientService, NavigationService, stor
-             });
-         }
- 
+@@ -307,1 +344,16 @@
 -        public async void AddStory()
 +        public void AddStory()
 +        {
@@ -6631,20 +5137,11 @@ diff --git a/Telegram/ViewModels/Stories/StoryListViewModel.cs b/Telegram/ViewMo
 +        /// sheet post it as another chat instead.
 +        /// </summary>
 +        public async void AddStory(long chatId, bool canChangeChat)
-         {
-             try
-             {
-                 // Before the picker, so that nobody edits a story they then cannot post.
+@@ -312,1 +364,2 @@
 -                if (!await CanPostStoryAsync(ClientService.Options.MyId))
 +                var canPost = await CanPostStoryAsync(chatId);
 +                if (!canPost)
-                 {
-                     return;
-                 }
-@@ -322,17 +375,20 @@ public async void AddStory()
-                 var media = await picker.PickSingleMediaAsync(XamlRoot);
-                 if (media is StoragePhoto or StorageVideo)
-                 {
+@@ -325,2 +378,6 @@
 -                    var editor = new EditStoryPopup(NavigationService, ClientService, media);
 -                    if (await editor.ShowAsync() != ContentDialogResult.Primary)
 +                    // The sheet checks a chat chosen in it the way the chat was checked here.
@@ -6653,25 +5150,15 @@ diff --git a/Telegram/ViewModels/Stories/StoryListViewModel.cs b/Telegram/ViewMo
 +                    var editor = new EditStoryPopup(NavigationService, ClientService, media, options);
 +                    var confirm = await editor.ShowAsync();
 +                    if (confirm != ContentDialogResult.Primary)
-                     {
-                         return;
-                     }
- 
+@@ -331,1 +387,0 @@
 -                    var options = editor.PostOptions;
-                     var content = await StoryFactory.CreateContentAsync(media);
- 
+@@ -334,2 +390,2 @@
 -                    // Posted as the current user through the Saved Messages chat, whose id is the user's.
 -                    var request = new PostStory(ClientService.Options.MyId, content, StoryFactory.CreateAreas(media), options.Caption, null, options.PrivacySettings, Vector<int>.Empty, options.ActivePeriod, null, options.IsPostedToChatPage, options.ProtectContent);
 +                    // The current user posts through the Saved Messages chat, whose id is the user's.
 +                    var request = new PostStory(options.ChatId, content, StoryFactory.CreateAreas(media), options.Caption, null, options.PrivacySettings, new Vector<int>(options.AlbumIds), options.ActivePeriod, null, options.IsPostedToChatPage, options.ProtectContent);
- 
-                     var response = await ClientService.SendAsync(request);
-                     if (response is Story story)
 diff --git a/Telegram/ViewModels/Stories/StoryViewModel.cs b/Telegram/ViewModels/Stories/StoryViewModel.cs
-@@ -51,6 +51,25 @@ public StoryViewModel(IClientService clientService, Story story, bool botPreview
- 
-         public int Date { get; private set; }
- 
+@@ -53,0 +54,19 @@
 +        /// <summary>
 +        /// The username a link to the story is built on: a public chat's, or a public user's if
 +        /// everyone can see the story.
@@ -6691,42 +5178,15 @@ diff --git a/Telegram/ViewModels/Stories/StoryViewModel.cs b/Telegram/ViewModels
 +            return false;
 +        }
 +
-         public long PosterChatId { get; }
- 
-         public Chat Chat { get; }
-@@ -63,6 +82,8 @@ public StoryViewModel(IClientService clientService, Story story, bool botPreview
- 
-         public bool IsBeingEdited { get; private set; }
- 
+@@ -65,0 +85,2 @@
 +        public bool IsEdited { get; private set; }
 +
-         /// <summary>
-         /// Why posting the story failed. TDLib forgets such a story, so this view model is all that
-         /// is left of it, kept by <see cref="IStoryService"/> until it is posted again or discarded.
-@@ -139,6 +160,7 @@ public void Update(Story story)
-             Date = story.Date;
-             IsBeingPosted = story.IsBeingPosted;
-             IsBeingEdited = story.IsBeingEdited;
+@@ -141,0 +163,1 @@
 +            IsEdited = story.IsEdited;
-             Caption = story.Caption;
-             Content = story.Content;
-             PrivacySettings = story.PrivacySettings;
 diff --git a/Telegram/Views/Gifts/Popups/GiftCraftChoosePopup.xaml.cs b/Telegram/Views/Gifts/Popups/GiftCraftChoosePopup.xaml.cs
-@@ -111,7 +111,7 @@ public GiftCraftChoosePopup(IClientService clientService, INavigationService nav
-             Title = upgraded.Gift.Title;
-             //Subtitle.Text = Locale.Declension(Strings.R.Gift2ResaleCount, valueInfo.TelegramListedGiftCount);
- 
+@@ -114,1 +114,1 @@
 -            _gifts = new ResoldGiftsCollection(clientService, this, upgraded.Gift.RegularGiftId);
 +            _gifts = new ResoldGiftsCollection(clientService, this, upgraded.Gift.RegularGiftId, GiftResaleCurrencies.ForCrafting());
-             ScrollingHost.ItemsSource = _gifts;
- 
-             ScrollingHost2.ItemsSource = new GiftsForCraftingCollection(clientService, upgraded.Gift.RegularGiftId, crafting);
-@@ -322,7 +322,7 @@ public void UpdateAttributes()
- 
-         public void UpdateItems(GiftForResaleOrder order, Vector<UpgradedGiftAttributeId> attributes)
-         {
+@@ -325,1 +325,1 @@
 -            _gifts = new ResoldGiftsCollection(_clientService, this, _giftId, order, attributes);
 +            _gifts = new ResoldGiftsCollection(_clientService, this, _giftId, order, attributes, GiftResaleCurrencies.ForCrafting());
-             ScrollingHost.ItemsSource = _gifts;
-             ShowHideSkeleton();
-         }

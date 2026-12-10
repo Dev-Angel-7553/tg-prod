@@ -1,16 +1,7 @@
 diff --git a/Telegram/Common/WalletHelper.cs b/Telegram/Common/WalletHelper.cs
-@@ -11,6 +11,7 @@
- using System.Threading.Tasks;
- using Telegram.Controls;
- using Telegram.Controls.Media;
+@@ -13,0 +14,1 @@
 +using Telegram.Converters;
- using Telegram.Navigation.Services;
- using Telegram.Services;
- using Telegram.Services.Wallet;
-@@ -69,6 +70,117 @@ public static string DappName(string name, string fallback)
-             return result.Length > 0 ? result : fallback;
-         }
- 
+@@ -71,0 +73,111 @@
 +        /// <summary>
 +        /// What a stake carries beyond what it stakes, in nanograms. The wallet gets it back.
 +        /// </summary>
@@ -122,34 +113,17 @@ diff --git a/Telegram/Common/WalletHelper.cs b/Telegram/Common/WalletHelper.cs
 +            return Formatter.Grams(Formatter.GramSummary(nanograms), nanograms);
 +        }
 +
-         public static bool IsValidAddress(string address)
-         {
-             try
 diff --git a/Telegram/Controls/Cells/WalletTransactionCell.xaml.cs b/Telegram/Controls/Cells/WalletTransactionCell.xaml.cs
-@@ -10,6 +10,7 @@
- using Telegram.Controls.Media;
- using Telegram.Converters;
- using Telegram.Services;
+@@ -12,0 +13,1 @@
 +using Telegram.Services.Wallet;
- using Telegram.Td.Api;
- using Telegram.Views.Wallet;
- using Windows.Foundation;
-@@ -41,13 +42,33 @@ public WalletTransactionCell()
-             _received = Resources["AmountReceivedBrush"] as Brush;
-         }
- 
+@@ -43,0 +45,3 @@
 +        private TonWalletTransaction _transaction;
 +        private bool _awaitingPayout;
 +
-         public void UpdateInfo(IClientService clientService, TonWalletTransaction transaction)
-         {
+@@ -45,0 +50,2 @@
 +            _transaction = transaction;
 +
-             if (WalletHelper.GiftMarketActivity.TryGet(transaction.Type, out var activity))
-             {
-                 UpdateGiftMarket(clientService, transaction, activity);
-                 return;
-             }
+@@ -50,0 +57,15 @@
 +            else if (transaction.Type is TonWalletTransactionTypeStakingDeposit deposit)
 +            {
 +                UpdateStaking(clientService, transaction, Icons.ArrowCircleUpFilled, 5, Strings.WalletStakingDeposit, deposit.Amount);
@@ -165,13 +139,7 @@ diff --git a/Telegram/Controls/Cells/WalletTransactionCell.xaml.cs b/Telegram/Co
 +                UpdateStaking(clientService, transaction, Icons.ArrowCircleDownFilled, 3, Strings.WalletStakingRowRequested, 0);
 +                return;
 +            }
- 
-             var transfer = transaction.Type as TonWalletTransactionTypeTransfer;
-             var onRampDeposit = transaction.Type as TonWalletTransactionTypeOnRampDeposit;
-@@ -127,6 +148,51 @@ private void UpdateGiftMarket(IClientService clientService, TonWalletTransaction
-             UpdateDate(transaction);
-         }
- 
+@@ -129,0 +151,45 @@
 +        private void UpdateStaking(IClientService clientService, TonWalletTransaction transaction, string glyph, long colorId, string subtitle, long amount)
 +        {
 +            Title.Text = Strings.WalletStakingRowTitle;
@@ -217,35 +185,17 @@ diff --git a/Telegram/Controls/Cells/WalletTransactionCell.xaml.cs b/Telegram/Co
 +            }
 +        }
 +
-         private void UpdateDate(TonWalletTransaction transaction)
-         {
-             if (transaction.State is TonWalletTransactionStatePending)
-@@ -272,6 +338,7 @@ private void UpdateAmount(long value)
-                 // that failed.
-                 AmountInteger.Text = string.Empty;
-                 AmountFraction.Text = string.Empty;
+@@ -274,0 +341,1 @@
 +                AmountGlyph.Text = string.Empty;
-                 return;
-             }
- 
 diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsService.cs
-@@ -228,6 +228,12 @@ public interface IOptionsService
-         /// <value>can_use_ton_wallet</value>
-         bool CanUseTonWallet { get; }
- 
+@@ -230,0 +231,6 @@
 +        /// <summary>
 +        /// If true, then the current user can stake TON Grams from their TON wallet
 +        /// </summary>
 +        /// <value>can_use_ton_wallet_staking</value>
 +        bool CanUseTonWalletStaking { get; }
 +
-         /// <summary>
-         /// If true, then revenue from sponsored messages in chats can be withdrawn
-         /// </summary>
-@@ -918,6 +924,18 @@ public interface IOptionsService
-         /// <value>star_withdrawal_count_min</value>
-         long StarWithdrawalCountMin { get; }
- 
+@@ -920,0 +927,12 @@
 +        /// <summary>
 +        /// TBD
 +        /// </summary>
@@ -258,46 +208,22 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +        /// <value>storage_max_files_size</value>
 +        long StorageMaxFilesSize { get; set; }
 +
-         /// <summary>
-         /// TBD
-         /// </summary>
-@@ -1335,6 +1353,9 @@ public void Update(string name, OptionValue value)
-                 case "can_use_ton_wallet":
-                     _canUseTonWallet = GetValue<bool>(value);
-                     break;
+@@ -1337,0 +1356,3 @@
 +                case "can_use_ton_wallet_staking":
 +                    _canUseTonWalletStaking = GetValue<bool>(value);
 +                    break;
-                 case "can_withdraw_chat_revenue":
-                     _canWithdrawChatRevenue = GetValue<bool>(value);
-                     break;
-@@ -1680,6 +1701,12 @@ public void Update(string name, OptionValue value)
-                 case "star_withdrawal_count_min":
-                     _starWithdrawalCountMin = GetValue<long>(value);
-                     break;
+@@ -1682,0 +1704,6 @@
 +                case "storage_max_file_count":
 +                    _storageMaxFileCount = GetValue<long>(value);
 +                    break;
 +                case "storage_max_files_size":
 +                    _storageMaxFilesSize = GetValue<long>(value);
 +                    break;
-                 case "storage_max_time_from_last_access":
-                     _storageMaxTimeFromLastAccess = GetValue<long>(value);
-                     break;
-@@ -2030,6 +2057,9 @@ public bool AlwaysParseMarkdown
-         private bool _canUseTonWallet;
-         public bool CanUseTonWallet => _canUseTonWallet;
- 
+@@ -2032,0 +2060,3 @@
 +        private bool _canUseTonWalletStaking;
 +        public bool CanUseTonWalletStaking => _canUseTonWalletStaking;
 +
-         private bool _canWithdrawChatRevenue;
-         public bool CanWithdrawChatRevenue => _canWithdrawChatRevenue;
- 
-@@ -2572,6 +2602,28 @@ public bool ProcessPinnedMessagesAsMentions
-         private long _starWithdrawalCountMin;
-         public long StarWithdrawalCountMin => _starWithdrawalCountMin;
- 
+@@ -2574,0 +2605,22 @@
 +        private long _storageMaxFileCount;
 +        public long StorageMaxFileCount
 +        {
@@ -320,39 +246,15 @@ diff --git a/Telegram/Services/OptionsService.cs b/Telegram/Services/OptionsServ
 +            }
 +        }
 +
-         private long _storageMaxTimeFromLastAccess;
-         public long StorageMaxTimeFromLastAccess
-         {
-@@ -2806,6 +2858,7 @@ public static class R
-             public const string CanUseLoginPasskey = "can_use_login_passkey";
-             public const string CanUseTextEntitiesInStoryCaption = "can_use_text_entities_in_story_caption";
-             public const string CanUseTonWallet = "can_use_ton_wallet";
+@@ -2808,0 +2861,1 @@
 +            public const string CanUseTonWalletStaking = "can_use_ton_wallet_staking";
-             public const string CanWithdrawChatRevenue = "can_withdraw_chat_revenue";
-             public const string ChannelBotUserId = "channel_bot_user_id";
-             public const string ChatAvailableReactionCountMax = "chat_available_reaction_count_max";
-@@ -2921,6 +2974,8 @@ public static class R
-             public const string StarTopUpDisabled = "star_top_up_disabled";
-             public const string StarWithdrawalCountMax = "star_withdrawal_count_max";
-             public const string StarWithdrawalCountMin = "star_withdrawal_count_min";
+@@ -2923,0 +2977,2 @@
 +            public const string StorageMaxFileCount = "storage_max_file_count";
 +            public const string StorageMaxFilesSize = "storage_max_files_size";
-             public const string StorageMaxTimeFromLastAccess = "storage_max_time_from_last_access";
-             public const string StoryAlbumCountMax = "story_album_count_max";
-             public const string StoryAlbumSizeMax = "story_album_size_max";
 diff --git a/Telegram/Services/SettingsService.cs b/Telegram/Services/SettingsService.cs
-@@ -29,6 +29,7 @@ public interface ISettingsService
-         bool HideArchivedChats { get; set; }
-         bool HideRichPasteToast { get; set; }
-         long BroadcastGroupSuggestionDate { get; set; }
+@@ -31,0 +32,1 @@
 +        int WalletStakingIdleDate { get; set; }
-         bool IsSecretPreviewsEnabled { get; set; }
-         int LastMessageTtl { get; set; }
- 
-@@ -103,6 +104,14 @@ public long BroadcastGroupSuggestionDate
-             set => AddOrUpdateValue(ref _broadcastGroupSuggestionDate, "BroadcastGroupSuggestionDate", value);
-         }
- 
+@@ -105,0 +107,8 @@
 +        // When nothing was last waiting to come back from staking.
 +        private int? _walletStakingIdleDate;
 +        public int WalletStakingIdleDate
@@ -361,14 +263,8 @@ diff --git a/Telegram/Services/SettingsService.cs b/Telegram/Services/SettingsSe
 +            set => AddOrUpdateValue(ref _walletStakingIdleDate, _own, "WalletStakingIdleDate", value);
 +        }
 +
-         private RecentEmojiSettings _recentEmoji;
-         public RecentEmojiSettings RecentEmoji => _recentEmoji ??= new RecentEmojiSettings(_container);
- 
 diff --git a/Telegram/Services/Wallet/IWalletService.cs b/Telegram/Services/Wallet/IWalletService.cs
-@@ -166,6 +166,19 @@ public interface IWalletService
-         /// Both forms share one seqno and expiry, so at most one of them can land.</param>
-         Task<WalletTransactionResult> SendTransactionAsync(IReadOnlyList<TonWalletMessage> messages, IReadOnlyList<TonWalletMessage> gaslessMessages, WalletVault.WalletVaultLease lease);
- 
+@@ -168,0 +169,13 @@
 +        /// <summary>
 +        /// Signs a staking transaction TDLib prepared, exactly as given, and sends it with
 +        /// <c>sendTonWalletTransaction</c>.
@@ -382,60 +278,33 @@ diff --git a/Telegram/Services/Wallet/IWalletService.cs b/Telegram/Services/Wall
 +        /// </summary>
 +        Task RefreshStakingAsync();
 +
-         /// <summary>
-         /// Builds the TEP-62 transfer of the NFT at <paramref name="nftAddress"/> to
-         /// <paramref name="recipient"/> and emulates it, or null when the wallet does not hold it
 diff --git a/Telegram/Services/Wallet/WalletChainStream.cs b/Telegram/Services/Wallet/WalletChainStream.cs
-@@ -53,8 +53,8 @@ internal sealed class WalletChainStream
-         // receive waiting until the URL expires, which can be an hour.
-         private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(45);
- 
+@@ -56,2 +56,2 @@
 -        // Frames are small, and one that is not is one this does not need in full: only the
 -        // control replies are read, and those are two fields long.
 +        // Only the control replies are read, and those are two fields long: a message that does not
 +        // fit is an event.
-         private const int FrameBuffer = 4096;
- 
-         private const string Ping = "{\"operation\":\"ping\",\"id\":\"1\"}";
-@@ -344,7 +344,9 @@ private async Task ReceiveAsync(ClientWebSocket socket, CancellationTokenSource
-         {
-             var cancellationToken = stall.Token;
- 
+@@ -347,1 +347,3 @@
 -            var buffer = new ArraySegment<byte>(new byte[FrameBuffer]);
 +            var buffer = new byte[FrameBuffer];
 +            var count = 0;
 +            var truncated = false;
-             var logged = 0;
- 
-             while (socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
-@@ -353,7 +355,7 @@ private async Task ReceiveAsync(ClientWebSocket socket, CancellationTokenSource
- 
-                 try
-                 {
+@@ -356,1 +358,1 @@
 -                    result = await socket.ReceiveAsync(buffer, cancellationToken);
 +                    result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer, count, buffer.Length - count), cancellationToken);
-                 }
-                 catch (OperationCanceledException)
-                 {
-@@ -369,26 +371,36 @@ private async Task ReceiveAsync(ClientWebSocket socket, CancellationTokenSource
-                     return;
-                 }
- 
+@@ -372,1 +374,4 @@
 -                if (result.Count == 0)
 +                count += result.Count;
 +
 +                // A read is not a message: one can take several.
 +                if (!result.EndOfMessage && count < buffer.Length)
-                 {
-                     continue;
-                 }
- 
+@@ -377,1 +382,1 @@
 -                var text = Encoding.UTF8.GetString(buffer.Array, 0, result.Count);
 +                var text = string.Empty;
- 
+@@ -379,1 +384,1 @@
 -                if (logged < LoggedFrames)
 +                if (!truncated)
-                 {
+@@ -381,2 +386,7 @@
 -                    logged++;
 -                    Logger.Info("wallet stream: " + (text.Length > 200 ? text.Substring(0, 200) : text));
 +                    text = Encoding.UTF8.GetString(buffer, 0, count);
@@ -445,8 +314,7 @@ diff --git a/Telegram/Services/Wallet/WalletChainStream.cs b/Telegram/Services/W
 +                        logged++;
 +                        Logger.Info("wallet stream: " + (text.Length > 200 ? text.Substring(0, 200) : text));
 +                    }
-                 }
- 
+@@ -385,4 +395,3 @@
 -                // Only on the end of a message, so a frame split across reads asks once - and only
 -                // for an event, since the subscription's own answer and every pong come back on
 -                // this same socket and would otherwise be four refreshes a minute, forever.
@@ -454,20 +322,12 @@ diff --git a/Telegram/Services/Wallet/WalletChainStream.cs b/Telegram/Services/W
 +                // Only for an event, since the subscription's own answer and every pong come back
 +                // on this same socket and would otherwise be four refreshes a minute, forever.
 +                if (result.EndOfMessage && (truncated || (text.Length > 0 && IsEvent(text))))
-                 {
-                     _happened();
-                 }
+@@ -391,0 +401,3 @@
 +
 +                truncated = !result.EndOfMessage;
 +                count = 0;
-             }
-         }
-     }
 diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Wallet/WalletService.cs
-@@ -198,6 +198,30 @@ private sealed class WalletArchiveRecord
-         private string _collectiblesOffset = string.Empty;
-         private int _collectiblesGeneration;
- 
+@@ -200,0 +201,24 @@
 +        private TonWalletStakingInfo _staking;
 +
 +        // What staking was before the transaction being followed, until it is something else.
@@ -492,33 +352,15 @@ diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Walle
 +            TimeSpan.FromSeconds(120)
 +        };
 +
-         private readonly object _cardSaveLock = new();
-         private Task _cardSaving;
-         private IReadOnlyList<InputTonWalletCardSticker> _pendingCardStickers;
-@@ -560,6 +584,10 @@ private async Task ApplyAsync(TdTonWalletState wallet)
-                         _collectiblesGeneration++;
-                         _collectiblesPager.Reset();
- 
+@@ -562,0 +587,4 @@
 +                        _staking = null;
 +                        CancelStakingPoll();
 +                        StakingSettings.WalletStakingIdleDate = 0;
 +
-                         RebuildActivity();
-                     }
- 
-@@ -596,7 +624,7 @@ private async Task ApplyAsync(TdTonWalletState wallet)
-             {
-                 // The collectibles too: sending an NFT costs gas, and receiving one can carry a
-                 // forwarded amount.
+@@ -599,1 +627,1 @@
 -                await Task.WhenAll(LoadActivityAsync(true), RefreshCollectiblesIfLoadedAsync());
 +                await Task.WhenAll(LoadActivityAsync(true), RefreshCollectiblesIfLoadedAsync(), RefreshStakingIfLoadedAsync());
-             }
-         }
- 
-@@ -1048,6 +1076,214 @@ public async Task<WalletTransferResult> SendAsync(string recipient, byte[] recip
-         }
- 
-         public async Task<WalletTransactionResult> SendTransactionAsync(IReadOnlyList<TonWalletMessage> messages, IReadOnlyList<TonWalletMessage> gaslessMessages, WalletVault.WalletVaultLease lease)
+@@ -1050,0 +1079,208 @@
 +        {
 +            return await SendMessagesAsync(messages, gaslessMessages, null, lease);
 +        }
@@ -727,49 +569,19 @@ diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Walle
 +        }
 +
 +        private async Task<WalletTransactionResult> SendMessagesAsync(IReadOnlyList<TonWalletMessage> messages, IReadOnlyList<TonWalletMessage> gaslessMessages, TonWalletTransactionType type, WalletVault.WalletVaultLease lease)
-         {
-             var client = _client;
-             if (client == null || _descriptor == null)
-@@ -1085,7 +1321,7 @@ public async Task<WalletTransactionResult> SendTransactionAsync(IReadOnlyList<To
-             }
- 
-             var intent = new SendIntent(new SendExpiration.EngineDefault(), regular);
+@@ -1088,1 +1324,1 @@
 -            return await SendPreparedAsync(client, intent, relayed, messages[0].DestinationAddress, amount);
 +            return await SendPreparedAsync(client, intent, relayed, messages[0].DestinationAddress, amount, type);
-         }
- 
-         // Attached to the item for its own fees; the forward goes on to the new owner with the
-@@ -1157,7 +1393,7 @@ public async Task<WalletTransactionResult> SendNftTransferAsync(WalletNftTransfe
-         /// Signs <paramref name="intent"/>, holds it as pending and sends it with
-         /// <c>sendTonWalletTransaction</c>.
-         /// </summary>
+@@ -1160,1 +1396,1 @@
 -        private async Task<WalletTransactionResult> SendPreparedAsync(WalletClient client, SendIntent intent, EngineSendMessage[] relayed, string destination, BigInteger amount)
 +        private async Task<WalletTransactionResult> SendPreparedAsync(WalletClient client, SendIntent intent, EngineSendMessage[] relayed, string destination, BigInteger amount, TonWalletTransactionType type = null)
-         {
-             PreparedTransfer prepared;
- 
-@@ -1190,7 +1426,7 @@ private async Task<WalletTransactionResult> SendPreparedAsync(WalletClient clien
-             await _mutex.WaitAsync();
-             try
-             {
+@@ -1193,1 +1429,1 @@
 -                AddPending(destination, 0, null, amount, string.Empty, false, relayed != null, prepared.OperationId, prepared.ValidUntil);
 +                AddPending(destination, 0, null, amount, string.Empty, false, relayed != null, prepared.OperationId, prepared.ValidUntil, type);
-                 SetState(Project());
- 
-                 // Asynchronous continuations, because it is completed under the lock.
-@@ -1310,7 +1546,7 @@ private async Task CompleteTransferAsync(string operationId, Task<Object> reques
- 
-                         Succeed(pending.Id, result.Transaction);
-                         Settle(pending.Id, true);
+@@ -1313,1 +1549,1 @@
 -                        AddConfirmed(result.Transaction);
 +                        AddConfirmed(KeepStaking(pending, result.Transaction));
-                     }
-                     else if (response is TonWalletTransferResult accepted)
-                     {
-@@ -1374,6 +1610,19 @@ private bool HasUnsettledTransfer()
-             return _pending.Exists(x => x.State is TonWalletTransactionStatePending);
-         }
- 
+@@ -1376,0 +1613,13 @@
 +        private static bool IsStaking(TonWalletTransaction transaction)
 +        {
 +            return transaction.Type is TonWalletTransactionTypeStakingDeposit or TonWalletTransactionTypeStakingWithdrawalRequest;
@@ -783,106 +595,40 @@ diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Walle
 +                : landed;
 +        }
 +
-         private static TonWalletTransaction With(TonWalletTransaction transaction, TonWalletTransactionState state, TonWalletTransactionType type)
-         {
-             return new TonWalletTransaction(
-@@ -3295,6 +3544,7 @@ public void StopWatching()
-         private void OnChainChanged()
-         {
-             _ = _activityPager.CatchUpAsync();
+@@ -3297,0 +3547,1 @@
 +            _ = RefreshStakingAsync();
- 
-             if (_collectiblesResource.Phase != WalletResourcePhase.Idle || _collectibles.Count > 0)
-             {
-@@ -3319,7 +3569,7 @@ private async Task FollowChainEventAsync(CancellationToken cancellationToken)
-             {
-                 var growth = Volatile.Read(ref _activityGrowth);
- 
+@@ -3322,1 +3572,1 @@
 -                await Task.WhenAll(LoadActivityAsync(true), RefreshCollectiblesIfLoadedAsync());
 +                await Task.WhenAll(LoadActivityAsync(true), RefreshCollectiblesIfLoadedAsync(), RefreshStakingAsync());
- 
-                 foreach (var delay in ChainEventFollowUps)
-                 {
-@@ -3329,7 +3579,7 @@ private async Task FollowChainEventAsync(CancellationToken cancellationToken)
-                     }
- 
-                     await Task.Delay(delay, cancellationToken);
+@@ -3332,1 +3582,1 @@
 -                    await Task.WhenAll(LoadActivityAsync(true), RefreshCollectiblesIfLoadedAsync());
 +                    await Task.WhenAll(LoadActivityAsync(true), RefreshCollectiblesIfLoadedAsync(), RefreshStakingAsync());
-                 }
-             }
-             catch (OperationCanceledException)
-@@ -3345,7 +3595,7 @@ public async Task RefreshAsync()
-         {
-             _clientService.Send(new LoadTonWalletState());
- 
+@@ -3348,1 +3598,1 @@
 -            await Task.WhenAll(LoadActivityAsync(true), RefreshCollectiblesIfLoadedAsync());
 +            await Task.WhenAll(LoadActivityAsync(true), RefreshCollectiblesIfLoadedAsync(), RefreshStakingAsync());
-         }
- 
-         public Task LoadMoreActivityAsync()
-@@ -3399,7 +3649,7 @@ private void RebuildActivity()
-         /// only exists once there is a transaction, and the message hash only once the account has
-         /// answered - which is why the row starts without one, and the resolver skips it until then.
-         /// </remarks>
+@@ -3402,1 +3652,1 @@
 -        private void AddPending(string recipient, long peerUserId, string peerDomain, BigInteger amountNanograms, string comment, bool isCommentEncrypted, bool isGasless, string operationId, ulong validUntil)
 +        private void AddPending(string recipient, long peerUserId, string peerDomain, BigInteger amountNanograms, string comment, bool isCommentEncrypted, bool isGasless, string operationId, ulong validUntil, TonWalletTransactionType type = null)
-         {
-             var pending = new TonWalletTransaction(
-                 operationId,
-@@ -3410,7 +3660,7 @@ private void AddPending(string recipient, long peerUserId, string peerDomain, Bi
-                 0,
-                 false,
-                 new TonWalletTransactionStatePending(operationId, string.Empty, (int)validUntil),
+@@ -3413,1 +3663,1 @@
 -                new TonWalletTransactionTypeTransfer(
 +                type ?? new TonWalletTransactionTypeTransfer(
-                     -(long)amountNanograms,
-                     isGasless,
-                     comment ?? string.Empty,
-@@ -3632,7 +3882,7 @@ private async Task<bool> ResolveByMessageHashAsync(List<TonWalletTransaction> wa
-                     Logger.Info(string.Format("wallet transfer landed: {0} is {1}", state.MsgHash, transaction.Id));
- 
-                     landed ??= new List<(string, TonWalletTransaction)>();
+@@ -3635,1 +3885,1 @@
 -                    landed.Add((pending.Id, transaction));
 +                    landed.Add((pending.Id, KeepStaking(pending, transaction)));
-                 }
-             }
- 
-@@ -4398,6 +4648,9 @@ private WalletState Project()
-                 !_collectiblesEnd,
-                 _collectiblesGeneration,
-                 _clientService.TonWalletGaslessTransfersInfo,
+@@ -4400,0 +4651,3 @@
 +                _staking,
 +                _staking is { PendingAmount: > 0 } ? StakingSettings.WalletStakingIdleDate : 0,
 +                _stakingPoll != null || _pending.Exists(x => x.State is TonWalletTransactionStatePending && IsStaking(x)),
-                 ProjectArchive());
-         }
- 
 diff --git a/Telegram/Services/Wallet/WalletState.cs b/Telegram/Services/Wallet/WalletState.cs
-@@ -114,6 +114,9 @@ public WalletState(
-             bool hasMoreCollectibles,
-             int collectiblesGeneration,
-             TonWalletGaslessTransfersInfo gasless,
+@@ -116,0 +117,3 @@
 +            TonWalletStakingInfo staking,
 +            int stakingIdleDate,
 +            bool isStakingUpdating,
-             IReadOnlyList<WalletArchivedWallet> archive)
-         {
-             Address = address;
-@@ -135,6 +138,9 @@ public WalletState(
-             HasMoreCollectibles = hasMoreCollectibles;
-             CollectiblesGeneration = collectiblesGeneration;
-             Gasless = gasless;
+@@ -137,0 +141,3 @@
 +            Staking = staking;
 +            StakingIdleDate = stakingIdleDate;
 +            IsStakingUpdating = isStakingUpdating;
-             Archive = archive ?? NoArchive;
-             HasWallet = address.Length > 0;
- 
-@@ -164,6 +170,24 @@ public WalletState(
-         /// </summary>
-         public TonWalletGaslessTransfersInfo Gasless { get; }
- 
+@@ -166,0 +173,18 @@
 +        /// <summary>
 +        /// What is staked and on what terms, or null where staking is not available or before the
 +        /// account has said. Asked for rather than pushed, see <c>RefreshStakingAsync</c>.
@@ -901,14 +647,8 @@ diff --git a/Telegram/Services/Wallet/WalletState.cs b/Telegram/Services/Wallet/
 +        /// </summary>
 +        public bool IsStakingUpdating { get; }
 +
-         /// <summary>
-         /// Which history <see cref="Activity"/> belongs to. A new number means the one before it
-         /// was abandoned rather than added to, and anything following it has to start again.
 diff --git a/Telegram/Td/Api/TdExtensions.cs b/Telegram/Td/Api/TdExtensions.cs
-@@ -4902,6 +4902,85 @@ public static bool CanPostMessages(this BasicGroup basicGroup)
-             return basicGroup.Status is ChatMemberStatusCreator or ChatMemberStatusAdministrator or ChatMemberStatusMember;
-         }
- 
+@@ -4904,0 +4905,79 @@
 +        public static bool IsAdministrator(this Community community)
 +        {
 +            return community.HaveAccess && community.Status is CommunityMemberStatusCreator
@@ -988,23 +728,11 @@ diff --git a/Telegram/Td/Api/TdExtensions.cs b/Telegram/Td/Api/TdExtensions.cs
 +                : CommunityChatType.CanSendJoinRequest;
 +        }
 +
-         public static bool IsPublic(this Supergroup group)
-         {
-             if (group.IsChannel || group.IsBroadcastGroup)
 diff --git a/Telegram/ViewModels/Wallet/WalletViewModel.cs b/Telegram/ViewModels/Wallet/WalletViewModel.cs
-@@ -154,6 +154,8 @@ private void Apply(WalletState state)
-             Currency = state.Currency;
-             CurrencyRate = state.CurrencyRate;
-             ArchivedBalance = state.ArchivedBalanceNanograms;
+@@ -156,0 +157,2 @@
 +            IsStakingUpdating = state.IsStakingUpdating;
 +            Staking = state.Staking;
- 
-             Mirror(state);
- 
-@@ -382,6 +384,22 @@ public BigInteger ArchivedBalance
-             set => Set(ref _archivedBalance, value);
-         }
- 
+@@ -384,0 +387,16 @@
 +        // Null where staking is not available.
 +        private TonWalletStakingInfo _staking;
 +        public TonWalletStakingInfo Staking
@@ -1021,73 +749,26 @@ diff --git a/Telegram/ViewModels/Wallet/WalletViewModel.cs b/Telegram/ViewModels
 +            set => Set(ref _isStakingUpdating, value);
 +        }
 +
-         private string _currency;
-         public string Currency
-         {
 diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage.xaml.cs
-@@ -6,6 +6,7 @@
- //
- 
- using System;
+@@ -8,0 +9,1 @@
 +using System.Collections.Generic;
- using System.ComponentModel;
- using System.Numerics;
- using System.Runtime.InteropServices.WindowsRuntime;
-@@ -15,6 +16,7 @@
- using Telegram.Controls.Messages;
- using Telegram.Controls.Media;
- using Telegram.Navigation;
+@@ -17,0 +19,1 @@
 +using Telegram.Navigation.Services;
- using Telegram.Services;
- using Telegram.Services.Settings;
- using Telegram.ViewModels.News;
-@@ -25,13 +27,14 @@
- using Windows.UI.Xaml.Controls;
- using Windows.UI.Xaml.Controls.Primitives;
- using Windows.UI.Xaml.Hosting;
+@@ -27,0 +30,1 @@
 +using Windows.UI.Xaml.Input;
- #if CSWINRT3_0
- using WindowsRuntime.InteropServices;
- #endif
- 
- namespace Telegram.Views.News
- {
+@@ -34,1 +37,1 @@
 -    public sealed partial class NewsPage : HostedPage
 +    public sealed partial class NewsPage : HostedPage, IActivablePage
-     {
-         // How close to the top of Added the list gets before the next newer page is asked for.
-         private const double NewerThreshold = 400;
-@@ -72,6 +75,8 @@ public sealed partial class NewsPage : HostedPage
-         private bool _anchoredToEnd;
- 
-         private readonly ThemeShadowEx _headerShadow;
+@@ -74,0 +78,2 @@
 +        private readonly ThemeShadowEx _newPostsShadow;
 +        private readonly ThemeShadowEx _saveInterestsShadow;
- 
-         public NewsPage()
-         {
-@@ -80,6 +85,8 @@ public NewsPage()
-             Title = Strings.NewsTitle;
- 
-             _headerShadow = new ThemeShadowEx(HeaderShadow, Constants.BubbleElevation);
+@@ -82,0 +88,2 @@
 +            _newPostsShadow = new ThemeShadowEx(NewPostsShadow, Constants.BubbleElevation);
 +            _saveInterestsShadow = new ThemeShadowEx(SaveInterestsShadow, Constants.BubbleElevation);
- 
-             // Kept while a post is open, so that coming back finds the feed where it was.
-             Retention = PageRetention.Cache;
-@@ -95,26 +102,51 @@ private void OnLoaded(object sender, RoutedEventArgs e)
-             if (_scrollViewer != null)
-             {
-                 _scrollViewer.ViewChanged += OnViewChanged;
+@@ -97,0 +105,2 @@
 +                _scrollViewer.DirectManipulationStarted += OnDirectManipulation;
 +                _scrollViewer.DirectManipulationCompleted += OnDirectManipulation;
-             }
- 
-             ViewModel.Added.ReadPositionLoaded += OnReadPositionLoaded;
-             ViewModel.InteractionInfoChanged += OnInteractionInfoChanged;
-             ViewModel.PropertyChanged += OnViewModelPropertyChanged;
-             ViewModel.ForYou.InsertingAtTop += OnInsertingAtTop;
-             ViewModel.Added.InsertingAtTop += OnInsertingAtTop;
+@@ -104,0 +114,17 @@
 +            ViewModel.InterestsChanged += OnInterestsChanged;
 +            ViewModel.AdsLoaded += OnAdsLoaded;
 +
@@ -1105,12 +786,7 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +
 +            _covered = false;
 +            UpdateReading();
- 
-             UpdateIsland();
-             UpdateLayoutButton();
-             UpdateItems();
-         }
- 
+@@ -110,0 +137,8 @@
 +        private PointerEventHandler _pointerPressed;
 +
 +        private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -1119,20 +795,10 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +            ViewModel?.Reads.OnInput();
 +        }
 +
-         // The settings only change on another page, so reading them as this one loads is enough.
-         private int _islandRadius = -1;
-         private bool _islandDocked;
-         private bool _islandAdaptive;
- 
+@@ -116,2 +149,0 @@
 -        private const double HeaderHeight = 48;
 -
-         // The chat header's rules: the composer's radius, a gap of 8 around the island and 4 to
-         // what is under it, the messages' column with adaptive width. Docked, or at 0, it is a flat
-         // bar across the page with a line under it, no gaps and no shadow, and only its buttons
-@@ -153,14 +185,30 @@ private void UpdateIsland()
-             SearchField.CornerRadius = new CornerRadius(field);
-             ReloadButton.CornerRadius = new CornerRadius(Math.Max(4, field - 2));
- 
+@@ -156,1 +188,15 @@
 -            ScrollingHost.Padding = new Thickness(0, margin + HeaderHeight + spacing, 0, 16);
 +            // Floating whatever the layout, with their accent fill inset 4 from their edges. New
 +            // posts is 36 tall, and Save as tall as the header.
@@ -1149,22 +815,10 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +            _saveInterestsShadow.Invalidate();
 +
 +            ScrollingHost.Margin = new Thickness(0, spacing, 0, 0);
-         }
- 
-         private void OnUnloaded(object sender, RoutedEventArgs e)
-         {
-             if (_scrollViewer != null)
-             {
-                 _scrollViewer.ViewChanged -= OnViewChanged;
+@@ -163,0 +210,2 @@
 +                _scrollViewer.DirectManipulationStarted -= OnDirectManipulation;
 +                _scrollViewer.DirectManipulationCompleted -= OnDirectManipulation;
-                 _scrollViewer = null;
-             }
- 
-@@ -171,10 +219,33 @@ private void OnUnloaded(object sender, RoutedEventArgs e)
-                 ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
-                 ViewModel.ForYou.InsertingAtTop -= OnInsertingAtTop;
-                 ViewModel.Added.InsertingAtTop -= OnInsertingAtTop;
+@@ -173,0 +222,16 @@
 +                ViewModel.InterestsChanged -= OnInterestsChanged;
 +                ViewModel.AdsLoaded -= OnAdsLoaded;
 +            }
@@ -1181,10 +835,7 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +            {
 +                _readPanel.SizeChanged -= OnPanelSizeChanged;
 +                _readPanel = null;
-             }
- 
-             ReleaseEndAnchor();
- 
+@@ -177,0 +242,7 @@
 +            if (_pointerPressed != null)
 +            {
 +                RemoveHandler(PointerPressedEvent, _pointerPressed);
@@ -1192,39 +843,15 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +                RemoveHandler(KeyDownEvent, _keyDown);
 +            }
 +
-             if (_items is INotifyPropertyChanged items)
-             {
-                 items.PropertyChanged -= OnItemsPropertyChanged;
-@@ -236,6 +307,7 @@ private void OnItemsPropertyChanged(object sender, PropertyChangedEventArgs e)
-             {
-                 UpdateState();
-                 UpdateNewPosts();
+@@ -238,0 +310,1 @@
 +                SchedulePlaceAds();
-             }
-         }
- 
-@@ -258,6 +330,8 @@ private void UpdateItems()
- 
-                 _items = items;
- 
+@@ -260,0 +333,2 @@
 +                ViewModel.Reads.EndAll();
 +
-                 _ended = false;
-                 _wasEmpty = items.Count == 0;
-             }
-@@ -272,6 +346,8 @@ private void UpdateItems()
- 
-             UpdateState();
-             UpdateNewPosts();
+@@ -274,0 +349,2 @@
 +            UpdateSaveInterests();
 +            SchedulePlaceAds();
-         }
- 
-         private void UpdateState()
-@@ -395,6 +471,14 @@ private void OnViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
- 
-             // After the read position, which it counts from.
-             UpdateNewPosts();
+@@ -397,0 +474,8 @@
 +
 +            ViewAds();
 +            UpdateReads();
@@ -1233,45 +860,24 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +            {
 +                SchedulePlaceAds();
 +            }
-         }
- 
-         // Added: New posts while there are newer posts the list does not hold, otherwise how many
-@@ -445,10 +529,10 @@ private void ShowHideNewPosts(bool show)
-             }
- 
-             _newPostsShown = show;
+@@ -448,2 +532,2 @@
 -            NewPostsButton.Visibility = Visibility.Visible;
 -            NewPostsButton.IsHitTestVisible = show;
 +            NewPostsIsland.Visibility = Visibility.Visible;
 +            NewPostsIsland.IsHitTestVisible = show;
- 
+@@ -451,1 +535,1 @@
 -            var visual = ElementComposition.GetElementVisual(NewPostsButton);
 +            var visual = ElementComposition.GetElementVisual(NewPostsIsland);
-             var compositor = visual.Compositor;
- 
-             var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
-@@ -485,14 +569,14 @@ private void OnNewPostsAnimationCompleted(object sender, CompositionBatchComplet
- 
-                 if (!_newPostsShown)
-                 {
+@@ -488,1 +572,1 @@
 -                    NewPostsButton.Visibility = Visibility.Collapsed;
 +                    NewPostsIsland.Visibility = Visibility.Collapsed;
-                 }
-             }
-         }
- 
+@@ -493,1 +577,1 @@
 -        private void NewPostsButton_SizeChanged(object sender, SizeChangedEventArgs e)
 +        private void NewPostsIsland_SizeChanged(object sender, SizeChangedEventArgs e)
-         {
+@@ -495,1 +579,1 @@
 -            var visual = ElementComposition.GetElementVisual(NewPostsButton);
 +            var visual = ElementComposition.GetElementVisual(NewPostsIsland);
-             visual.CenterPoint = new Vector3((float)e.NewSize.Width / 2, (float)e.NewSize.Height / 2, 0);
-         }
- 
-@@ -536,19 +620,49 @@ private void OnInteractionInfoChanged(object sender, NewsFeedEntry entry)
- 
-         private void OnContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
-         {
+@@ -538,0 +623,16 @@
 +            if (args.ItemContainer.ContentTemplateRoot is NewsInterestsCell interests)
 +            {
 +                if (!args.InRecycleQueue)
@@ -1288,20 +894,9 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +                return;
 +            }
 +
-             if (args.ItemContainer.ContentTemplateRoot is not NewsMessageCell cell)
-             {
-                 return;
-             }
- 
-             if (args.InRecycleQueue)
-             {
+@@ -545,0 +646,1 @@
 +                cell.AdLabelClick -= OnAdLabelClick;
-                 cell.Recycle();
-                 return;
-             }
- 
-             if (args.Item is NewsFeedEntry entry)
-             {
+@@ -551,0 +653,13 @@
 +                // In case the container held the interests block, which may have been collapsed.
 +                if (args.ItemContainer.Visibility == Visibility.Collapsed)
 +                {
@@ -1315,26 +910,14 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +                    cell.AdLabelClick += OnAdLabelClick;
 +                }
 +
-                 cell.UpdateEntry(ViewModel, entry, ViewModel.Layout);
- 
-                 if (_reveal && args.ItemIndex < RevealRows)
-@@ -594,7 +708,11 @@ private static void Reveal(UIElement container, int index)
- 
-         private void OnItemClick(object sender, ItemClickEventArgs e)
-         {
+@@ -597,1 +711,5 @@
 -            if (e.ClickedItem is NewsFeedEntry entry)
 +            if (e.ClickedItem is NewsFeedEntry { IsSponsored: true } ad)
 +            {
 +                ViewModel.OpenAd(ad, false);
 +            }
 +            else if (e.ClickedItem is NewsFeedEntry { IsInterests: false } entry)
-             {
-                 // A cut post shows the rest of itself before it opens.
-                 if (ScrollingHost.ContainerFromItem(entry) is SelectorItem { ContentTemplateRoot: NewsMessageCell cell } && cell.ShowMore())
-@@ -606,6 +724,605 @@ private void OnItemClick(object sender, ItemClickEventArgs e)
-             }
-         }
- 
+@@ -608,0 +727,599 @@
 +        private void OnContextRequested(UIElement sender, ContextRequestedEventArgs args)
 +        {
 +            var container = (args.OriginalSource as DependencyObject)?.GetParentOrSelf<SelectorItem>();
@@ -1934,33 +1517,14 @@ diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage
 +
 +        #endregion
 +
-         // Raised before the selection moves, so a click on the open tab still finds it selected.
-         private void Navigation_ItemClick(object sender, ItemClickEventArgs e)
-         {
-@@ -696,6 +1413,7 @@ private void Reload_Click(object sender, RoutedEventArgs e)
- 
-         private void Layout_Click(object sender, RoutedEventArgs e)
-         {
+@@ -698,0 +1416,1 @@
 +            ViewModel.ResetHeights();
-             SwitchLayout(ViewModel.Layout == NewsLayout.Compact ? NewsLayout.Expanded : NewsLayout.Compact);
-             UpdateLayoutButton();
-         }
 diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml b/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml
-@@ -3,9 +3,9 @@
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:local="using:Telegram.Views.Wallet.Popups"
-                    xmlns:controls="using:Telegram.Controls"
+@@ -5,0 +6,1 @@
 +                   xmlns:wallet="using:Telegram.Views.Wallet"
-                    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+@@ -8,1 +8,0 @@
 -                   xmlns:graphics="using:Telegram.Native.Graphics"
-                    mc:Ignorable="d"
-                    Padding="12,24,12,24"
-                    IsDismissButtonVisible="True"
-@@ -59,99 +59,8 @@
-         <StackPanel VerticalAlignment="Center"
-                     Margin="0,48,0,0"
-                     Grid.Row="1">
+@@ -62,93 +62,2 @@
 -            <!-- Not a TextBox: see AmountTextBlock for why an amount is better drawn than
 -                 edited. The fraction is two thirds of the whole part, which is the same ratio
 -                 the card's balance uses.
@@ -2056,46 +1620,20 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml b/Telegram/Views/
 -                       Margin="0,8,0,0" />
 +            <wallet:WalletAmountBox x:Name="Amount"
 +                                    Changed="Amount_Changed" />
- 
-             <!-- The comment as it will travel, in the bubble a message would be in. -->
-             <Border x:Name="CommentRoot"
 diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs b/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs
-@@ -6,7 +6,6 @@
- //
- 
- using System;
+@@ -9,1 +8,0 @@
 -using System.Globalization;
- using System.Numerics;
- using System.Text;
- using System.Threading.Tasks;
-@@ -20,12 +19,9 @@
- using Telegram.Services.Wallet;
- using Telegram.Td.Api;
- using Telegram.Views.Popups;
+@@ -23,2 +21,0 @@
 -using Windows.ApplicationModel.DataTransfer;
 -using Windows.UI.Composition;
- using Windows.UI.Xaml;
- using Windows.UI.Xaml.Controls;
- using Windows.UI.Xaml.Controls.Primitives;
+@@ -28,1 +24,0 @@
 -using Windows.UI.Xaml.Hosting;
- using Windows.UI.Xaml.Input;
- 
- namespace Telegram.Views.Wallet.Popups
-@@ -60,10 +56,6 @@ public sealed partial class WalletSendPopup : WalletPopup
- 
-         private TonWalletGaslessTransfersInfo _gasless;
- 
+@@ -63,4 +58,0 @@
 -        // Whether the field holds the chosen currency rather than grams. The transfer is always in
 -        // grams; this only decides which of the two the user is typing.
 -        private bool _inCurrency;
 -
-         private string _comment;
-         private bool _isCommentPublic;
- 
-@@ -81,17 +73,6 @@ public sealed partial class WalletSendPopup : WalletPopup
-         // anything has none, while the account still knows its key.
-         private byte[] _publicKey;
- 
+@@ -84,11 +75,0 @@
 -        // Set while the code writes the field, so that a swap is not mistaken for typing.
 -        private bool _updating;
 -
@@ -2107,13 +1645,7 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs b/Telegram/Vie
 -        // it.
 -        private BigInteger? _pinned;
 -
-         // Raised the moment a transfer is under way and never lowered. Every click after the first
-         // would be a second transfer of real money, and the button is not the only way in: Enter
-         // reaches it too, and a click can arrive while the first is still in flight.
-@@ -135,14 +116,7 @@ private void Prefill(long nanograms)
-                 return;
-             }
- 
+@@ -138,8 +119,1 @@
 -            _inCurrency = false;
 -
 -            _updating = true;
@@ -2123,67 +1655,33 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs b/Telegram/Vie
 -            _pinned = nanograms;
 -            UpdateAmount();
 +            Amount.Nanograms = nanograms;
-         }
- 
-         public WalletSendPopup(IClientService clientService, IWalletService wallet, INavigationService navigationService, long userId, string address, string domain = null)
-@@ -171,24 +145,17 @@ public WalletSendPopup(IClientService clientService, IWalletService wallet, INav
- 
-             UpdateAddress(address);
- 
+@@ -174,2 +147,0 @@
 -            Amount.Validate = ValidateAmount;
 -
-             // Typed at the popup rather than at the field, so it does not matter which part of the
-             // screen holds focus - the amount is what this screen is for.
-             CharacterReceived += OnCharacterReceived;
- 
+@@ -180,2 +151,0 @@
 -            // Ctrl+V and Ctrl+Z arrive as control characters that CharacterReceived would offer to
 -            // the field as digits, so they are taken here before that.
-             KeyDown += OnKeyDown;
- 
-             // And focus stays off Send, because a focused button takes the space bar as a press:
-             // on this popup that is a transfer, sent by a key that was meant for the number.
-             FocusPrimaryButton = false;
- 
+@@ -188,4 +158,1 @@
 -            SwapGlyph.Text = Icons.ArrowSort;
 -            SuffixGram.Text = GramSuffix;
 -            PrefixCurrency.Text = CurrencySymbol;
 -            SuffixCurrency.Text = Currency;
 +            Amount.Initialize(clientService, State);
- 
-             UpdateWalletState(State);
-         }
-@@ -201,7 +168,7 @@ protected override void OnLoaded()
-             // gives it focus on its own. FocusPrimaryButton is off for the same reason - the popup
-             // hands focus to Send once it is up, which would take it away again, and its check for
-             // content that focused itself only holds if this succeeded first.
+@@ -204,1 +171,1 @@
 -            Amount.Focus(FocusState.Programmatic);
 +            Amount.FocusField();
- 
-             // OnLoaded can run more than once, and the answer does not change while this is up.
-             _lookup ??= LookupRecipientAsync();
-@@ -371,16 +338,12 @@ protected override void UpdateWalletState(WalletState state)
-                 _lookup = LookupRecipientAsync();
-             }
- 
+@@ -373,0 +341,2 @@
 +            Amount.UpdateState(state);
 +
-             UpdateGasless();
-             UpdateAmount();
+@@ -376,4 +344,0 @@
 -
 -            // The rates may have just arrived, or gone: the swap is only offered while there is
 -            // something to swap into.
 -            SwapButton.IsEnabled = _inCurrency || State is { CurrencyRate: > 0 };
-         }
- 
+@@ -382,2 +346,0 @@
 -        private const string GramSuffix = "GRAM";
 -
-         /// <summary>
-         /// Draws the address in groups of four, which is the only way 48 characters of base64 can
-         /// be compared by eye.
-@@ -413,262 +376,34 @@ private void UpdateAddress(string address)
- 
-         #region Amount
- 
+@@ -416,149 +378,0 @@
 -        /// <summary>
 -        /// What the field holds, in nanograms, or zero while it holds nothing that parses.
 -        /// </summary>
@@ -2333,17 +1831,13 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs b/Telegram/Vie
 -            return true;
 -        }
 -
-         private void OnCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs args)
-         {
+@@ -567,4 +381,1 @@
 -            if (args.Handled = Amount.TryAppend(args.Character))
 -            {
 -                Diamond.Kick(args.Character == '\b' ? -360 : 250);
 -            }
 +            Amount.HandleCharacter(args);
-         }
- 
-         private void OnKeyDown(object sender, KeyRoutedEventArgs e)
-         {
+@@ -575,58 +386,1 @@
 -            if (_sending || !WindowContext.IsKeyDown(VirtualKey.Control))
 -            {
 -                return;
@@ -2403,10 +1897,10 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs b/Telegram/Vie
 -
 -            if (!TryParseUnits(text, exponent, out var units))
 +            if (!_sending)
-             {
+@@ -634,1 +388,1 @@
 -                return false;
 +                Amount.HandleKey(e);
-             }
+@@ -636,13 +389,0 @@
 -
 -            // Nanograms go on the wire as an int64, so long.MaxValue of them is the ceiling. In
 -            // grams that is 9223372036.854775807 and the field stops there; in money it is
@@ -2420,41 +1914,30 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs b/Telegram/Vie
 -            // either, because Nanograms answers zero and the button stays down.
 -            return !WalletHelper.TryToNanograms(_clientService, State, units, exponent, out var nanograms)
 -                || nanograms <= long.MaxValue;
-         }
- 
+@@ -651,1 +392,1 @@
 -        private void Amount_TextChanged(object sender, EventArgs e)
 +        private void Amount_Changed(object sender, EventArgs e)
-         {
+@@ -653,1 +394,1 @@
 -            if (_updating || _sending)
 +            if (!_sending)
-             {
+@@ -655,1 +396,1 @@
 -                return;
 +                UpdateAmount();
-             }
+@@ -657,5 +397,0 @@
 -
 -            // Typed, so the field is the truth again.
 -            _pinned = null;
 -
 -            UpdateAmount();
-         }
- 
-         /// <summary>
+@@ -665,1 +401,1 @@
 -        /// The converted amount, the validation and the button, all of which follow the field.
 +        /// The validation and the button, both of which follow the field.
-         /// </summary>
-         private void UpdateAmount()
-         {
+@@ -669,1 +405,1 @@
 -            var nanograms = Nanograms();
 +            var nanograms = Amount.Nanograms;
- 
+@@ -671,1 +406,0 @@
 -            UpdateConverted(nanograms);
-             UpdateValidation(nanograms);
- 
-             PrimaryButtonContent = nanograms > BigInteger.Zero
-@@ -678,37 +413,11 @@ private void UpdateAmount()
-             UpdateFeeAsync();
-         }
- 
+@@ -681,25 +415,0 @@
 -        /// <summary>
 -        /// The same amount the other way round, under the field.
 -        /// </summary>
@@ -2480,20 +1963,11 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs b/Telegram/Vie
 -            }
 -        }
 -
-         private void UpdateValidation(BigInteger nanograms)
-         {
-             var message = Validate(nanograms);
- 
+@@ -710,2 +420,1 @@
 -            Validation.Text = message ?? string.Empty;
 -            Validation.Visibility = Visibility.Visible;
 +            Amount.Error = message;
- 
-             IsPrimaryButtonEnabled = message == null && nanograms > BigInteger.Zero;
-         }
-@@ -755,211 +464,6 @@ private string Validate(BigInteger nanograms)
-             return null;
-         }
- 
+@@ -758,205 +466,0 @@
 -        private void Swap_Click(object sender, RoutedEventArgs e)
 -        {
 -            // Nothing to swap into while the rates are still coming: the field would be handed an
@@ -2699,45 +2173,18 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletSendPopup.xaml.cs b/Telegram/Vie
 -            next.Margin = new Thickness();
 -        }
 -
-         #endregion
- 
-         #region Fees
-@@ -1002,7 +506,7 @@ private void UpdateGasless()
-         /// </remarks>
-         private async void UpdateFeeAsync()
-         {
+@@ -1005,1 +509,1 @@
 -            var nanograms = Nanograms();
 +            var nanograms = Amount.Nanograms;
- 
-             if (_gasless is { LeftCount: > 0 } || string.IsNullOrEmpty(_address) || nanograms <= BigInteger.Zero)
-             {
-@@ -1058,7 +562,7 @@ private async void UpdateFeeAsync()
-                 // The fee may be what puts the amount over the balance.
-                 if (!_sending)
-                 {
+@@ -1061,1 +565,1 @@
 -                    UpdateValidation(Nanograms());
 +                    UpdateValidation(Amount.Nanograms);
-                 }
-             }
-         }
-@@ -1154,7 +658,7 @@ private async void OnPrimaryButtonClick(ModalPopup sender, ModalPopupButtonClick
-                 return;
-             }
- 
+@@ -1157,1 +661,1 @@
 -            var nanograms = Nanograms();
 +            var nanograms = Amount.Nanograms;
-             if (nanograms.IsZero || Validate(nanograms) != null)
-             {
-                 args.Cancel = true;
-@@ -1245,7 +749,7 @@ private async void OnPrimaryButtonClick(ModalPopup sender, ModalPopupButtonClick
- 
-                 Result = result;
- 
+@@ -1248,1 +752,1 @@
 -                flight.Launch(Diamond);
 +                flight.Launch(Amount.Stone);
- 
-                 // Completing the deferral is what closes the popup: the button click it belongs to
-                 // has been waiting for this. What becomes of the transfer is the history's to show.
 diff --git a/Telegram/Views/Wallet/Popups/WalletStakeAmountPopup.xaml b/Telegram/Views/Wallet/Popups/WalletStakeAmountPopup.xaml
 @@ -0,0 +1,89 @@
 +<local:WalletPopup x:Class="Telegram.Views.Wallet.Popups.WalletStakeAmountPopup"
@@ -3711,10 +3158,7 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletStakingPendingPopup.xaml.cs b/Te
 +    }
 +}
 diff --git a/Telegram/Views/Wallet/Popups/WalletTransactionPopup.xaml b/Telegram/Views/Wallet/Popups/WalletTransactionPopup.xaml
-@@ -89,6 +89,14 @@
-                                     Header="{CustomResource GiftOnchainRowCancellationFee}"
-                                     Visibility="Collapsed" />
- 
+@@ -91,0 +92,8 @@
 +            <controls:TableViewItem x:Name="ReasonRow"
 +                                    Header="{CustomResource WalletStakingRowReason}"
 +                                    Visibility="Collapsed" />
@@ -3723,14 +3167,8 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletTransactionPopup.xaml b/Telegram
 +                                    Header="{CustomResource WalletStakingRowStatus}"
 +                                    Visibility="Collapsed" />
 +
-             <!-- Recipient or Sender: only one of the two is true of any transfer, so the header is
-                  set with the value rather than being two rows one of which is always empty. -->
-             <controls:TableViewItem x:Name="PeerRow"
 diff --git a/Telegram/Views/Wallet/Popups/WalletTransactionPopup.xaml.cs b/Telegram/Views/Wallet/Popups/WalletTransactionPopup.xaml.cs
-@@ -104,8 +104,11 @@ private void UpdateTransaction(WalletState state, TonWalletTransaction transacti
- 
-             var market = WalletHelper.GiftMarketActivity.TryGet(transaction.Type, out var activity);
- 
+@@ -107,2 +107,5 @@
 -            var outgoing = (transfer != null && transfer.Amount < 0) || (nftTransfer != null && nftTransfer.IsOutgoing) || activity.Amount < 0;
 -            var amountValue = transfer?.Amount ?? onRampDeposit?.Amount ?? activity.Amount;
 +            var deposit = transaction.Type as TonWalletTransactionTypeStakingDeposit;
@@ -3738,34 +3176,16 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletTransactionPopup.xaml.cs b/Teleg
 +
 +            var outgoing = (transfer != null && transfer.Amount < 0) || (nftTransfer != null && nftTransfer.IsOutgoing) || activity.Amount < 0 || deposit != null;
 +            var amountValue = transfer?.Amount ?? onRampDeposit?.Amount ?? deposit?.Amount ?? withdrawal?.Amount ?? activity.Amount;
- 
-             if (amountValue != 0)
-             {
-@@ -129,6 +132,11 @@ private void UpdateTransaction(WalletState state, TonWalletTransaction transacti
-                 Amount.Text = activity.Nft?.Name ?? Strings.WalletOnchainGiftTitle;
-                 Converted.Text = string.Empty;
-             }
+@@ -131,0 +135,5 @@
 +            else if (transaction.Type is TonWalletTransactionTypeStakingWithdrawalRequest)
 +            {
 +                Amount.Text = Strings.WalletStakingWithdrawalRequested;
 +                Converted.Text = string.Empty;
 +            }
-             else
-             {
-                 // A key rotation moves nothing; what it cost is in the fee row below.
-@@ -170,13 +178,84 @@ private void UpdateTransaction(WalletState state, TonWalletTransaction transacti
-                 UpdateAddress(transaction.PeerAddress);
-             }
- 
+@@ -172,0 +181,2 @@
 +            UpdateReason(transaction.Type);
 +            UpdatePayout(state);
-             UpdateComment(transfer);
- 
-             UpdateFee(state, transaction.FeeAmount, transfer is { IsGasless: true });
- 
-             DateRow.Content = Formatter.DateAt(transaction.Date);
-         }
- 
+@@ -179,0 +190,69 @@
 +        protected override void OnLoaded()
 +        {
 +            base.OnLoaded();
@@ -3835,9 +3255,6 @@ diff --git a/Telegram/Views/Wallet/Popups/WalletTransactionPopup.xaml.cs b/Teleg
 +                : Visibility.Collapsed;
 +        }
 +
-         /// <summary>
-         /// The fee, with the diamond rather than a sign: it is the wallet's own cost whichever way
-         /// the transfer went.
 diff --git a/Telegram/Views/Wallet/WalletAmountBox.xaml b/Telegram/Views/Wallet/WalletAmountBox.xaml
 @@ -0,0 +1,100 @@
 +<StackPanel x:Class="Telegram.Views.Wallet.WalletAmountBox"
@@ -4570,10 +3987,7 @@ diff --git a/Telegram/Views/Wallet/WalletAmountBox.xaml.cs b/Telegram/Views/Wall
 +    }
 +}
 diff --git a/Telegram/Views/Wallet/WalletWindow.xaml b/Telegram/Views/Wallet/WalletWindow.xaml
-@@ -233,30 +233,88 @@
-                                              Visibility="Collapsed"
-                                              Margin="24,0,24,0" />
- 
+@@ -235,0 +236,14 @@
 +                    <!-- Unstaked grams that come back with the end of the round. The runs are filled
 +                         in rather than written as markdown, because the time left ticks. -->
 +                    <controls:SettingsButton x:Name="UnlockButton"
@@ -4588,9 +4002,7 @@ diff --git a/Telegram/Views/Wallet/WalletWindow.xaml b/Telegram/Views/Wallet/Wal
 +                                                                                                                                 Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" /><Run x:Name="UnlockAfter" /></TextBlock>
 +                    </controls:SettingsButton>
 +
-                     <controls:WalletCard x:Name="Card"
-                                          Margin="24,0"
-                                          MaxWidth="360" />
+@@ -239,21 +253,65 @@
 -                    <Grid MaxWidth="360"
 -                          ColumnSpacing="8"
 -                          Margin="24,-8,24,16">
@@ -4677,47 +4089,17 @@ diff --git a/Telegram/Views/Wallet/WalletWindow.xaml b/Telegram/Views/Wallet/Wal
 +                                                 Visibility="Collapsed"
 +                                                 Margin="0,8,0,0" />
 +                    </StackPanel>
- 
-                     <controls:StickyHeaderTabs x:Name="HeaderTabs"
-                                                x:Load="{x:Bind ViewModel.HasCollectibles, Mode=OneWay}"
 diff --git a/Telegram/Views/Wallet/WalletWindow.xaml.cs b/Telegram/Views/Wallet/WalletWindow.xaml.cs
-@@ -32,6 +32,7 @@
- using Windows.Graphics.Imaging;
- using Windows.UI.Composition;
- using Windows.UI.Xaml;
+@@ -34,0 +35,1 @@
 +using Windows.UI.Xaml.Automation;
- using Windows.UI.Xaml.Controls;
- using Windows.UI.Xaml.Controls.Primitives;
- using Windows.UI.Xaml.Hosting;
-@@ -109,6 +110,8 @@ public WalletWindow(WindowContext context, IClientService clientService, INaviga
- 
-             StateLabel.Text = Strings.WalletTitle;
- 
+@@ -111,0 +113,2 @@
 +            StakingPhoto.Source = ProfilePictureSourceText.GetGlyph(Icons.ArrowTrendingLinesFilled, 3);
 +
-             Card.Stickers.HomeResolver = GetHome;
-             Card.Stickers.Changed += OnStickersChanged;
-             Card.Stickers.StickerLeft += OnStickerLeft;
-@@ -149,6 +152,7 @@ protected override void OnLoaded()
- 
-             UpdateCard();
-             UpdateEmpty(ViewModel.IsEmpty);
+@@ -151,0 +155,1 @@
 +            UpdateStaking();
- 
-             _ = LoadStickersAsync();
-         }
-@@ -158,6 +162,7 @@ protected override void OnUnloaded()
-             ViewModel.PropertyChanged -= OnPropertyChanged;
- 
-             _unpinTimer?.Stop();
+@@ -160,0 +165,1 @@
 +            _unlockTimer?.Stop();
-         }
- 
-         protected override void OnWindowClosed()
-@@ -192,6 +197,16 @@ private void OnPropertyChanged(object sender, PropertyChangedEventArgs e)
-                 || e.PropertyName == nameof(ViewModel.CurrencyRate))
-             {
-                 UpdateCard();
+@@ -194,0 +200,10 @@
 +
 +                if (e.PropertyName == nameof(ViewModel.Balance))
 +                {
@@ -4728,21 +4110,9 @@ diff --git a/Telegram/Views/Wallet/WalletWindow.xaml.cs b/Telegram/Views/Wallet/
 +                || e.PropertyName == nameof(ViewModel.IsStakingUpdating))
 +            {
 +                UpdateStaking();
-             }
-             else if (e.PropertyName == nameof(ViewModel.IsEmpty))
-             {
-@@ -296,6 +311,7 @@ private void OnContainerContentChanging(ListViewBase sender, ContainerContentCha
-         private void UpdateTransaction(SelectorItem container, WalletTransactionCell cell, TonWalletTransaction transaction)
-         {
-             cell.UpdateInfo(_clientService, transaction);
+@@ -298,0 +314,1 @@
 +            cell.UpdatePayout(_wallet.State);
- 
-             // The key the list holds the row under, which a transaction that replaced a pending
-             // row shares with it.
-@@ -538,6 +554,210 @@ private async void Send_Click(object sender, RoutedEventArgs e)
-             }
-         }
- 
+@@ -540,0 +557,204 @@
 +        #region Staking
 +
 +        private static readonly TimeSpan UnlockRefreshInterval = TimeSpan.FromSeconds(30);
@@ -4947,6 +4317,3 @@ diff --git a/Telegram/Views/Wallet/WalletWindow.xaml.cs b/Telegram/Views/Wallet/
 +
 +        #endregion
 +
-         private void Navigation_SelectionChanged(object sender, SelectionChangedEventArgs e)
-         {
-             if (ViewModel == null)

@@ -1,53 +1,24 @@
 diff --git a/src/file.rs b/src/file.rs
-@@ -40,14 +40,15 @@ impl<'m> Transcription<'m> {
-     pub fn new(m: &'m Models, audio: &[f32], langs: &[&str], beam: usize) -> Transcription<'m> {
-         let mut a = audio.to_vec();
-         a.resize(a.len().div_ceil(FR as usize) * FR as usize, 0.0);
+@@ -43,1 +43,2 @@
 -        // speech flags per 40 ms frame, from p > 0.5 until p < 0.35 (as live)
 +        // speech flags per 40 ms frame, from p > vad_on until p <= vad_off (as live)
 +        let (vad_on, vad_off) = (m.asr.vad_on, m.asr.vad_off);
-         let mut vf = Vec::with_capacity(a.len() / FR as usize);
-         let (mut st, mut on, mut done) = (VadState::new(), false, 0);
-         for f in 0..a.len() / FR as usize {
-             let end = (f + 1) * FR as usize;
-             while done + CHUNK <= end {
-                 let p = m.vad.chunk(&mut st, &a[done..done + CHUNK]);
+@@ -50,1 +51,1 @@
 -                on = p > 0.5 || (on && p > 0.35);
 +                on = p > vad_on || (on && p > vad_off);
-                 done += CHUNK;
-             }
-             vf.push(on);
 diff --git a/src/lib.rs b/src/lib.rs
-@@ -64,12 +64,13 @@ pub const SAMPLE_RATE: u32 = 16_000;
- /// Beam width of the full-context pass unless the host sets one ([`Options::beam`], [`Transcription::new`]); 1 is greedy.
- pub const DEFAULT_BEAM: usize = 4;
- 
+@@ -67,1 +67,2 @@
 -/// Version of the library (its API and the model files it reads: TZF6, whose languages carry their writing rules
 +/// Version of the library (its API and the model files it reads: TZF7, which may set per-model VAD thresholds
 +/// `"vad_on"` / `"vad_off"`, plus Silero VAD v5 and v6 support; TZF6, whose languages carry their writing rules
- /// (timed units per character for Chinese, its own sentence ends); TZF5, which may give the first token block to the
- /// first language alone (a model without English); TZF4, TZF3 plus a per-language decoder vector so a dialect code
- /// shapes the output; TZF3, which names its languages; the older TZF1/TZF2); C: `tinyasr_version()`.
- pub fn version() -> u32 {
+@@ -72,1 +73,1 @@
 -    6
 +    7
- }
- 
- /// The languages a recognition may use, as the host allows them (codes, any case: BCP 47 tags are case-insensitive;
-@@ -111,7 +112,7 @@ pub struct Files<'a> {
-     /// The recognizer (.tzf, uncompressed). If it has no end-of-turn head (`eou_head.*`, v5.6 on), a sentence ends
-     /// only after 1.6 s of silence.
-     pub asr: &'a [u8],
+@@ -114,1 +115,1 @@
 -    /// silero_vad.onnx (v5).
 +    /// silero_vad.onnx (v5 or v6).
-     pub vad: &'a [u8],
- }
- 
 diff --git a/src/model.rs b/src/model.rs
-@@ -169,9 +169,11 @@ impl<'a> Tensors<'a> {
-             // TZF4 (tinyasr 4): TZF3 + lang_dec (a version 3 library refuses it); TZF5 (tinyasr 5): may set
-             // "first_block_all" = 0, which a version 4 library would ignore and decode wrongly, so it refuses TZF5;
-             // TZF6 (tinyasr 6): the writing rules "lang.K.units" / "lang.K.ends" / "lang.K.trim" (Chinese: one unit per
+@@ -172,3 +172,5 @@
 -            // character, 。？！ end a sentence), which a version 5 library would ignore (a sentence as one word)
 -            b"TZF3" | b"TZF4" | b"TZF5" | b"TZF6" => (true, true),
 -            _ => return Err("not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6)"),
@@ -56,41 +27,17 @@ diff --git a/src/model.rs b/src/model.rs
 +            // which a version 6 library would ignore
 +            b"TZF3" | b"TZF4" | b"TZF5" | b"TZF6" | b"TZF7" => (true, true),
 +            _ => return Err("not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7)"),
-         };
-         let mut cfg = BTreeMap::new();
-         for _ in 0..r.u32()? {
-@@ -1171,6 +1173,10 @@ pub struct Model {
-     pub pieces: Vec<String>,
-     /// The languages, in the model's order (its lang_embed rows and output blocks).
-     pub langs: Vec<LangInfo>,
+@@ -1173,0 +1176,4 @@
 +    /// VAD speech hysteresis thresholds: speech starts above `vad_on` and ends at or below `vad_off` (TZF7: "vad_on" /
 +    /// "vad_off" text settings; default 0.5 / 0.35).
 +    pub vad_on: f32,
 +    pub vad_off: f32,
- }
- 
- /// A language of the model: its code and how its text is written, all from the model file (TZF3: "lang.K" = code,
-@@ -1522,6 +1528,7 @@ impl Model {
-             None
-         };
-         let head = Head::load(&mut w, enc_dim, dec_dim)?;
+@@ -1524,0 +1531,1 @@
 +        let (vad_on, vad_off) = vad_thresholds(&w.text)?;
-         Ok(Model {
-             head,
-             embed,
-@@ -1541,6 +1548,8 @@ impl Model {
-             chunk,
-             pieces: core::mem::take(&mut w.pieces),
-             langs,
+@@ -1543,0 +1551,2 @@
 +            vad_on,
 +            vad_off,
-         })
-     }
- 
-@@ -2215,3 +2224,44 @@ impl<'m> Stream<'m> {
-         m.greedy(&enc, te, self.lang, &mut self.dec, frame0)
-     }
- }
+@@ -2217,0 +2227,41 @@
 +
 +/// Optional per-model VAD hysteresis thresholds (TZF7): `"vad_on"` / `"vad_off"` in [0, 1], with `vad_off <= vad_on`.
 +fn vad_thresholds(text: &BTreeMap<String, String>) -> R<(f32, f32)> {
@@ -133,33 +80,18 @@ diff --git a/src/model.rs b/src/model.rs
 +    }
 +}
 diff --git a/src/session.rs b/src/session.rs
-@@ -451,12 +451,13 @@ impl<'m> Session<'m> {
-         self.pos += FR;
-         let new = self.stream.accept(fr);
-         self.stoks.extend(new);
+@@ -454,1 +454,2 @@
 -        // Silero, 32 ms chunks; speech from p > 0.5 until p < 0.35
 +        // Silero, 32 ms chunks; speech from p > vad_on until p <= vad_off
 +        let (vad_on, vad_off) = (self.m.asr.vad_on, self.m.asr.vad_off);
-         self.vbuf.extend_from_slice(&f);
-         while self.vbuf.len() >= CHUNK {
-             let p = self.m.vad.chunk(&mut self.vst, &self.vbuf[..CHUNK]);
-             self.vbuf.drain(..CHUNK);
+@@ -459,1 +460,1 @@
 -            self.v_on = p > 0.5 || (self.v_on && p > 0.35);
 +            self.v_on = p > vad_on || (self.v_on && p > vad_off);
-         }
-         let voiced = self.v_on;
-         // end of utterance: the end-of-turn head at 0.24 s of silence (it was trained on 0-0.5 s of silence after the
 diff --git a/src/vad.rs b/src/vad.rs
-@@ -1,4 +1,4 @@
+@@ -1,1 +1,1 @@
 -//! Silero VAD v5 (16 kHz branch of silero_vad.onnx): speech probability per 512-sample chunk.
 +//! Silero VAD v5 / v6 (16 kHz branch of silero_vad.onnx): speech probability per 512-sample chunk.
- //!
- //! STFT as a convolution (256-sample window, hop 128) -> magnitude -> 4 convolutions (k=3) with ReLU -> LSTM cell
- //! (128) -> ReLU -> linear -> sigmoid. The model sees 64 samples of the previous chunk before each chunk.
-@@ -55,16 +55,21 @@ impl Default for VadState {
- impl Vad {
-     pub fn from_onnx(b: &[u8]) -> Result<Vad, &'static str> {
-         let g = Graph::parse(b)?;
+@@ -58,1 +58,6 @@
 -        // weights of the 16 kHz branch (sr == 16000 is the `then` branch of the first If)
 +        // weights of the 16 kHz branch: v6 prefixes them with "16k/", v5 with "If_0_then_branch__Inline_0__"
 +        let pfx = if g.tensor("16k/stft.forward_basis_buffer").is_ok() {
@@ -167,18 +99,12 @@ diff --git a/src/vad.rs b/src/vad.rs
 +        } else {
 +            "If_0_then_branch__Inline_0__"
 +        };
-         let w = |name: &str| -> Result<Vec<f32>, &'static str> {
+@@ -60,1 +65,1 @@
 -            let mut key = alloc::string::String::from("If_0_then_branch__Inline_0__");
 +            let mut key = alloc::string::String::from(pfx);
-             key.push_str(name);
+@@ -62,1 +67,1 @@
 -            Ok(g.tensor(&key).map_err(|_| "silero_vad.onnx: weights not found (Silero VAD v5 expected)")?.f32s())
 +            Ok(g.tensor(&key).map_err(|_| "silero_vad.onnx: weights not found (Silero VAD v5 or v6 expected)")?.f32s())
-         };
-         // a weight of exactly n values
-         let wn = |name: &str, n: usize| -> Result<Vec<f32>, &'static str> {
-             let v = w(name)?;
+@@ -67,1 +72,1 @@
 -            if v.len() == n { Ok(v) } else { Err("silero_vad.onnx: a weight has an unexpected size (Silero VAD v5 expected)") }
 +            if v.len() == n { Ok(v) } else { Err("silero_vad.onnx: a weight has an unexpected size (Silero VAD v5 or v6 expected)") }
-         };
-         let basis = wn("stft.forward_basis_buffer", 258 * 256)?;
-         let mut convs = Vec::new();

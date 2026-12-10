@@ -404,20 +404,14 @@ diff --git a/Telegram/ViewModels/DialogViewModel.Footer.cs b/Telegram/ViewModels
 +    }
 +}
 diff --git a/Telegram/ViewModels/DialogViewModel.Handle.cs b/Telegram/ViewModels/DialogViewModel.Handle.cs
-@@ -178,12 +178,21 @@ public void Handle(UpdateUser update)
-             if (chat.Type is ChatTypePrivate privata && privata.UserId == update.User.Id)
-             {
-                 ClientService.TryGetUserFull(update.User.Id, out UserFullInfo fullInfo);
+@@ -181,1 +181,5 @@
 -                BeginOnUIThread(() => Delegate?.UpdateUser(chat, update.User, fullInfo, false, _accessToken != null));
 +                BeginOnUIThread(() =>
 +                {
 +                    Delegate?.UpdateUser(chat, update.User, fullInfo, false, _accessToken != null);
 +                    UpdateFooter(chat, update.User, fullInfo, null);
 +                });
-             }
-             else if (chat.Type is ChatTypeSecret secret && secret.UserId == update.User.Id)
-             {
-                 ClientService.TryGetUserFull(update.User.Id, out UserFullInfo fullInfo);
+@@ -186,1 +190,6 @@
 -                BeginOnUIThread(() => Delegate?.UpdateUser(chat, update.User, fullInfo, true, false));
 +                var secretChat = ClientService.GetSecretChat(secret.SecretChatId);
 +                BeginOnUIThread(() =>
@@ -425,22 +419,14 @@ diff --git a/Telegram/ViewModels/DialogViewModel.Handle.cs b/Telegram/ViewModels
 +                    Delegate?.UpdateUser(chat, update.User, fullInfo, true, false);
 +                    UpdateFooter(chat, update.User, fullInfo, secretChat);
 +                });
-             }
-         }
- 
-@@ -198,11 +207,21 @@ public void Handle(UpdateUserFullInfo update)
-             if (chat.Type is ChatTypePrivate privata && privata.UserId == update.UserId && ClientService.TryGetUser(update.UserId, out User user))
-             {
-                 UpdateEmptyState(user, update.UserFullInfo, true);
+@@ -201,1 +210,5 @@
 -                BeginOnUIThread(() => Delegate?.UpdateUser(chat, user, update.UserFullInfo, false, _accessToken != null));
 +                BeginOnUIThread(() =>
 +                {
 +                    Delegate?.UpdateUser(chat, user, update.UserFullInfo, false, _accessToken != null);
 +                    UpdateFooter(chat, user, update.UserFullInfo, null);
 +                });
-             }
-             else if (chat.Type is ChatTypeSecret secret && secret.UserId == update.UserId)
-             {
+@@ -205,1 +218,7 @@
 -                BeginOnUIThread(() => Delegate?.UpdateUser(chat, ClientService.GetUser(update.UserId), update.UserFullInfo, true, false));
 +                var secretUser = ClientService.GetUser(update.UserId);
 +                var secretChat = ClientService.GetSecretChat(secret.SecretChatId);
@@ -449,13 +435,7 @@ diff --git a/Telegram/ViewModels/DialogViewModel.Handle.cs b/Telegram/ViewModels
 +                    Delegate?.UpdateUser(chat, secretUser, update.UserFullInfo, true, false);
 +                    UpdateFooter(chat, secretUser, update.UserFullInfo, secretChat);
 +                });
-             }
-         }
- 
-@@ -216,7 +235,13 @@ public void Handle(UpdateSecretChat update)
- 
-             if (chat.Type is ChatTypeSecret secret && secret.SecretChatId == update.SecretChat.Id)
-             {
+@@ -219,1 +238,7 @@
 -                BeginOnUIThread(() => Delegate?.UpdateSecretChat(chat, update.SecretChat));
 +                var user = ClientService.GetUser(secret.UserId);
 +                var fullInfo = ClientService.GetUserFull(secret.UserId);
@@ -464,131 +444,65 @@ diff --git a/Telegram/ViewModels/DialogViewModel.Handle.cs b/Telegram/ViewModels
 +                    Delegate?.UpdateSecretChat(chat, update.SecretChat);
 +                    UpdateFooter(chat, user, fullInfo, update.SecretChat);
 +                });
-             }
-         }
- 
-@@ -233,7 +258,11 @@ public void Handle(UpdateBasicGroup update)
-             if (chat.Type is ChatTypeBasicGroup basic && basic.BasicGroupId == update.BasicGroup.Id)
-             {
-                 ClientService.TryGetBasicGroupFull(update.BasicGroup.Id, out BasicGroupFullInfo fullInfo);
+@@ -236,1 +261,5 @@
 -                BeginOnUIThread(() => Delegate?.UpdateBasicGroup(chat, update.BasicGroup, fullInfo));
 +                BeginOnUIThread(() =>
 +                {
 +                    Delegate?.UpdateBasicGroup(chat, update.BasicGroup, fullInfo);
 +                    UpdateFooter(chat, update.BasicGroup);
 +                });
-             }
-         }
- 
-@@ -247,7 +276,11 @@ public void Handle(UpdateBasicGroupFullInfo update)
- 
-             if (chat.Type is ChatTypeBasicGroup basic && basic.BasicGroupId == update.BasicGroupId && ClientService.TryGetBasicGroup(update.BasicGroupId, out BasicGroup basicGroup))
-             {
+@@ -250,1 +279,5 @@
 -                BeginOnUIThread(() => Delegate?.UpdateBasicGroup(chat, basicGroup, update.BasicGroupFullInfo));
 +                BeginOnUIThread(() =>
 +                {
 +                    Delegate?.UpdateBasicGroup(chat, basicGroup, update.BasicGroupFullInfo);
 +                    UpdateFooter(chat, basicGroup);
 +                });
-             }
-         }
- 
-@@ -277,6 +310,7 @@ public void Handle(UpdateSupergroup update)
-                     }
- 
-                     Delegate?.UpdateSupergroup(chat, update.Supergroup, fullInfo);
+@@ -279,0 +313,1 @@
 +                    UpdateFooter(chat, update.Supergroup, fullInfo);
-                 });
-             }
-         }
-@@ -294,6 +328,7 @@ public void Handle(UpdateSupergroupFullInfo update)
-                 BeginOnUIThread(() =>
-                 {
-                     Delegate?.UpdateSupergroup(chat, supergroup, update.SupergroupFullInfo);
+@@ -296,0 +331,1 @@
 +                    UpdateFooter(chat, supergroup, update.SupergroupFullInfo);
-                 });
-             }
-         }
-@@ -382,7 +417,11 @@ public void Handle(UpdateChatNotificationSettings update)
-         {
-             if (update.ChatId == _chat?.Id)
-             {
+@@ -385,1 +420,5 @@
 -                BeginOnUIThread(() => Delegate?.UpdateChatNotificationSettings(_chat));
 +                BeginOnUIThread(() =>
 +                {
 +                    Delegate?.UpdateChatNotificationSettings(_chat);
 +                    UpdateFooter();
 +                });
-             }
-         }
- 
-@@ -452,7 +491,11 @@ public void Handle(UpdateChatPermissions update)
-         {
-             if (update.ChatId == _chat?.Id)
-             {
+@@ -455,1 +494,5 @@
 -                BeginOnUIThread(() => Delegate?.UpdateChatPermissions(_chat));
 +                BeginOnUIThread(() =>
 +                {
 +                    Delegate?.UpdateChatPermissions(_chat);
 +                    UpdateFooter();
 +                });
-             }
-         }
- 
-@@ -669,7 +712,11 @@ public void Handle(UpdateChatLastMessage update)
- 
-                 if (user.Type is UserTypeBot && ClientService.TryGetUserFull(user.Id, out UserFullInfo fullInfo))
-                 {
+@@ -672,1 +715,5 @@
 -                    BeginOnUIThread(() => Delegate?.UpdateUser(_chat, user, fullInfo, false, _accessToken != null));
 +                    BeginOnUIThread(() =>
 +                    {
 +                        Delegate?.UpdateUser(_chat, user, fullInfo, false, _accessToken != null);
 +                        UpdateFooter(_chat, user, fullInfo, null);
 +                    });
-                 }
-                 else
-                 {
-@@ -725,6 +772,9 @@ private void UpdateEmptyState(User user, UserFullInfo fullInfo, bool onlyLocal)
- 
-                         GreetingSticker ??= ClientService.NextGreetingSticker();
-                         Delegate?.UpdateUserEmptyState(_chat, user, fullInfo, result as CanSendMessageToUserResult);
+@@ -727,0 +775,3 @@
 +
 +                        _canSendMessageToUser = result as CanSendMessageToUserResult;
 +                        UpdateFooter(_chat, user, fullInfo, null);
-                     });
-                 });
-             }
-@@ -736,6 +786,9 @@ private void UpdateEmptyState(User user, UserFullInfo fullInfo, bool onlyLocal)
- 
-                     GreetingSticker ??= ClientService.NextGreetingSticker();
-                     Delegate?.UpdateUserEmptyState(_chat, user, fullInfo, null);
+@@ -738,0 +789,3 @@
 +
 +                    _canSendMessageToUser = null;
 +                    UpdateFooter(_chat, user, fullInfo, null);
-                 });
-             }
-         }
 diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
-@@ -816,6 +816,10 @@ public void Activate(DialogViewModel viewModel)
-             DataContext = _viewModel = viewModel;
-             Messages.ViewModel = viewModel;
- 
+@@ -818,0 +819,4 @@
 +            // The view outlives the chat, so the next chat's footer must be applied even when it
 +            // equals the last one: ShowArea also moves focus to the composer.
 +            _footer = null;
 +
-             if (_needActivation)
-             {
-                 _needActivation = false;
-@@ -5780,21 +5784,43 @@ private async void RemoveHashtag_Click(object sender, RoutedEventArgs e)
-         private bool? _replyEnabled = null;
-         private bool _actionCollapsed = true;
- 
+@@ -5783,1 +5787,3 @@
 -        private void ShowAction(string content, bool enabled, bool replyEnabled = false)
 +        private ChatFooterState _footer;
 +
 +        public void UpdateFooter(Chat chat, ChatFooterState state)
-         {
+@@ -5784,0 +5791,7 @@
 +            if (state == _footer)
 +            {
 +                return;
@@ -596,23 +510,18 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 +
 +            _footer = state;
 +
-             if (FromPreview)
-             {
-                 ButtonAction.Visibility = Visibility.Collapsed;
-                 ChatFooter.Visibility = Visibility.Collapsed;
-                 TextArea.Visibility = Visibility.Collapsed;
+@@ -5790,1 +5802,0 @@
 -                return;
-             }
+@@ -5792,1 +5804,5 @@
 -            else if (ViewModel.ClientService.FreezeState.IsFrozen)
 +            else if (state.Kind == ChatFooterKind.Composer)
 +            {
 +                ShowArea(state.PaidMessageStarCount);
 +            }
 +            else if (state.Action == ChatFooterAction.Frozen)
-             {
-                 ShowFrozen();
+@@ -5795,1 +5810,0 @@
 -                return;
-             }
+@@ -5796,0 +5812,9 @@
 +            else if (state.Kind == ChatFooterKind.Link)
 +            {
 +                ShowLink(state.Text);
@@ -622,19 +531,13 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 +                ShowAction(state.Text, state.Kind != ChatFooterKind.Info, state.ReplyRestoresComposer);
 +            }
 +        }
- 
+@@ -5797,0 +5822,2 @@
 +        private void ShowAction(string content, bool enabled, bool replyEnabled = false)
 +        {
-             if (content != null && (ButtonAction.Content is not TextBlock || (ButtonAction.Content is TextBlock block && !string.Equals(block.Text, content))))
-             {
-                 ButtonAction.Content = new TextBlock
-@@ -5845,21 +5871,29 @@ private void ShowFrozen()
-             TextArea.Visibility = Visibility.Collapsed;
-         }
- 
+@@ -5848,1 +5874,1 @@
 -        private void ShowArea(long paidMessageStarCount, bool permanent = true)
 +        private void ShowLink(string text)
-         {
+@@ -5850,8 +5876,1 @@
 -            if (FromPreview)
 -            {
 -                ButtonAction.Visibility = Visibility.Collapsed;
@@ -644,7 +547,7 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 -            }
 -            else if (ViewModel.ClientService.FreezeState.IsFrozen)
 +            var textBlock = new TextBlock
-             {
+@@ -5859,3 +5878,16 @@
 -                ShowFrozen();
 -                return;
 -            }
@@ -664,16 +567,10 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 +            ChatFooter.Visibility = Visibility.Visible;
 +            TextArea.Visibility = Visibility.Collapsed;
 +        }
- 
+@@ -5862,0 +5895,2 @@
 +        private void ShowArea(long paidMessageStarCount, bool permanent = true)
 +        {
-             if (permanent)
-             {
-                 _replyEnabled = null;
-@@ -6510,25 +6544,7 @@ public void UpdateChatActions(Chat chat, IDictionary<MessageSender, ChatAction>
- 
-         public void UpdateChatNotificationSettings(Chat chat)
-         {
+@@ -6513,19 +6547,1 @@
 -            if (chat.Type is ChatTypeSupergroup super && super.IsChannel)
 -            {
 -                var group = ViewModel.ClientService.GetSupergroup(super.SupergroupId);
@@ -694,25 +591,13 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 -                }
 -            }
 +            // The mute button's label is the footer's, which DialogViewModel resolves on this update.
-         }
- 
- 
-@@ -7321,11 +7337,6 @@ public void UpdateUser(Chat chat, User user, UserFullInfo fullInfo, bool secret,
-             btnSendMessage.SlowModeDelay = 0;
-             btnSendMessage.SlowModeDelayExpiresIn = 0;
- 
+@@ -7324,5 +7339,0 @@
 -            if (!secret && !user.RestrictsNewChats)
 -            {
 -                ShowArea(fullInfo?.OutgoingPaidMessageStarCount ?? user.PaidMessageStarCount);
 -            }
 -
-             UpdateChatTextPlaceholder(chat);
- 
-             UpdateUserStatus(chat, user);
-@@ -7341,61 +7352,6 @@ public void UpdateUser(Chat chat, User user, UserFullInfo fullInfo, bool secret,
-                 return;
-             }
- 
+@@ -7344,55 +7354,0 @@
 -            if (ViewModel.Search?.SavedMessagesTag != null)
 -            {
 -                ShowAction(ViewModel.Search.FilterByTag ? Strings.SavedTagShowOtherMessages : Strings.SavedTagHideOtherMessages, true);
@@ -768,13 +653,7 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 -                ShowArea(fullInfo.OutgoingPaidMessageStarCount);
 -            }
 -
-             if (fullInfo.BotInfo?.MenuButton != null)
-             {
-                 ButtonMore.Content = fullInfo.BotInfo.MenuButton.Text;
-@@ -7451,42 +7407,6 @@ public void UpdateUserStatus(Chat chat, User user)
- 
-         public void UpdateUserEmptyState(Chat chat, User user, UserFullInfo fullInfo, CanSendMessageToUserResult result)
-         {
+@@ -7454,36 +7409,0 @@
 -            if (result is CanSendMessageToUserResultOk)
 -            {
 -                ShowArea(0);
@@ -811,13 +690,7 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 -                TextArea.Visibility = Visibility.Collapsed;
 -            }
 -
-             if (ViewModel.Type == DialogType.History && chat.LastMessage == null && user?.Type is UserTypeRegular && user?.Id != ViewModel.ClientService.Options.MyId && fullInfo != null)
-             {
-                 if (result is CanSendMessageToUserResultUserRestrictsNewChats)
-@@ -7518,55 +7438,19 @@ public void UpdateUserEmptyState(Chat chat, User user, UserFullInfo fullInfo, Ca
- 
-         public void UpdateSecretChat(Chat chat, SecretChat secretChat)
-         {
+@@ -7521,12 +7441,1 @@
 -            if (secretChat.State is SecretChatStateReady)
 -            {
 -                ShowArea(0);
@@ -831,29 +704,23 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 -                ShowAction(Strings.EncryptionRejected, false);
 -            }
 +            // The secret chat's state is shown by the footer, which DialogViewModel resolves on this update.
-         }
- 
-         public void UpdateBasicGroup(Chat chat, BasicGroup group, BasicGroupFullInfo fullInfo)
-         {
-             AccountInfoHeader.UpdateUser(_viewModel.ClientService, null, null, null);
- 
+@@ -7539,5 +7448,1 @@
 -            if (group.UpgradedToSupergroupId != 0)
 -            {
 -                ShowAction(Strings.OpenSupergroup, true);
 -            }
 -            else if (group.Status is ChatMemberStatusLeft or ChatMemberStatusBanned)
 +            if (group.UpgradedToSupergroupId == 0 && group.Status is ChatMemberStatusLeft or ChatMemberStatusBanned)
-             {
+@@ -7545,1 +7449,0 @@
 -                ShowAction(Strings.DeleteThisGroup, true);
-                 ViewModel.UpdateLastSeen(Strings.YouLeft);
-             }
+@@ -7548,5 +7452,1 @@
 -            else if (group.Status is ChatMemberStatusCreator creator && !creator.IsMember)
 -            {
 -                ShowAction(Strings.ChannelJoin, true);
 -            }
 -            else
 +            else if (group.UpgradedToSupergroupId == 0 && group.Status is not ChatMemberStatusCreator { IsMember: false })
-             {
+@@ -7554,16 +7453,0 @@
 -                if (ViewModel.Type == DialogType.Pinned)
 -                {
 -                    if (chat.CanPinMessages(_viewModel.ClientService))
@@ -870,17 +737,9 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 -                    ShowArea(0);
 -                }
 -
-                 TextField.PlaceholderText = GetPlaceholder(chat, group, out bool readOnly);
- 
-                 if (_isTextReadOnly != readOnly)
-@@ -7613,148 +7497,9 @@ public void UpdateSupergroup(Chat chat, Supergroup group, SupergroupFullInfo ful
- 
-             if (ViewModel.Type == DialogType.EventLog)
-             {
+@@ -7616,1 +7499,0 @@
 -                ShowAction(Strings.Settings, true);
-                 return;
-             }
- 
+@@ -7620,138 +7502,0 @@
 -            if (ViewModel.Type == DialogType.Pinned)
 -            {
 -                if (chat.CanPinMessages(_viewModel.ClientService))
@@ -1019,6 +878,3 @@ diff --git a/Telegram/Views/ChatView.xaml.cs b/Telegram/Views/ChatView.xaml.cs
 -                }
 -            }
 -
-             UpdateChatTextPlaceholder(chat);
- 
-             if (ViewModel.Type == DialogType.History)

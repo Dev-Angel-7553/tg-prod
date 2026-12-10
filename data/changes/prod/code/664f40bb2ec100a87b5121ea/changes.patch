@@ -1,8 +1,5 @@
 diff --git a/src/fbank.rs b/src/fbank.rs
-@@ -73,17 +73,18 @@ impl Fbank {
-         if n < 280 { 0 } else { (n - 280) / SHIFT + 1 }
-     }
- 
+@@ -76,3 +76,4 @@
 -    /// Frame `i` of `x` (n = x.len() samples so far; `finished` mirrors past the end as Kaldi does).
 -    pub fn frame(&self, x: &[f32], i: usize, out: &mut [f32]) {
 -        let n = x.len() as isize;
@@ -10,56 +7,28 @@ diff --git a/src/fbank.rs b/src/fbank.rs
 +    /// either end as Kaldi does). Reads samples from 160 i - 120 on (frame 0: from 0).
 +    pub fn frame(&self, x: &[f32], off: usize, i: usize, out: &mut [f32]) {
 +        let n = (off + x.len()) as isize;
-         let start = (i * SHIFT) as isize + (SHIFT / 2) as isize - (LEN / 2) as isize;
-         let mut w = [0f32; LEN];
-         for (j, v) in w.iter_mut().enumerate() {
-             let mut s = start + j as isize;
-             while s < 0 || s >= n {
-                 s = if s < 0 { -s - 1 } else { 2 * n - 1 - s };
-             }
+@@ -86,1 +87,1 @@
 -            *v = x[s as usize];
 +            *v = x[s as usize - off];
-         }
-         let mean = w.iter().sum::<f32>() / LEN as f32;
-         w.iter_mut().for_each(|v| *v -= mean);
-@@ -109,9 +110,14 @@ impl Fbank {
- 
-     /// Frames lo..hi of `x` (BINS each).
-     pub fn frames(&self, x: &[f32], lo: usize, hi: usize) -> Vec<f32> {
+@@ -111,0 +113,5 @@
 +        self.frames_at(x, 0, lo, hi)
 +    }
 +
 +    /// Frames lo..hi of the audio whose samples from `off` on are `x` (see `frame`).
 +    pub fn frames_at(&self, x: &[f32], off: usize, lo: usize, hi: usize) -> Vec<f32> {
-         let mut out = vec![0.0; (hi - lo) * BINS];
-         for i in lo..hi {
+@@ -114,1 +120,1 @@
 -            self.frame(x, i, &mut out[(i - lo) * BINS..(i - lo + 1) * BINS]);
 +            self.frame(x, off, i, &mut out[(i - lo) * BINS..(i - lo + 1) * BINS]);
-         }
-         out
-     }
 diff --git a/src/kernels.rs b/src/kernels.rs
-@@ -1,5 +1,5 @@
+@@ -1,2 +1,2 @@
 -//! Float kernels. The matrix-multiply micro-kernel is explicit NEON on aarch64; elsewhere it is
 -//! written so LLVM auto-vectorizes it (SIMD128 on wasm, SSE on x86-64).
 +//! Matrix kernels. Float: the micro-kernel is explicit NEON on aarch64; elsewhere it is written so LLVM
 +//! auto-vectorizes it (SIMD128 on wasm, SSE on x86-64). Integer weights (`Quant`): see below.
- 
- use alloc::vec;
- use alloc::vec::Vec;
-@@ -8,7 +8,7 @@ use alloc::vec::Vec;
- use crate::compat::F32Ext;
- 
- // Micro-kernel tile: MR rows x NR columns of accumulators. aarch64 has 32 vector registers
+@@ -11,1 +11,1 @@
 -// (4x16 = 16 accumulators); wasm SIMD / x86-64 SSE have 16 (2x16 = 8). Measured, see README.
 +// (4x16 = 16 accumulators); wasm SIMD / x86-64 SSE have 16 (2x16 = 8).
- const NR: usize = 16; // output columns per panel
- #[cfg(target_arch = "aarch64")]
- const MR: usize = 4; // output rows per micro-kernel call
-@@ -163,19 +163,6 @@ fn kernel<const R: usize>(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR],
-     }
- }
- 
+@@ -166,13 +165,0 @@
 -pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 -    let k = a.len().min(b.len());
 -    let k8 = k / 8 * 8;
@@ -73,13 +42,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 -    acc.iter().sum::<f32>() + (k8..k).map(|p| a[p] * b[p]).sum::<f32>()
 -}
 -
- /// exp for x <= ~88 via 2^x = 2^i * 2^f with a degree-5 polynomial (rel. err ~2e-7).
- /// Branch-free so loops over it vectorize, unlike the libm call.
- #[inline(always)]
-@@ -202,6 +189,51 @@ pub fn ln(x: f32) -> f32 {
-     e as f32 * core::f32::consts::LN_2 + s * p
- }
- 
+@@ -204,0 +192,45 @@
 +/// `swoosh` (model.rs) on NEON, 4 values at a time: softplus(v - shift) - 0.08 v - c with softplus(y) =
 +/// max(y, 0) + ln(1 + e^-|y|), the same polynomials as `exp` and `ln`; ln's division by a reciprocal estimate refined
 +/// twice (Newton), within an ulp or so. x.len() a multiple of 4.
@@ -125,13 +88,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    }
 +}
 +
- #[inline(always)]
- pub fn sigmoid(x: f32) -> f32 {
-     1.0 / (1.0 + exp(-x))
-@@ -212,259 +244,723 @@ pub fn tanh(x: f32) -> f32 {
-     1.0 - 2.0 / (exp(2.0 * x) + 1.0)
- }
- 
+@@ -215,1 +247,147 @@
 -/// Integer weights with one f32 scale per `group` consecutive weights of a row (group = k: per row).
 +// ---------------------------------------------------------------------------------------------- integer weights
 +//
@@ -280,10 +237,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +}
 +
 +/// Integer weights (n x k, PyTorch Linear layout), packed as described above.
- pub struct Quant {
-     pub n: usize,
-     pub k: usize,
-     group: usize,
+@@ -220,2 +398,9 @@
 -    scale: Vec<f32>, // n * k / group
 -    q: Vec<i8>,      // n x k
 +    int4: bool,
@@ -295,9 +249,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +struct Act {
 +    q: Vec<i8>,   // ceil(m / 2) pairs x 2k
 +    s: Vec<f32>, // pairs x k / group x 4: the scale of each lane of a 2 x 2 block (the row's part of it)
- }
- 
- impl Quant {
+@@ -225,3 +410,43 @@
 -    pub fn new(n: usize, k: usize, group: usize, scale: Vec<f32>, q: Vec<i8>) -> Quant {
 -        assert!(group > 0 && k % group == 0 && scale.len() == n * k / group && q.len() == n * k);
 -        Quant { n, k, group, scale, q }
@@ -344,23 +296,20 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +            self.w[base + (kk / 8) * 64] as i8
 +        };
 +        (v, self.s[(jp * (self.k / self.group) + kk / self.group) * 8 + o])
-     }
- 
-     /// out (m x n) = a (m x k) * W^T (+ bias).
+@@ -231,6 +455,0 @@
 -    ///
 -    /// With the dot-product extension (aarch64 `sdot`) or wasm SIMD128 (`i32x4.dot_i16x8_s`), the activations are
 -    /// quantized to int8 per row and per weight group and multiplied by the integer weights directly (`INT8_DOT=0`
 -    /// turns this off on aarch64). Otherwise the
 -    /// weights are widened to f32 one panel of NR rows at a time and reused for a block of MB rows of `a` by the
 -    /// float micro-kernel.
-     fn gemm(&self, a: &[f32], m: usize, bias: Option<&[f32]>) -> Vec<f32> {
-         assert!(a.len() >= m * self.k);
+@@ -239,3 +458,2 @@
 -        if self.group % 16 == 0 && int8_dot() {
 -            return self.gemm_i8(&a[..m * self.k], m, bias);
 -        }
 +        let a = &a[..m * self.k];
 +        let path = path();
-         let mut out = vec![0.0; m * self.n];
+@@ -243,5 +461,4 @@
 -        blocked(&a[..m * self.k], self, bias, &mut out);
 -        out
 -    }
@@ -370,7 +319,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +            blocked(a, self, bias, &mut out);
 +            return out;
 +        }
-         let (n, k, g) = (self.n, self.k, self.group);
+@@ -249,7 +466,44 @@
 -        let (aq, sa) = quantize_rows(a, k, g);
 -        let mut out = vec![0.0; m * n];
 -        self.cols_i8(&aq, &sa, m, &mut out);
@@ -422,13 +371,9 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                        }
 +                    }
 +                    p += rp;
-                 }
-             }
-         }
-         out
-     }
+@@ -260,0 +515,1 @@
 +}
- 
+@@ -262,18 +517,24 @@
 -    /// The int8 product (m x n) into `out`.
 -    fn cols_i8(&self, aq: &[i8], sa: &[f32], m: usize, out: &mut [f32]) {
 -        let (k, g, n) = (self.k, self.group, self.n);
@@ -471,15 +416,13 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +            for (l, &(ri, _)) in lanes.iter().enumerate() {
 +                if ri == h {
 +                    sv[l] = max / 127.0;
-                 }
+@@ -281,1 +541,0 @@
 -                i += r;
-             }
+@@ -283,1 +542,0 @@
 -            j += c;
-         }
-     }
+@@ -285,0 +545,1 @@
 +    Act { q, s }
- }
- 
+@@ -288,31 +548,7 @@
 -// int8 tile: TR activation rows x TC weight rows per micro-kernel call (2x4: shapes up to 4x4 and 2x8 measured the
 -// same on an A76)
 -const TR: usize = 2;
@@ -518,9 +461,9 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    for c in x.chunks_exact(8) {
 +        for l in 0..8 {
 +            m[l] = m[l].max(c[l].abs());
-         }
+@@ -320,1 +555,0 @@
 -        on == 2
-     }
+@@ -322,3 +557,16 @@
 -    #[cfg(all(target_arch = "aarch64", not(feature = "std"), not(any(target_os = "linux", target_os = "android"))))]
 -    {
 -        cfg!(target_feature = "dotprod")
@@ -540,7 +483,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +        let a = vcvtaq_s32_f32(vmulq_f32(vld1q_f32(x.as_ptr()), v));
 +        let b = vcvtaq_s32_f32(vmulq_f32(vld1q_f32(x.as_ptr().add(4)), v));
 +        vst1_s8(out.as_mut_ptr(), vqmovn_s16(vcombine_s16(vqmovn_s32(a), vqmovn_s32(b))));
-     }
+@@ -326,12 +574,4 @@
 -    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
 -    {
 -        // the same integer arithmetic, portable (to check accuracy off-device): TINYASR_INT8=1
@@ -557,9 +500,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    for (v, o) in x[..8].iter().zip(out[..8].iter_mut()) {
 +        let r = v * inv;
 +        *o = (r + if r >= 0.0 { 0.5 } else { -0.5 }) as i8; // round half away from zero
-     }
- }
- 
+@@ -341,11 +581,50 @@
 -/// Rows of `a` (k each) -> int8 with one scale per `g` values: (values, scales).
 -fn quantize_rows(a: &[f32], k: usize, g: usize) -> (Vec<i8>, Vec<f32>) {
 -    let mut q = vec![0i8; a.len()];
@@ -621,13 +562,12 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                    (_, false) => wasm::tile::<1, false>(a.as_ptr(), sa.as_ptr(), w.as_ptr(), sw.as_ptr(), k, g, t),
 +                }
 +            }
-         }
+@@ -352,0 +632,1 @@
 +        _ => tile_scalar(rp, int4, a, sa, w, sw, k, g, t),
-     }
+@@ -354,2 +633,0 @@
 -    let _ = k;
 -    (q, s)
- }
- 
+@@ -358,18 +636,12 @@
 -/// out[r * stride + c] = sum over groups of (int8 dot of activation row r and weight row c) x both scales,
 -/// for R activation rows and C weight rows.
 -#[inline(always)]
@@ -658,7 +598,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +        } else {
 +            w[base + (kk / 8) * 64] as i8 as i32
 +        }
-     };
+@@ -377,7 +649,13 @@
 -    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
 -    for (r, res) in res.iter_mut().enumerate() {
 -        for (c, res) in res.iter_mut().enumerate() {
@@ -679,21 +619,17 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                    f += d as f32 * (sa[(r * ng + c) * 4 + lane] * sw[c * 8 + o]);
 +                }
 +                t[r][pp][lane] = f;
-             }
-         }
-     }
+@@ -387,3 +664,0 @@
 -    for (r, res) in res.iter().enumerate() {
 -        out[r * stride..r * stride + C].copy_from_slice(res);
 -    }
- }
- 
- #[cfg(target_arch = "aarch64")]
+@@ -393,3 +668,2 @@
 -#[target_feature(enable = "dotprod")]
 -#[allow(unsafe_code)]
 -unsafe fn tile_sdot<const R: usize, const C: usize>(aq: *const i8, sa: *const f32, wq: *const i8, sw: *const f32, k: usize, g: usize, res: &mut [[f32; C]; R]) {
 +#[allow(unsafe_code, clippy::needless_range_loop)]
 +mod neon {
-     use core::arch::aarch64::*;
+@@ -397,14 +671,81 @@
 -    let ng = k / g;
 -    // SAFETY: the caller guarantees R rows of k activations / C rows of k weights and their ng scales each.
 -    unsafe {
@@ -789,10 +725,9 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                    for r in 0..RP {
 +                        let sc = vmulq_f32(vld1q_f32(sa.add((r * ng + c) * 4)), s);
 +                        accf[r][p] = vfmaq_f32(accf[r][p], vcvtq_f32_s32(acc[r][p]), sc);
-                     }
-                 }
+@@ -413,1 +753,0 @@
 -                p += 16;
-             }
+@@ -415,3 +755,55 @@
 -            for r in 0..R {
 -                for j in 0..C {
 -                    accf[r][j] = vfmaq_n_f32(accf[r][j], vcvtq_f32_s32(acci[r][j]), *sa.add(r * ng + c) * *sw.add(j * ng + c));
@@ -851,8 +786,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                            accf[r][pp] = vfmaq_f32(accf[r][pp], vcvtq_f32_s32(vpaddq_s32(ad[r][p], ax[r][p])), sc);
 +                        }
 +                    }
-                 }
-             }
+@@ -419,0 +812,8 @@
 +            // DOT_LANES -> MMLA_LANES: lanes 0, 3, 2, 1
 +            let idx = vld1q_u8([0u8, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7].as_ptr());
 +            for r in 0..RP {
@@ -861,7 +795,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                }
 +            }
 +            store(&accf, t);
-         }
+@@ -421,3 +821,55 @@
 -        for r in 0..R {
 -            for j in 0..C {
 -                res[r][j] = vaddvq_f32(accf[r][j]);
@@ -920,19 +854,16 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                        }
 +                    }
 +                }
-             }
+@@ -424,0 +877,1 @@
 +            store(&accf, t);
-         }
-     }
- }
- 
+@@ -429,1 +881,0 @@
 -/// wasm SIMD128 version of `tile_sdot`: int8 widened to int16, `i32x4.dot_i16x8_s` (16 products per 2 dots).
- #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+@@ -431,2 +883,2 @@
 -#[allow(unsafe_code)]
 -unsafe fn tile_wasm<const R: usize, const C: usize>(aq: *const i8, sa: *const f32, wq: *const i8, sw: *const f32, k: usize, g: usize, res: &mut [[f32; C]; R]) {
 +#[allow(unsafe_code, clippy::needless_range_loop)]
 +mod wasm {
-     use core::arch::wasm32::*;
+@@ -434,17 +886,72 @@
 -    let ng = k / g;
 -    // SAFETY: the caller guarantees R rows of k activations / C rows of k weights and their ng scales each.
 -    unsafe {
@@ -1022,7 +953,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                        let s1 = f32x4_mul(sav, v128_load64_splat(sw.add(c * 8 + 4 * half + 2) as *const u64));
 +                        f0 = f32x4_add(f0, f32x4_mul(f32x4_convert_i32x4(b0.sum()), s0));
 +                        f1 = f32x4_add(f1, f32x4_mul(f32x4_convert_i32x4(b1.sum()), s1));
-                     }
+@@ -452,7 +959,2 @@
 -                }
 -                p += 16;
 -            }
@@ -1032,30 +963,17 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 -                    accf[r][j] = f32x4_add(accf[r][j], f32x4_mul(f32x4_convert_i32x4(acci[r][j]), s));
 +                    v128_store(t[r][2 * half].as_mut_ptr() as *mut v128, f0);
 +                    v128_store(t[r][2 * half + 1].as_mut_ptr() as *mut v128, f1);
-                 }
-             }
-         }
+@@ -462,6 +963,0 @@
 -        for r in 0..R {
 -            for j in 0..C {
 -                let v = accf[r][j];
 -                res[r][j] = f32x4_extract_lane::<0>(v) + f32x4_extract_lane::<1>(v) + f32x4_extract_lane::<2>(v) + f32x4_extract_lane::<3>(v);
 -            }
 -        }
-     }
- }
- 
-@@ -476,20 +972,166 @@ impl Panels for Quant {
-         self.k
-     }
-     fn panel<'s>(&'s self, jp: usize, scratch: &'s mut [f32]) -> &'s [f32] {
+@@ -479,1 +975,1 @@
 -        let (n, k, g) = (self.n, self.k, self.group);
 +        let (n, k) = (self.n, self.k);
-         let j0 = jp * NR;
-         let cols = NR.min(n - j0);
-         if cols < NR {
-             scratch.fill(0.0);
-         }
-         for l in 0..cols {
+@@ -486,5 +982,64 @@
 -            let j = j0 + l;
 -            let (row, sc) = (&self.q[j * k..(j + 1) * k], &self.scale[j * k / g..(j + 1) * k / g]);
 -            for (c, (q, s)) in row.chunks_exact(g).zip(sc).enumerate() {
@@ -1125,8 +1043,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                        out[(i + r) * n + j0..(i + r) * n + j0 + cols].copy_from_slice(&tile[r][..cols]);
 +                    }
 +                    i += rows;
-                 }
-             }
+@@ -492,0 +1048,87 @@
 +            return out;
 +        }
 +        blocked(&a[..m * self.k], self, bias, &mut out);
@@ -1214,29 +1131,11 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +            for l in 0..NR {
 +                o[l] = q[l] as f32 * s[l];
 +            }
-         }
-         scratch
-     }
-@@ -498,6 +1140,7 @@ impl Panels for Quant {
- pub enum Weight {
-     F32(Packed),
-     Int(Quant),
+@@ -500,0 +1143,1 @@
 +    I8(QuantF),
- }
- 
- /// y = x W^T + b, with W in PyTorch Linear layout (n x k).
-@@ -511,6 +1154,7 @@ impl Linear {
-         match &self.w {
-             Weight::F32(p) => p.n,
-             Weight::Int(q) => q.n,
+@@ -513,0 +1157,1 @@
 +            Weight::I8(q) => q.n,
-         }
-     }
- 
-@@ -519,6 +1163,143 @@ impl Linear {
-         match &self.w {
-             Weight::F32(p) => gemm(x, m, p, self.b.as_deref()),
-             Weight::Int(q) => q.gemm(x, m, self.b.as_deref()),
+@@ -521,0 +1166,137 @@
 +            Weight::I8(q) => q.gemm(x, m, self.b.as_deref()),
 +        }
 +    }
@@ -1374,36 +1273,23 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                    assert!((g - w).abs() < 1e-5 * (1.0 + w.abs()) * k as f32, "{g} vs {w}");
 +                }
 +            }
-         }
-     }
- }
 diff --git a/src/model.rs b/src/model.rs
-@@ -15,35 +15,75 @@ use alloc::vec::Vec;
- #[cfg(not(feature = "std"))]
- use crate::compat::F32Ext;
- use crate::fbank::{BINS, Fbank};
+@@ -18,1 +18,1 @@
 -use crate::kernels::{Linear, Packed, Quant, Weight, dot, exp, ln, sigmoid, tanh};
 +use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm, ln, sigmoid, tanh};
- use alloc::format;
- 
- // ---------------------------------------------------------------------------------------------- weights
- 
+@@ -23,1 +23,1 @@
 -pub struct Tensors {
 +pub struct Tensors<'a> {
-     cfg: BTreeMap<String, i32>,
+@@ -25,1 +25,1 @@
 -    t: BTreeMap<String, (Vec<usize>, Data)>,
 +    t: BTreeMap<String, (Vec<usize>, Data<'a>)>,
-     pub pieces: Vec<String>,
- }
- 
- /// A tensor as stored: f32 values, or integer codes with one scale per `group` weights of a row (TZF2).
+@@ -30,1 +30,1 @@
 -enum Data {
 +enum Data<'a> {
-     F32(Vec<f32>),
+@@ -32,1 +32,1 @@
 -    Int { group: usize, row: usize, scale: Vec<f32>, q: Vec<i8> }, // row = padded row length (multiple of group)
 +    Int(Ints<'a>),
- }
- 
+@@ -35,1 +35,41 @@
 -impl Data {
 +/// Integer codes, still as in the file (read where needed, never unpacked whole).
 +struct Ints<'a> {
@@ -1446,90 +1332,44 @@ diff --git a/src/model.rs b/src/model.rs
 +}
 +
 +impl Data<'_> {
-     /// f32 values (rows x k, padding dropped).
-     fn f32(self, dims: &[usize]) -> Vec<f32> {
-         match self {
-             Data::F32(v) => v,
+@@ -40,1 +80,1 @@
 -            Data::Int { group, row, scale, q } => {
 +            Data::Int(q) => {
-                 let n = dims[0];
-                 let k: usize = dims[1..].iter().product();
-                 let mut out = Vec::with_capacity(n * k);
-                 for r in 0..n {
-                     for c in 0..k {
+@@ -46,1 +86,1 @@
 -                        out.push(q[r * row + c] as f32 * scale[r * (row / group) + c / group]);
 +                        out.push(q.value(r, c));
-                     }
-                 }
-                 out
-@@ -115,10 +155,10 @@ impl<'a> Rd<'a> {
-     }
- }
- 
+@@ -118,1 +158,1 @@
 -impl Tensors {
 +impl<'a> Tensors<'a> {
-     /// The `.tzf` file written by `export_tzf.py` (TZF1: f32) or `export_tzf2.py` (TZF2: integer weights). Every size
-     /// is checked against the file, so a corrupted file is an error here, never a crash.
+@@ -121,1 +161,1 @@
 -    pub fn parse(b: &[u8]) -> R<Tensors> {
 +    pub fn parse(b: &'a [u8]) -> R<Tensors<'a>> {
-         let mut r = Rd { b, p: 0 };
-         let v2 = match r.take(4)? {
-             b"TZF1" => false,
-@@ -153,9 +193,9 @@ impl Tensors {
-             let rows = dims[0];
-             let row = (n / rows).div_ceil(group).checked_mul(group).ok_or(BAD)?;
-             let total = rows.checked_mul(row).ok_or(BAD)?;
+@@ -156,3 +196,3 @@
 -            let q: Vec<i8> = match bits {
 -                8 => r.take(total)?.iter().map(|&c| c as i8).collect(),
 -                4 => r.take(total.div_ceil(2))?.iter().flat_map(|&c| [(c & 15) as i8 - 8, (c >> 4) as i8 - 8]).take(total).collect(),
 +            let raw = match bits {
 +                8 => r.take(total)?,
 +                4 => r.take(total.div_ceil(2))?,
-                 _ => return Err("model file: unsupported integer width"),
-             };
-             r.align4();
-@@ -165,7 +205,7 @@ impl Tensors {
-             } else {
-                 r.take(ns.checked_mul(4).ok_or(BAD)?)?.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
-             };
+@@ -168,1 +208,1 @@
 -            t.insert(k, (dims, Data::Int { group, row, scale, q }));
 +            t.insert(k, (dims, Data::Int(Ints { bits, group, row, scale, raw })));
-         }
-         let pieces = (0..r.u32()?).map(|_| r.str()).collect::<R<Vec<_>>>()?;
-         Ok(Tensors { cfg, t, pieces })
-@@ -199,6 +239,11 @@ impl Tensors {
-         Ok(self.vec(k, 1)?[0])
-     }
- 
+@@ -201,0 +242,5 @@
 +    /// The tensor itself (f32 or integer codes), removed.
 +    fn take(&mut self, k: &str) -> R<(Vec<usize>, Data<'a>)> {
 +        self.t.remove(k).ok_or(MISSING)
 +    }
 +
-     fn has(&self, k: &str) -> bool {
-         self.t.contains_key(k)
-     }
-@@ -223,7 +268,10 @@ impl Tensors {
-             None => None,
-         };
-         let w = match data {
+@@ -226,1 +271,4 @@
 -            Data::Int { group, row, scale, q } if row == kk => Weight::Int(Quant::new(rows, kk, group, scale, q)),
 +            // integer weights stay integer (int4 packed two per byte) when the groups tile the row in steps of 16
 +            Data::Int(q) if q.row == kk && q.group % 16 == 0 => {
 +                Weight::Int(Quant::new(rows, kk, q.group, q.bits == 4, |j, p| q.code(j, p), |j, c| q.scale(j, c * q.group)))
 +            }
-             data => Weight::F32(Packed::from_rows(&data.f32(&d), rows, kk)),
-         };
-         Ok(Linear { w, b })
-@@ -239,11 +287,22 @@ fn softplus(x: f32) -> f32 {
- }
- 
- fn swoosh_l(x: &mut [f32]) {
+@@ -242,1 +290,1 @@
 -    x.iter_mut().for_each(|v| *v = softplus(*v - 4.0) - 0.08 * *v - 0.035);
 +    swoosh(x, 4.0, 0.035);
- }
- 
- fn swoosh_r(x: &mut [f32]) {
+@@ -246,1 +294,12 @@
 -    x.iter_mut().for_each(|v| *v = softplus(*v - 1.0) - 0.08 * *v - 0.313_261_7);
 +    swoosh(x, 1.0, 0.313_261_7);
 +}
@@ -1543,13 +1383,7 @@ diff --git a/src/model.rs b/src/model.rs
 +        &mut x[n..]
 +    };
 +    x.iter_mut().for_each(|v| *v = softplus(*v - shift) - 0.08 * *v - c);
- }
- 
- /// BiasNorm: x * exp(log_scale) / rms(x - bias), per row.
-@@ -301,9 +360,15 @@ struct FeedForward {
- 
- impl FeedForward {
-     fn apply(&self, x: &[f32], t: usize) -> Vec<f32> {
+@@ -304,3 +363,9 @@
 -        let mut h = self.inp.apply(x, t);
 -        swoosh_l(&mut h);
 -        self.out.apply(&h, t)
@@ -1562,17 +1396,11 @@ diff --git a/src/model.rs b/src/model.rs
 +            out.extend_from_slice(&self.out.apply(&h, r));
 +        }
 +        out
-     }
- }
- 
-@@ -351,26 +416,46 @@ impl AttnWeights {
-         }
-         let p = self.pos.apply(&pe, np);
-         let mut out = vec![0.0; h * t * tk];
+@@ -353,0 +419,3 @@
 +        let mut qh = vec![0.0; t * qd];
 +        let mut kh = vec![0.0; tk * qd];
 +        let mut pt = vec![0.0; pd * np];
-         for hh in 0..h {
+@@ -354,0 +423,15 @@
 +            // content scores: Q_h (t x qd) K_h^T, as one product
 +            for i in 0..t {
 +                qh[i * qd..(i + 1) * qd].copy_from_slice(&y[i * w + hh * qd..i * w + (hh + 1) * qd]);
@@ -1588,10 +1416,10 @@ diff --git a/src/model.rs b/src/model.rs
 +                    pt[c * np + n] = p[n * h * pd + hh * pd + c];
 +                }
 +            }
-             for i in 0..t {
+@@ -356,2 +438,0 @@
 -                let q = &y[i * w + hh * qd..i * w + (hh + 1) * qd];
 -                let pq = &y[i * w + 2 * qdim + hh * pd..i * w + 2 * qdim + (hh + 1) * pd];
-                 let row = &mut out[(hh * t + i) * tk..(hh * t + i + 1) * tk];
+@@ -359,7 +440,10 @@
 -                for j in 0..tk {
 -                    row[j] = if masked.get(j).copied().unwrap_or(false) {
 -                        -1000.0
@@ -1609,23 +1437,11 @@ diff --git a/src/model.rs b/src/model.rs
 +                    if m {
 +                        *r = -1000.0;
 +                    }
-                 }
-                 let m = row.iter().cloned().fold(f32::MIN, f32::max);
-                 let mut s = 0.0;
-                 row.iter_mut().for_each(|v| {
-                     *v = exp(*v - m);
-                     s += *v;
-                 });
+@@ -373,1 +457,2 @@
 -                row.iter_mut().for_each(|v| *v /= s);
 +                let inv = 1.0 / s;
 +                row.iter_mut().for_each(|v| *v *= inv);
-             }
-         }
-         out
-@@ -385,6 +470,35 @@ fn axpy(y: &mut [f32], w: &[f32], x: &[f32]) {
-     }
- }
- 
+@@ -387,0 +473,29 @@
 +/// Rows processed at a time by the row-wise parts of a layer (feed-forward, front end): their intermediate buffers
 +/// stay small (cache-resident, and under the size allocators recycle instead of mapping fresh pages each call).
 +const RB: usize = 64;
@@ -1655,15 +1471,9 @@ diff --git a/src/model.rs b/src/model.rs
 +    }
 +}
 +
- /// (rows x cols) -> (cols x rows).
- fn transpose(x: &[f32], rows: usize, cols: usize) -> Vec<f32> {
-     let mut t = vec![0.0; x.len()];
-@@ -400,17 +514,18 @@ fn transpose(x: &[f32], rows: usize, cols: usize) -> Vec<f32> {
- fn weighted(wts: &[f32], heads: usize, t: usize, tk: usize, v: &[f32], d: usize) -> Vec<f32> {
-     let vd = v.len() / tk;
-     let mut out = vec![0.0; t * heads * d];
+@@ -402,0 +517,1 @@
 +    let mut vt = vec![0.0; d * tk];
-     for hh in 0..heads {
+@@ -404,8 +519,4 @@
 -        for i in 0..t {
 -            let o = &mut out[i * heads * d + hh * d..i * heads * d + (hh + 1) * d];
 -            let w = &wts[(hh * t + i) * tk..(hh * t + i + 1) * tk];
@@ -1676,25 +1486,18 @@ diff --git a/src/model.rs b/src/model.rs
 +        for j in 0..tk {
 +            for c in 0..d {
 +                vt[c * tk + j] = v[j * vd + hh * d + c];
-             }
-         }
+@@ -413,0 +525,4 @@
 +        let o = gemm(&wts[hh * t * tk..(hh + 1) * t * tk], t, &Packed::from_rows(&vt, d, tk), None);
 +        for i in 0..t {
 +            out[i * heads * d + hh * d..i * heads * d + (hh + 1) * d].copy_from_slice(&o[i * d..(i + 1) * d]);
 +        }
-     }
-     out
- }
-@@ -497,18 +612,10 @@ impl Conv {
-         let mut b = vec![0.0; d];
-         for i in 0..t {
-             let a = &mut y[i * d..(i + 1) * d];
+@@ -500,4 +615,1 @@
 -            a.copy_from_slice(&self.causal_b);
 -            for u in 0..half {
 -                axpy(a, &self.causal_w[u * d..(u + 1) * d], &pad[(i + u) * d..(i + u + 1) * d]);
 -            }
 +            taps(a, &self.causal_b, (0..half).map(|u| (&self.causal_w[u * d..(u + 1) * d], &pad[(i + u) * d..(i + u + 1) * d])));
-             // chunkwise part: centred kernel inside this chunk, zero outside, edge-scaled
+@@ -505,7 +617,2 @@
 -            b.copy_from_slice(&self.chunk_b);
 -            for u in 0..k {
 -                let s = i as isize + u as isize - lp as isize;
@@ -1704,13 +1507,7 @@ diff --git a/src/model.rs b/src/model.rs
 -            }
 +            let (u0, u1) = (lp.saturating_sub(i), k.min(t + lp - i));
 +            taps(&mut b, &self.chunk_b, (u0..u1).map(|u| (&self.chunk_w[u * d..(u + 1) * d], &g[(i + u - lp) * d..(i + u - lp + 1) * d])));
-             let (l, r) = if t < k { (Some(i), Some(k - t + i)) } else { ((i < k).then_some(i), (i >= t - k).then(|| i - (t - k))) };
-             let row = |j: Option<usize>, half: usize| j.map(|j| &self.scale[(half * k + j) * d..(half * k + j + 1) * d]);
-             let (le, re) = (row(l, 0), row(r, 1));
-@@ -666,23 +773,30 @@ const C3: usize = 128;
- fn conv3(x: &[f32], t: usize, f: usize, cin: usize, lin: &Linear, st: usize, sf: usize, pf: usize) -> (Vec<f32>, usize, usize) {
-     let to = (t - 3) / st + 1;
-     let fo = (f + 2 * pf - 3) / sf + 1;
+@@ -669,10 +776,16 @@
 -    let mut col = vec![0.0; to * fo * 9 * cin];
 -    for i in 0..to {
 -        for j in 0..fo {
@@ -1737,23 +1534,14 @@ diff --git a/src/model.rs b/src/model.rs
 +                            // PyTorch weight layout (cout, cin, 3, 3) -> column index ci*9 + a*3 + b
 +                            row[ci * 9 + a * 3 + b] = if ff >= 0 && (ff as usize) < f { x[(tt * f + ff as usize) * cin + ci] } else { 0.0 };
 +                        }
-                     }
-                 }
-             }
-         }
+@@ -682,0 +796,3 @@
 +        let mut yb = lin.apply(&col[..nb * fo * 9 * cin], nb * fo);
 +        swoosh_r(&mut yb);
 +        y.extend_from_slice(&yb);
-     }
+@@ -684,2 +799,0 @@
 -    let mut y = lin.apply(&col, to * fo);
 -    swoosh_r(&mut y);
-     (y, to, fo)
- }
- 
-@@ -700,26 +814,28 @@ impl Embed {
-     fn convnext(&self, rows: &[f32], t_in: usize) -> Vec<f32> {
-         let t = t_in - 6;
-         let row = FW * C3;
+@@ -703,13 +817,14 @@
 -        let mut y = vec![0.0; t * row];
 -        for i in 0..t {
 -            for f in 0..FW {
@@ -1781,25 +1569,18 @@ diff --git a/src/model.rs b/src/model.rs
 +                        (&self.dw_w[(dt * 7 + df) * C3..(dt * 7 + df + 1) * C3], &rows[(i + dt) * row + ff * C3..(i + dt) * row + (ff + 1) * C3])
 +                    };
 +                    taps(a, &self.dw_b, (0..7).flat_map(|dt| (f0..f1).map(move |df| (dt, df))).map(|(dt, df)| tap(dt, df)));
-                 }
-             }
+@@ -717,0 +833,5 @@
 +            let mut h = self.pw1.apply(&y[..nb * row], nb * FW);
 +            swoosh_l(&mut h);
 +            let mut zb = self.pw2.apply(&h, nb * FW);
 +            add(&mut zb, &rows[(3 + i0) * row..(3 + i0 + nb) * row]);
 +            z.extend_from_slice(&zb);
-         }
+@@ -719,4 +838,0 @@
 -        let mut h = self.pw1.apply(&y, t * FW);
 -        swoosh_l(&mut h);
 -        let mut z = self.pw2.apply(&h, t * FW);
 -        add(&mut z, &rows[3 * row..(3 + t) * row]);
-         z
-     }
- 
-@@ -845,6 +961,23 @@ impl Lstm {
-     }
- }
- 
+@@ -847,0 +964,17 @@
 +/// The decoder's token embeddings (vocabulary x d): f32, or int8 rows with one scale each (as in the file).
 +enum Emb {
 +    F32(Vec<f32>, usize),
@@ -1817,29 +1598,16 @@ diff --git a/src/model.rs b/src/model.rs
 +    }
 +}
 +
- /// Most zero-duration tokens on one frame in TDT greedy before it is forced on (the server scorer's max_sym).
- const TDT_MAX_SYM: usize = 5;
- 
-@@ -863,7 +996,7 @@ pub struct Model {
-     stacks: Vec<Stack>,
-     out_down: Vec<f32>,
-     lang_vec: Vec<Vec<f32>>,
+@@ -866,1 +999,1 @@
 -    dec_emb: Vec<f32>,
 +    dec_emb: Emb,
-     dec_conv: Vec<f32>, // dim x 4 x context (groups of 4 channels)
-     dec_dim: usize,
-     context: usize,
-@@ -998,19 +1131,21 @@ impl Model {
-         let enc_dim = stacks.iter().map(|s| s.dim).max().unwrap_or(d0); // the full-dim output (`encode`)
-         let out_down = softmax(&w.vec_in("encoder.downsample_output.bias", 1, 64)?);
-         // front end: im2col weights stay PyTorch (cout, cin*9); `out` takes (f, c) instead of (c, f)
+@@ -1001,2 +1134,3 @@
 -        let (od, ow) = w.get("encoder_embed.out.weight")?;
 -        if od.first() != Some(&d0) || ow.len() != d0 * FW * C3 {
 +        let (od, odata) = w.take("encoder_embed.out.weight")?;
 +        let ok = FW * C3;
 +        if od.first() != Some(&d0) || od[1..].iter().product::<usize>() != ok {
-             return Err(SHAPE);
-         }
+@@ -1005,7 +1139,8 @@
 -        let ok = FW * C3;
 -        let mut ow2 = vec![0.0; ow.len()];
 -        for n in 0..d0 {
@@ -1855,31 +1623,16 @@ diff --git a/src/model.rs b/src/model.rs
 +                let ow = data.f32(&od);
 +                let ow2: Vec<f32> = (0..d0 * ok).map(|i| ow[(i / ok) * ok + perm(i % ok)]).collect();
 +                Weight::F32(Packed::from_rows(&ow2, d0, ok))
-             }
+@@ -1013,1 +1148,1 @@
 -        }
 +        };
-         let pw1 = w.linear("encoder_embed.convnext.pointwise_conv1", true, None, C3)?;
-         let embed = Embed {
-             c0: w.linear("encoder_embed.conv.0", true, Some(8), 9)?,
-@@ -1020,7 +1155,7 @@ impl Model {
-             dw_b: w.vec("encoder_embed.convnext.depthwise_conv.bias", C3)?,
-             pw2: w.linear("encoder_embed.convnext.pointwise_conv2", true, Some(C3), pw1.n())?,
-             pw1,
+@@ -1023,1 +1158,1 @@
 -            out: Linear { w: Weight::F32(Packed::from_rows(&ow2, d0, ok)), b: Some(w.vec("encoder_embed.out.bias", d0)?) },
 +            out: Linear { w: out_w, b: Some(w.vec("encoder_embed.out.bias", d0)?) },
-             norm: BiasNorm::load(&mut w, "encoder_embed.out_norm", d0)?,
-         };
-         use crate::Lang;
-@@ -1046,22 +1181,35 @@ impl Model {
-         }
-         let lang_vec = (0..n).map(|k| le[k * d0..(k + 1) * d0].to_vec()).collect();
-         // decoder: embedding (vocabulary x dec_dim, dec_dim in groups of 4) and its convolution over `context` tokens
+@@ -1049,1 +1184,1 @@
 -        let (dd, dec_emb) = w.get("decoder.embedding.weight")?;
 +        let (dd, demb) = w.take("decoder.embedding.weight")?;
-         let dec_dim: usize = dd.get(1..).map_or(0, |r| r.iter().product());
-         if dd.len() < 2 || dec_dim == 0 || dec_dim % 4 != 0 || dd[0] == 0 {
-             return Err(SHAPE);
-         }
+@@ -1053,0 +1189,8 @@
 +        let dec_emb = match demb {
 +            Data::Int(q) if q.per_row(dec_dim) => Emb::I8 {
 +                q: (0..dd[0] * dec_dim).map(|i| q.code(i / dec_dim, i % dec_dim)).collect(),
@@ -1888,31 +1641,19 @@ diff --git a/src/model.rs b/src/model.rs
 +            },
 +            data => Emb::F32(data.f32(&dd), dec_dim),
 +        };
-         let dec_conv = w.vec("decoder.conv.weight", dec_dim * 4 * context)?;
-         // joiner: every id a language can emit (< shared + n * lang_size) has an output row and a decoder embedding
-         let shared = w.c("shared", 0, 1 << 16)?;
-         let size = w.c("lang_size", 0, 1 << 16)?;
-         let enc = w.linear("joiner.encoder_proj", true, None, enc_dim)?;
-         let jdim = enc.n();
+@@ -1060,1 +1203,1 @@
 -        let (jd, jw) = w.get("joiner.output_linear.weight")?;
 +        let (jd, jdata) = w.take("joiner.output_linear.weight")?;
-         let vocab = jd.first().copied().unwrap_or(0);
+@@ -1062,1 +1205,1 @@
 -        if vocab == 0 || jw.len() != vocab * jdim || shared + size == 0 || shared + n * size > vocab || vocab > dd[0] {
 +        if vocab == 0 || jd[1..].iter().product::<usize>() != jdim || shared + size == 0 || shared + n * size > vocab || vocab > dd[0] {
-             return Err(SHAPE);
-         }
+@@ -1064,0 +1208,5 @@
 +        // int8 rows stay int8 (multiplied in f32: `QuantF`)
 +        let jw = match jdata {
 +            Data::Int(q) if q.per_row(jdim) => Ok(q),
 +            data => Err(data.f32(&jd)),
 +        };
-         let jb = w.vec("joiner.output_linear.bias", vocab)?;
-         let (shared, size) = (shared as u32, size as u32);
-         let out = (0..n as u32)
-@@ -1072,12 +1220,18 @@ impl Model {
-                 if k != 0 {
-                     ids.extend(shared + k * size..shared + (k + 1) * size);
-                 }
+@@ -1075,4 +1223,10 @@
 -                let mut rows = Vec::with_capacity(ids.len() * jdim);
 -                for &i in &ids {
 -                    rows.extend_from_slice(&jw[i as usize * jdim..(i as usize + 1) * jdim]);
@@ -1927,72 +1668,32 @@ diff --git a/src/model.rs b/src/model.rs
 +                        Weight::F32(Packed::from_rows(&rows, ids.len(), jdim))
 +                    }
 +                };
-                 let b = ids.iter().map(|&i| jb[i as usize]).collect();
+@@ -1080,1 +1234,1 @@
 -                (Linear { w: Weight::F32(Packed::from_rows(&rows, ids.len(), jdim)), b: Some(b) }, ids)
 +                (Linear { w: lw, b: Some(b) }, ids)
-             })
-             .collect::<Vec<_>>();
-         if out.iter().any(|(_, ids)| ids.first() != Some(&0)) {
-@@ -1209,7 +1363,7 @@ impl Model {
-             let mut x = Vec::with_capacity(n * d);
-             let mut hp = Vec::with_capacity(n * hn);
-             for (dec, &id) in decs.iter().zip(ids) {
+@@ -1212,1 +1366,1 @@
 -                x.extend_from_slice(&self.dec_emb[id as usize * d..(id as usize + 1) * d]);
 +                x.extend_from_slice(&self.dec_emb.row(id));
-                 hp.extend_from_slice(&dec.h);
-             }
-             let mut g = l.ih.apply(&x, n);
-@@ -1249,8 +1403,7 @@ impl Model {
-     fn advance(&self, dec: &mut Decoding, id: u32) {
-         dec.ctx.push(id);
-         if let Some(l) = &self.lstm {
+@@ -1252,2 +1406,1 @@
 -            let d = self.dec_dim;
 -            l.step(&self.dec_emb[id as usize * d..(id as usize + 1) * d], &mut dec.h, &mut dec.c);
 +            l.step(&self.dec_emb.row(id), &mut dec.h, &mut dec.c);
-         }
-         dec.out = self.decoder_out(&dec.ctx, &dec.h);
-     }
-@@ -1261,12 +1414,13 @@ impl Model {
-         let d = self.dec_dim;
-         let c = self.context;
-         let mut y = vec![0.0; d];
+@@ -1263,0 +1417,1 @@
 +        let rows: Vec<Vec<f32>> = ctx[ctx.len() - c..].iter().map(|&tok| self.dec_emb.row(tok)).collect();
-         for o in 0..d {
-             let g = o / 4;
-             let mut a = 0.0;
-             for i in 0..4 {
+@@ -1268,2 +1422,2 @@
 -                for (k, &tok) in ctx[ctx.len() - c..].iter().enumerate() {
 -                    a += self.dec_conv[(o * 4 + i) * c + k] * self.dec_emb[tok as usize * d + g * 4 + i];
 +                for (k, row) in rows.iter().enumerate() {
 +                    a += self.dec_conv[(o * 4 + i) * c + k] * row[g * 4 + i];
-                 }
-             }
-             y[o] = a.max(0.0);
-@@ -1536,10 +1690,9 @@ impl Model {
-             ctx.extend(&ids);
-             let mut y = self.decoder_y(&ctx);
-             if let Some(l) = &self.lstm {  // hybrid decoder: + the LSTM output after [blank] + the text (eou_head.py)
+@@ -1539,1 +1692,0 @@
 -                let dd = self.dec_dim;
-                 let (mut hs, mut cs) = (vec![0.0; l.hidden], vec![0.0; l.hidden]);
-                 for &i in [0].iter().chain(&ids) {
+@@ -1542,1 +1695,1 @@
 -                    l.step(&self.dec_emb[i as usize * dd..(i as usize + 1) * dd], &mut hs, &mut cs);
 +                    l.step(&self.dec_emb.row(i), &mut hs, &mut cs);
-                 }
-                 let p = l.proj.apply(&hs, 1);
-                 y.iter_mut().zip(&p).for_each(|(a, b)| *a += l.gate * b);
-@@ -1576,7 +1729,7 @@ impl Decoding {
-         let n = m.lstm.as_ref().map_or(0, |l| l.hidden);
-         let (mut h, mut c) = (vec![0.0; n], vec![0.0; n]);
-         if let Some(l) = &m.lstm {  // training runs the LSTM over [blank] + labels: the start state has seen blank
+@@ -1579,1 +1732,1 @@
 -            l.step(&m.dec_emb[..m.dec_dim], &mut h, &mut c);
 +            l.step(&m.dec_emb.row(0), &mut h, &mut c);
-         }
-         let out = m.decoder_out(&ctx, &h);
-         Decoding { ctx, out, h, c, skip: 0, run: 0 }
-@@ -1591,15 +1744,16 @@ pub struct Stream<'m> {
-     m: &'m Model,
-     lang: usize,
-     fb: Fbank,
+@@ -1594,3 +1747,5 @@
 -    audio: Vec<f32>,
 -    feats: Vec<f32>, // frames computed so far
 -    nfeat: usize,
@@ -2001,54 +1702,25 @@ diff --git a/src/model.rs b/src/model.rs
 +    feats: Vec<f32>, // feature frames from `feat0` on (what the next chunks read)
 +    feat0: usize,
 +    nfeat: usize, // feature frames computed so far
-     chunks: usize,
-     embed_cache: Vec<f32>, // 3 x 19 x 128
-     states: Vec<Vec<LayerState>>,
-     processed: usize, // 50 Hz frames through the encoder
-     dec: Decoding,
+@@ -1602,1 +1756,0 @@
 -    pub tokens: Vec<Token>,
-     finished: bool,
-     /// Encoder output of every chunk so far (frames x 512), kept when `keep_enc` is set (tests).
-     pub keep_enc: bool,
-@@ -1631,14 +1785,15 @@ impl<'m> Stream<'m> {
-             lang,
-             fb: Fbank::new(),
-             audio: Vec::new(),
+@@ -1633,0 +1788,1 @@
 +            audio0: 0,
-             feats: Vec::new(),
+@@ -1634,0 +1790,1 @@
 +            feat0: 0,
-             nfeat: 0,
-             chunks: 0,
-             embed_cache: vec![0.0; 3 * FW * C3],
-             states,
-             processed: 0,
-             dec: Decoding::new(m),
+@@ -1641,1 +1796,0 @@
 -            tokens: Vec::new(),
-             finished: false,
-             keep_enc: false,
-             enc: Vec::new(),
-@@ -1652,21 +1807,32 @@ impl<'m> Stream<'m> {
-     /// Feed 16 kHz audio; returns the tokens decoded from the chunks it completed.
-     pub fn accept(&mut self, x: &[f32]) -> Vec<Token> {
-         self.audio.extend_from_slice(x);
+@@ -1655,1 +1810,2 @@
 -        let ready = if self.finished { Fbank::num_frames(self.audio.len()) } else { Fbank::num_ready(self.audio.len()) };
 +        let n = self.audio0 + self.audio.len();
 +        let ready = if self.finished { Fbank::num_frames(n) } else { Fbank::num_ready(n) };
-         if ready > self.nfeat {
+@@ -1657,1 +1813,1 @@
 -            let f = self.fb.frames(&self.audio, self.nfeat, ready);
 +            let f = self.fb.frames_at(&self.audio, self.audio0, self.nfeat, ready);
-             self.feats.extend_from_slice(&f);
-             self.nfeat = ready;
-         }
-         let mut out = Vec::new();
-         let (win, step) = (self.window(), 2 * self.m.chunk);
-         while self.chunks * step + win <= self.nfeat {
+@@ -1664,1 +1820,1 @@
 -            let s = self.chunks * step;
 +            let s = self.chunks * step - self.feat0;
-             let t = self.chunk(&self.feats[s * BINS..(s + win) * BINS].to_vec());
-             out.extend(t);
-             self.chunks += 1;
-         }
+@@ -1669,1 +1825,11 @@
 -        self.tokens.extend_from_slice(&out);
 +        // keep only what the next frames and chunks read: memory stays flat however long the stream runs
 +        let f0 = self.chunks * step;
@@ -2061,14 +1733,8 @@ diff --git a/src/model.rs b/src/model.rs
 +            self.audio.drain(..a0 - self.audio0);
 +            self.audio0 = a0;
 +        }
-         out
-     }
- 
 diff --git a/src/session.rs b/src/session.rs
-@@ -204,6 +204,13 @@ impl<'m> Session<'m> {
-         self.aud.drain(..k * FR as usize);
-         self.vf.drain(..k.min(self.vf.len()));
-         self.aud0 += k as i64 * FR;
+@@ -206,0 +207,7 @@
 +        // stream tokens before that too, up to a word start (the words after it come out the same)
 +        let first = |t: &Token| self.h0 + t.frame as i64 * FR >= keep;
 +        let word = |t: &Token| self.m.asr.pieces.get(t.id as usize).is_some_and(|p| p.starts_with('▁'));
@@ -2076,27 +1742,12 @@ diff --git a/src/session.rs b/src/session.rs
 +            self.stoks.drain(..j);
 +            self.ntok = self.ntok.saturating_sub(j);
 +        }
-     }
- 
-     /// A stream in the current language over the audio from `from` on (language switch).
-@@ -213,8 +220,7 @@ impl<'m> Session<'m> {
-         self.stoks.clear();
-         if self.pos > from {
-             let x = self.audio(from, self.pos).to_vec();
+@@ -216,2 +223,1 @@
 -            self.stream.accept(&x);
 -            self.stoks = self.stream.tokens.clone();
 +            self.stoks = self.stream.accept(&x);
-         }
-     }
- 
-@@ -387,8 +393,8 @@ impl<'m> Session<'m> {
-         f[..fr.len()].copy_from_slice(fr);
-         self.aud.extend_from_slice(&f);
-         self.pos += FR;
+@@ -390,2 +396,2 @@
 -        self.stream.accept(fr);
 -        self.stoks.clone_from(&self.stream.tokens);
 +        let new = self.stream.accept(fr);
 +        self.stoks.extend(new);
-         // Silero, 32 ms chunks; speech from p > 0.5 until p < 0.35
-         self.vbuf.extend_from_slice(&f);
-         while self.vbuf.len() >= CHUNK {

@@ -1,36 +1,23 @@
 diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp
-@@ -7,49 +7,46 @@ For license and copyright information please follow this link:
- */
- #include "dialogs/dialogs_news_interests.h"
- 
+@@ -9,0 +10,1 @@
 +#include "api/api_news_settings.h"
- #include "apiwrap.h"
+@@ -10,0 +12,3 @@
 +#include "core/application.h"
 +#include "core/core_settings.h"
 +#include "core/ui_integration.h"
- #include "data/stickers/data_custom_emoji.h"
+@@ -11,0 +16,1 @@
 +#include "data/data_chat_filters.h"
- #include "data/data_session.h"
- #include "dialogs/ui/dialogs_news_row.h"
- #include "lang/lang_keys.h"
- #include "main/main_session.h"
+@@ -15,0 +21,1 @@
 +#include "ui/boxes/choose_language_box.h"
- #include "ui/effects/ripple_animation.h"
+@@ -17,1 +22,0 @@
 -#include "ui/layers/generic_box.h"
- #include "ui/text/text_custom_emoji.h"
- #include "ui/widgets/buttons.h"
- #include "ui/widgets/labels.h"
+@@ -21,1 +25,0 @@
 -#include "ui/wrap/slide_wrap.h"
- #include "ui/painter.h"
- #include "ui/power_saving.h"
- #include "window/window_session_controller.h"
- 
- #include "styles/style_basic.h"
+@@ -26,0 +31,1 @@
 +#include "styles/style_credits.h"
- #include "styles/style_dialogs.h"
+@@ -28,1 +32,0 @@
 -#include "styles/style_layers.h"
- 
- namespace Dialogs {
+@@ -31,10 +34,0 @@
 -namespace {
 -
 -constexpr auto kSaveShownDuration = crl::time(150);
@@ -41,47 +28,32 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 -		? (padding.left() + st::emojiSize + st::newsInterestsPillEmojiSkip)
 -		: padding.right();
 -}
- 
+@@ -42,3 +36,1 @@
 -} // namespace
 -
 -class NewsInterestsSelector::Pill final : public Ui::RippleButton {
 +class NewsPill final : public Ui::RippleButton {
- public:
+@@ -46,1 +38,1 @@
 -	Pill(
 +	NewsPill(
- 		QWidget *parent,
- 		const Api::NewsInterestCategory &category,
- 		not_null<Main::Session*> session,
- 		Fn<bool()> paused);
+@@ -50,0 +43,6 @@
 +	NewsPill(QWidget *parent, const QString &title, bool dropdown);
 +	NewsPill(
 +		QWidget *parent,
 +		const Data::ChatFilterTitle &title,
 +		not_null<Main::Session*> session,
 +		Fn<bool()> paused);
- 
+@@ -52,1 +49,0 @@
 -	[[nodiscard]] int id() const;
- 	void setSelected(bool selected);
- 
- 	QAccessible::Role accessibilityRole() override;
-@@ -60,23 +57,119 @@ class NewsInterestsSelector::Pill final : public Ui::RippleButton {
- 	QImage prepareRippleMask() const override;
- 
- private:
+@@ -63,1 +60,2 @@
 -	const int _id = 0;
 +	void init();
 +
- 	const QString _title;
- 	const Fn<bool()> _paused;
- 	std::unique_ptr<Ui::Text::CustomEmoji> _custom;
- 	EmojiPtr _emoji = nullptr;
+@@ -67,0 +66,1 @@
 +	Ui::Text::String _marked;
- 	int _titleWidth = 0;
+@@ -68,0 +68,1 @@
 +	bool _dropdown = false;
- 	bool _selected = false;
- 
- };
- 
+@@ -73,1 +73,95 @@
 -NewsInterestsSelector::Pill::Pill(
 +namespace {
 +
@@ -178,19 +150,9 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +}
 +
 +NewsPill::NewsPill(
- 	QWidget *parent,
- 	const Api::NewsInterestCategory &category,
- 	not_null<Main::Session*> session,
- 	Fn<bool()> paused)
- : RippleButton(parent, st::newsInterestsPillRipple)
+@@ -79,1 +172,0 @@
 -, _id(category.id)
- , _title(category.title)
- , _paused(std::move(paused))
- , _custom(category.emojiId
-@@ -88,19 +181,49 @@ NewsInterestsSelector::Pill::Pill(
- 	? Ui::Emoji::Find(category.emoji)
- 	: nullptr)
- , _titleWidth(st::newsInterestsPillFont->width(_title)) {
+@@ -90,0 +184,33 @@
 +	init();
 +}
 +
@@ -224,60 +186,40 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +}
 +
 +void NewsPill::init() {
- 	setCursor(style::cur_pointer);
- 	setAccessibleName(_title);
- 	setNaturalWidth(PillTitleLeft(_custom || _emoji)
- 		+ _titleWidth
+@@ -94,0 +221,1 @@
 +		+ (_dropdown ? PillDropdownWidth() : 0)
- 		+ st::newsInterestsPillPadding.right());
- 	resize(naturalWidth(), st::newsInterestsPillHeight);
- }
- 
+@@ -99,5 +226,1 @@
 -int NewsInterestsSelector::Pill::id() const {
 -	return _id;
 -}
 -
 -void NewsInterestsSelector::Pill::setSelected(bool selected) {
 +void NewsPill::setSelected(bool selected) {
- 	if (_selected == selected) {
- 		return;
- 	}
-@@ -109,15 +232,19 @@ void NewsInterestsSelector::Pill::setSelected(bool selected) {
- 	update();
- }
- 
+@@ -112,2 +235,4 @@
 -QAccessible::Role NewsInterestsSelector::Pill::accessibilityRole() {
 -	return QAccessible::CheckBox;
 +QAccessible::Role NewsPill::accessibilityRole() {
 +	return _dropdown
 +		? RippleButton::accessibilityRole()
 +		: QAccessible::CheckBox;
- }
- 
+@@ -116,2 +241,4 @@
 -Ui::AccessibilityState NewsInterestsSelector::Pill::accessibilityState() const {
 -	return { .checkable = true, .checked = _selected };
 +Ui::AccessibilityState NewsPill::accessibilityState() const {
 +	return _dropdown
 +		? RippleButton::accessibilityState()
 +		: Ui::AccessibilityState{ .checkable = true, .checked = _selected };
- }
- 
+@@ -120,1 +247,1 @@
 -void NewsInterestsSelector::Pill::paintEvent(QPaintEvent *e) {
 +void NewsPill::paintEvent(QPaintEvent *e) {
- 	auto p = Painter(this);
- 	auto hq = PainterHighQualityEnabler(p);
- 
-@@ -165,34 +292,59 @@ void NewsInterestsSelector::Pill::paintEvent(QPaintEvent *e) {
- 
- 	const auto &font = st::newsInterestsPillFont;
- 	const auto titleLeft = PillTitleLeft(_custom || _emoji);
+@@ -168,1 +295,5 @@
 -	const auto available = width() - titleLeft - padding.right();
 +	const auto available = width()
 +		- titleLeft
 +		- (_dropdown ? PillDropdownWidth() : 0)
 +		- padding.right();
 +	const auto titleTop = (height() - font->height) / 2;
- 	p.setPen(fg);
+@@ -170,6 +301,30 @@
 -	p.setFont(font);
 -	p.drawTextLeft(
 -		titleLeft,
@@ -314,23 +256,14 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +			(height() - dropdown.icon.height()) / 2,
 +			width());
 +	}
- }
- 
+@@ -178,1 +333,1 @@
 -QImage NewsInterestsSelector::Pill::prepareRippleMask() const {
 +QImage NewsPill::prepareRippleMask() const {
- 	return Ui::RippleAnimation::RoundRectMask(size(), height() / 2);
- }
- 
- NewsInterestsSelector::NewsInterestsSelector(
- 	QWidget *parent,
- 	not_null<Window::SessionController*> controller,
- 	ChatHelpers::PauseReason pauseReason,
+@@ -186,2 +341,1 @@
 -	rpl::producer<base::flat_set<int>> selected,
 -	Fn<void(int)> toggle)
 +	not_null<rpl::variable<base::flat_set<int>>*> selected)
- : RpWidget(parent)
- , _controller(controller)
- , _pauseReason(pauseReason)
+@@ -191,5 +345,3 @@
 -, _toggle(std::move(toggle)) {
 -	std::move(
 -		selected
@@ -339,43 +272,23 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +, _selected(selected) {
 +	_selected->changes(
 +	) | rpl::on_next([=] {
- 		applySelected();
- 	}, lifetime());
- 
-@@ -232,14 +384,18 @@ void NewsInterestsSelector::refresh() {
- 				|| PowerSaving::On(PowerSaving::kEmojiChat);
- 		};
- 		for (const auto &category : _categories) {
+@@ -235,1 +387,1 @@
 -			auto pill = base::make_unique_q<Pill>(
 +			auto pill = base::make_unique_q<NewsPill>(
- 				this,
- 				category,
- 				session,
- 				paused);
- 			const auto id = category.id;
- 			pill->setClickedCallback([=] {
+@@ -242,1 +394,5 @@
 -				_toggle(id);
 +				auto selected = _selected->current();
 +				if (!selected.remove(id)) {
 +					selected.emplace(id);
 +				}
 +				*_selected = std::move(selected);
- 			});
- 			pill->show();
- 			_pills.push_back(std::move(pill));
-@@ -255,69 +411,284 @@ void NewsInterestsSelector::refresh() {
- }
- 
- void NewsInterestsSelector::applySelected() {
+@@ -258,2 +414,3 @@
 -	for (const auto &pill : _pills) {
 -		pill->setSelected(_selected.contains(pill->id()));
 +	const auto &selected = _selected->current();
 +	for (auto i = 0, count = int(_pills.size()); i != count; ++i) {
 +		_pills[i]->setSelected(selected.contains(_categories[i].id));
- 	}
- }
- 
- int NewsInterestsSelector::resizeGetHeight(int newWidth) {
+@@ -264,13 +421,44 @@
 -	const auto height = st::newsInterestsPillHeight;
 -	const auto skip = st::newsInterestsPillSkip;
 -	const auto pillWidth = [&](const base::unique_qptr<Pill> &pill) {
@@ -433,9 +346,9 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +		for (const auto &code : codes) {
 +			if (!ranges::contains(_codes, code)) {
 +				addPill(code);
- 			}
+@@ -278,1 +465,0 @@
 -			taken += width + skip;
- 		}
+@@ -280,6 +467,2 @@
 -		auto x = (newWidth - (taken - skip)) / 2;
 -		for (; from != till; ++from) {
 -			const auto width = pillWidth(*from);
@@ -444,7 +357,7 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 -			x += width + skip;
 +		for (auto i = 0, count = int(_codes.size()); i != count; ++i) {
 +			_pills[i]->setSelected(codes.contains(_codes[i]));
- 		}
+@@ -287,1 +470,205 @@
 -		y += height + skip;
 +		if (_codes.size() != was && width() > 0) {
 +			resizeToWidth(width());
@@ -651,19 +564,12 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +	}
 +	if (_separator) {
 +		Ui::PaintNewsSeparator(p, padding.left(), height(), width());
- 	}
+@@ -289,1 +675,0 @@
 -	return _pills.empty() ? 0 : (y - skip);
- }
- 
- NewsInterestsBlock::NewsInterestsBlock(
- 	QWidget *parent,
- 	not_null<Window::SessionController*> controller)
+@@ -295,1 +681,1 @@
 -: RpWidget(parent)
 +: NewsSettingsBlock(parent)
- , _selector(Ui::CreateChild<NewsInterestsSelector>(
- 	this,
- 	controller,
- 	Window::GifPauseReason::Any,
+@@ -300,16 +686,2 @@
 -	_chosen.value(),
 -	[=](int id) {
 -		auto chosen = _chosen.current();
@@ -682,19 +588,11 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 -	}, lifetime());
 +	&_chosen)) {
 +	setHeading(tr::lng_news_interests_heading());
- 
- 	_selector->layoutChanges(
- 	) | rpl::on_next([=] {
+@@ -319,2 +691,1 @@
 -		resizeToWidth(width());
 -		_layoutChanges.fire({});
 +		refreshLayout();
- 	}, lifetime());
- 
- 	const auto interests = &controller->session().api().newsInterests();
-@@ -333,18 +704,6 @@ NewsInterestsBlock::NewsInterestsBlock(
- 	}, lifetime());
- }
- 
+@@ -336,12 +706,0 @@
 -void NewsInterestsBlock::setSeparator(bool separator) {
 -	if (_separator == separator) {
 -		return;
@@ -707,13 +605,7 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 -	return _layoutChanges.events();
 -}
 -
- const base::flat_set<int> &NewsInterestsBlock::chosen() const {
- 	return _chosen.current();
- }
-@@ -355,60 +714,183 @@ rpl::producer<int> NewsInterestsBlock::chosenCountValue() const {
- 	});
- }
- 
+@@ -358,7 +717,8 @@
 -int NewsInterestsBlock::resizeGetHeight(int newWidth) {
 -	const auto &padding = st::newsRowPadding;
 -	const auto top = padding.top() + Ui::NewsRowHeaderHeight() + padding.top();
@@ -729,8 +621,7 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +	_selector->resizeToWidth(available);
 +	_selector->moveToLeft(left, top, outerWidth);
 +	return _selector->height();
- }
- 
+@@ -367,3 +727,21 @@
 -void NewsInterestsBlock::paintEvent(QPaintEvent *e) {
 -	auto p = Painter(this);
 -	p.fillRect(e->rect(), st::dialogsBg);
@@ -755,7 +646,7 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +			_notNowRequests.fire({});
 +		});
 +	});
- 
+@@ -371,17 +749,52 @@
 -	const auto &padding = st::newsRowPadding;
 -	const auto &font = st::newsInterestsHeadingFont;
 -	const auto available = std::max(
@@ -825,7 +716,7 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +		_languages->resizeToWidth(available);
 +		_languages->moveToLeft(left, top, outerWidth);
 +		return _languages->height();
- 	}
+@@ -388,0 +802,73 @@
 +	const auto skip = st::newsInterestsPillSkip;
 +	const auto both = std::max(available - skip, 0);
 +	auto first = _accept->naturalWidth();
@@ -899,17 +790,10 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +	_content->resizeToWidth(available);
 +	_content->moveToLeft(left, top, outerWidth);
 +	return _content->height();
- }
- 
- NewsInterestsSaveButton::NewsInterestsSaveButton(
- 	not_null<Ui::RpWidget*> parent,
+@@ -393,1 +879,1 @@
 -	rpl::producer<int> count)
 +	rpl::producer<std::optional<int>> state)
- : RippleButton(parent, st::newsInterestsSaveRipple)
- , _parent(parent) {
- 	hide();
- 	setCursor(style::cur_pointer);
- 
+@@ -399,13 +885,9 @@
 -	tr::lng_news_interests_save(
 -	) | rpl::on_next([=](const QString &text) {
 -		_text = text;
@@ -932,34 +816,22 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +			const QString &interests,
 +			const QString &save) {
 +		setState(value, (value.value_or(0) > 0) ? interests : save);
- 	}, lifetime());
- 
- 	_parent->sizeValue(
-@@ -417,11 +899,17 @@ NewsInterestsSaveButton::NewsInterestsSaveButton(
- 	}, lifetime());
- }
- 
+@@ -420,2 +902,4 @@
 -void NewsInterestsSaveButton::setCount(int count) {
 -	const auto shown = (count > 0);
 +void NewsInterestsSaveButton::setState(
 +		std::optional<int> state,
 +		const QString &text) {
 +	const auto shown = state.has_value();
- 	if (shown) {
+@@ -423,1 +907,4 @@
 -		_countText = QString::number(count);
 +		const auto count = *state;
 +		_text = text;
 +		_textWidth = st::newsInterestsSaveFont->width(_text);
 +		_countText = (count > 0) ? QString::number(count) : QString();
- 		_countWidth = st::newsInterestsSaveBadgeFont->width(_countText);
+@@ -424,0 +912,1 @@
 +		setAccessibleName(_text);
- 		updateSize();
- 		update();
- 	}
-@@ -441,17 +929,20 @@ void NewsInterestsSaveButton::setCount(int count) {
- }
- 
- int NewsInterestsSaveButton::badgeWidth() const {
+@@ -444,3 +932,5 @@
 -	return std::max(
 -		_countWidth + 2 * st::newsInterestsSaveBadgePadding,
 -		st::newsInterestsSaveBadgeSize);
@@ -968,46 +840,24 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 +		: std::max(
 +			_countWidth + 2 * st::newsInterestsSaveBadgePadding,
 +			st::newsInterestsSaveBadgeSize);
- }
- 
- void NewsInterestsSaveButton::updateSize() {
- 	const auto &row = st::newsRowPadding;
+@@ -450,0 +941,1 @@
 +	const auto badge = badgeWidth();
- 	const auto natural = 2 * st::newsInterestsSavePadding
- 		+ _textWidth
+@@ -453,2 +944,2 @@
 -		+ st::newsInterestsSaveBadgeSkip
 -		+ badgeWidth();
 +		+ (badge ? st::newsInterestsSaveBadgeSkip : 0)
 +		+ badge;
- 	const auto available = std::max(
- 		_parent->width() - row.left() - row.right(),
- 		0);
-@@ -490,9 +981,8 @@ void NewsInterestsSaveButton::paintEvent(QPaintEvent *e) {
- 
- 	const auto padding = st::newsInterestsSavePadding;
- 	const auto badge = badgeWidth();
+@@ -493,3 +984,2 @@
 -	const auto available = std::max(
 -		width() - 2 * padding - st::newsInterestsSaveBadgeSkip - badge,
 -		0);
 +	const auto skip = badge ? st::newsInterestsSaveBadgeSkip : 0;
 +	const auto available = std::max(width() - 2 * padding - skip - badge, 0);
- 	const auto &font = st::newsInterestsSaveFont;
- 	p.setPen(st::newsInterestsSaveFg);
- 	p.setFont(font);
-@@ -501,6 +991,9 @@ void NewsInterestsSaveButton::paintEvent(QPaintEvent *e) {
- 		(height() - font->height) / 2,
- 		width(),
- 		(_textWidth > available) ? font->elided(_text, available) : _text);
+@@ -503,0 +994,3 @@
 +	if (!badge) {
 +		return;
 +	}
- 
- 	const auto size = st::newsInterestsSaveBadgeSize;
- 	const auto badgeRect = style::rtlrect(
-@@ -523,67 +1016,4 @@ QImage NewsInterestsSaveButton::prepareRippleMask() const {
- 	return Ui::RippleAnimation::RoundRectMask(size(), height() / 2);
- }
- 
+@@ -526,63 +1018,0 @@
 -void NewsInterestsBox(
 -		not_null<Ui::GenericBox*> box,
 -		not_null<Window::SessionController*> controller) {
@@ -1071,36 +921,16 @@ diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_interests.cpp b/Telegram/
 -	}, box->lifetime());
 -}
 -
- } // namespace Dialogs
 diff --git a/Telegram/SourceFiles/history/view/controls/history_view_channel_bar.cpp b/Telegram/SourceFiles/history/view/controls/history_view_channel_bar.cpp
-@@ -7,19 +7,23 @@ For license and copyright information please follow this link:
- */
- #include "history/view/controls/history_view_channel_bar.h"
- 
+@@ -9,0 +10,1 @@
 +#include "api/api_chat_participants.h"
- #include "api/api_news_feed.h"
- #include "apiwrap.h"
- #include "chat_helpers/compose/compose_show.h"
+@@ -12,0 +14,1 @@
 +#include "core/application.h"
- #include "data/data_changes.h"
- #include "data/data_channel.h"
- #include "history/history.h"
- #include "lang/lang_keys.h"
- #include "main/main_session.h"
- #include "menu/menu_mute.h"
- #include "ui/boxes/confirm_box.h"
+@@ -19,0 +22,1 @@
 +#include "ui/toast/toast.h"
- #include "ui/widgets/menu/menu_add_action_callback.h"
- #include "ui/widgets/menu/menu_add_action_callback_factory.h"
- #include "ui/widgets/popup_menu.h"
+@@ -22,0 +26,1 @@
 +#include "window/window_controller.h"
- #include "window/window_peer_menu.h"
- 
- #include <QtGui/QScreen>
-@@ -32,10 +36,19 @@ For license and copyright information please follow this link:
- namespace HistoryView {
- namespace {
- 
+@@ -34,0 +39,7 @@
 +constexpr auto kOfferChatsDuration = crl::time(3000);
 +
 +struct Feedback {
@@ -1108,19 +938,10 @@ diff --git a/Telegram/SourceFiles/history/view/controls/history_view_channel_bar
 +	QPointer<QWidget> visit;
 +};
 +
- [[nodiscard]] rpl::producer<QString> StateLabel(ChannelBarState state) {
- 	switch (state) {
- 	case ChannelBarState::AddToNews:
- 		return tr::lng_channel_add_to_news(tr::upper);
+@@ -38,0 +50,2 @@
 +	case ChannelBarState::AddToChats:
 +		return tr::lng_channel_add_to_chats(tr::upper);
- 	case ChannelBarState::AddedToNews:
- 		return tr::lng_channel_added_to_news(tr::upper);
- 	case ChannelBarState::AddedToChats:
-@@ -88,20 +101,126 @@ void DismissOnChanges(
- 	}, menu->lifetime());
- }
- 
+@@ -90,0 +104,70 @@
 +[[nodiscard]] ChannelBarButton *FeedbackOwner(
 +		const Feedback &feedback,
 +		not_null<ChannelData*> channel) {
@@ -1191,12 +1012,9 @@ diff --git a/Telegram/SourceFiles/history/view/controls/history_view_channel_bar
 +			&st::historyChannelBarChatsToastIcon));
 +}
 +
- void RemoveFromNews(
- 		not_null<ChannelData*> channel,
+@@ -92,0 +176,1 @@
 +		const Feedback &feedback,
- 		std::shared_ptr<ChatHelpers::Show> show) {
- 	if (CurrentState(channel) != ChannelBarState::AddedToNews) {
- 		return;
+@@ -96,2 +180,37 @@
 -	} else if (channel->hasUsername()) {
 -		channel->session().api().leaveChannel(channel);
 +	}
@@ -1236,51 +1054,22 @@ diff --git a/Telegram/SourceFiles/history/view/controls/history_view_channel_bar
 +	};
 +	if (channel->hasUsername()) {
 +		leave();
- 		return;
- 	}
- 	show->showBox(Ui::MakeConfirmBox({
- 		.text = tr::lng_channel_remove_from_news_sure(),
- 		.confirmed = [=](Fn<void()> close) {
- 			if (CurrentState(channel) == ChannelBarState::AddedToNews) {
+@@ -104,1 +223,1 @@
 -				channel->session().api().leaveChannel(channel);
 +				leave();
- 			}
- 			close();
- 		},
-@@ -114,18 +233,17 @@ void RemoveFromNews(
- void FillNewsMenu(
- 		not_null<Ui::PopupMenu*> menu,
- 		not_null<ChannelData*> channel,
+@@ -116,0 +236,1 @@
 +		const Feedback &feedback,
- 		std::shared_ptr<ChatHelpers::Show> show) {
- 	const auto addAction = Ui::Menu::CreateAddActionCallback(menu);
- 	addAction(tr::lng_channel_add_to_chats(tr::now), [=] {
- 		if (CurrentState(channel) == ChannelBarState::AddedToNews) {
+@@ -121,3 +241,1 @@
 -			channel->session().api().joinChannel(
 -				channel,
 -				ApiWrap::JoinChannelMode::Chats);
 +			AddToChats(channel, feedback);
- 		}
- 	}, &st::menuIconChatsAdd);
- 	addAction({
- 		.text = tr::lng_channel_remove_from_news(tr::now),
+@@ -128,1 +246,1 @@
 -		.handler = [=] { RemoveFromNews(channel, show); },
 +		.handler = [=] { RemoveFromNews(channel, feedback, show); },
- 		.icon = &st::menuIconNewsRemoveAttention,
- 		.isAttention = true,
- 	});
-@@ -135,6 +253,7 @@ void FillChatsMenu(
- 		not_null<Ui::PopupMenu*> menu,
- 		not_null<History*> history,
- 		not_null<ChannelData*> channel,
+@@ -137,0 +256,1 @@
 +		const Feedback &feedback,
- 		std::shared_ptr<ChatHelpers::Show> show) {
- 	const auto allowed = [=] {
- 		return (CurrentState(channel) == ChannelBarState::AddedToChats);
-@@ -166,7 +285,13 @@ void FillChatsMenu(
- 		.text = tr::lng_channel_remove_from_chats(tr::now),
- 		.handler = [=] {
- 			if (allowed()) {
+@@ -169,1 +288,7 @@
 -				channel->session().api().moveChannelToNews(channel);
 +				channel->session().api().moveChannelToNews(
 +					channel,
@@ -1289,26 +1078,14 @@ diff --git a/Telegram/SourceFiles/history/view/controls/history_view_channel_bar
 +						channel,
 +						tr::lng_channel_removed_from_chats_toast,
 +						&st::historyChannelBarChatsToastIcon));
- 			}
- 		},
- 		.icon = &st::menuIconChatsRemoveAttention,
-@@ -192,6 +317,12 @@ ChannelBarState ChannelBarButton::channelState() const {
- 
- void ChannelBarButton::setChannelState(ChannelBarState state, bool muted) {
- 	hideMenu();
+@@ -194,0 +320,6 @@
 +	if (state != ChannelBarState::AddToChats) {
 +		_offerTimer.cancel();
 +	}
 +	if (state == ChannelBarState::None) {
 +		hideMoveToast();
 +	}
- 	_muted = muted;
- 	if (_channelState != state) {
- 		_channelState = state;
-@@ -247,6 +378,42 @@ void ChannelBarButton::hideMenu() {
- 	}
- }
- 
+@@ -249,0 +381,36 @@
 +void ChannelBarButton::bindVisit(not_null<QWidget*> list) {
 +	_visit = list.get();
 +	_offerTimer.cancel();
@@ -1345,42 +1122,22 @@ diff --git a/Telegram/SourceFiles/history/view/controls/history_view_channel_bar
 +	}
 +}
 +
- void ChannelBarButton::paintEvent(QPaintEvent *e) {
- 	if (_channelState == ChannelBarState::None) {
- 		FlatButton::paintEvent(e);
-@@ -265,21 +432,25 @@ void ChannelBarButton::paintEvent(QPaintEvent *e) {
- 	p.setRenderHint(QPainter::TextAntialiasing);
- 
- 	const auto add = (_channelState == ChannelBarState::AddToNews);
+@@ -267,0 +435,1 @@
 +	const auto offer = (_channelState == ChannelBarState::AddToChats);
- 	const auto chats = (_channelState == ChannelBarState::AddedToChats);
+@@ -268,0 +437,1 @@
 +	const auto added = !add && !offer;
- 	const auto leading = add
- 		? &st::historyChannelBarAddIcon
+@@ -270,0 +440,2 @@
 +		: offer
 +		? &st::historyChannelBarChatsAddIcon
- 		: !chats
- 		? nullptr
- 		: _muted
- 		? &st::historyChannelBarMutedIcon
- 		: &st::historyChannelBarUnmutedIcon;
- 	const auto leadingSkip = add
- 		? st::historyChannelBarAddSkip
+@@ -278,1 +449,1 @@
 -		: chats
 +		: (offer || chats)
- 		? st::historyChannelBarBellSkip
- 		: 0;
+@@ -281,2 +452,2 @@
 -	const auto trailing = add ? nullptr : &st::historyChannelBarArrowIcon;
 -	const auto trailingSkip = add ? 0 : st::historyChannelBarArrowSkip;
 +	const auto trailing = added ? &st::historyChannelBarArrowIcon : nullptr;
 +	const auto trailingSkip = added ? st::historyChannelBarArrowSkip : 0;
- 	const auto leadingWidth = leading ? leading->width() : 0;
- 	const auto trailingWidth = trailing ? trailing->width() : 0;
- 	const auto edge = std::max(
-@@ -344,9 +515,11 @@ void UpdateJoinBarButton(
- 		not_null<ChannelBarButton*> button,
- 		not_null<ChannelData*> channel) {
- 	if (Api::UsesNewsSubscription(channel)) {
+@@ -347,3 +518,5 @@
 -		button->setChannelState(channel->inNews()
 -			? ChannelBarState::AddedToNews
 -			: ChannelBarState::AddToNews);
@@ -1389,25 +1146,14 @@ diff --git a/Telegram/SourceFiles/history/view/controls/history_view_channel_bar
 +				? ChannelBarState::AddedToNews
 +				: ChannelBarState::AddToNews);
 +		}
- 		return;
- 	}
- 	button->setChannelState(ChannelBarState::None);
-@@ -373,27 +546,35 @@ void UpdateMuteBarButton(
- 
- bool HandleChannelBarClick(
- 		not_null<ChannelBarButton*> button,
+@@ -375,0 +549,1 @@
 +		not_null<ChannelBarButton*> feedbackOwner,
- 		not_null<History*> history,
- 		std::shared_ptr<ChatHelpers::Show> show) {
- 	const auto channel = history->peer->asBroadcast();
- 	if (!channel) {
- 		return false;
- 	}
+@@ -381,0 +556,4 @@
 +	const auto feedback = Feedback{
 +		.owner = feedbackOwner.get(),
 +		.visit = feedbackOwner->visit(),
 +	};
- 	const auto state = button->channelState();
+@@ -383,1 +561,6 @@
 -	if (state != CurrentState(channel)) {
 +	if (state == ChannelBarState::AddToChats) {
 +		if (FeedbackOwner(feedback, channel) && !channel->amIn()) {
@@ -1415,22 +1161,14 @@ diff --git a/Telegram/SourceFiles/history/view/controls/history_view_channel_bar
 +		}
 +		return true;
 +	} else if (state != CurrentState(channel)) {
- 		return true;
- 	} else if (state == ChannelBarState::None) {
- 		return false;
- 	} else if (state == ChannelBarState::AddToNews) {
+@@ -388,3 +571,1 @@
 -		channel->session().api().joinChannel(
 -			channel,
 -			ApiWrap::JoinChannelMode::News);
 +		AddToNews(channel, feedback);
- 	} else {
- 		button->showMenu([=](not_null<Ui::PopupMenu*> menu) {
- 			if (state == ChannelBarState::AddedToNews) {
+@@ -394,1 +575,1 @@
 -				FillNewsMenu(menu, channel, show);
 +				FillNewsMenu(menu, channel, feedback, show);
- 			} else {
+@@ -396,1 +577,1 @@
 -				FillChatsMenu(menu, history, channel, show);
 +				FillChatsMenu(menu, history, channel, feedback, show);
- 			}
- 			DismissOnChanges(menu, history);
- 		});

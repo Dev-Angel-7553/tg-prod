@@ -1,8 +1,5 @@
 diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
-@@ -1016,6 +1016,14 @@ ChatWidget::ChatWidget(
- 		refreshSuggestFromDraft();
- 	}, lifetime());
- 
+@@ -1018,0 +1019,8 @@
 +	session().changes().entryUpdates(
 +		Data::EntryUpdate::Flag::DraftReleased
 +	) | rpl::on_next([=](const Data::EntryUpdate &update) {
@@ -11,31 +8,15 @@ diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/T
 +		}
 +	}, lifetime());
 +
- 	if (mode() == Mode::History) {
- 		using HistoryUpdateFlag = Data::HistoryUpdate::Flag;
- 		session().changes().historyUpdates(
-@@ -2210,7 +2218,7 @@ bool ChatWidget::confirmSendingFiles(
- 	box->setCancelledCallback(_composeControls->restoreTextCallback(
- 		insertTextOnCancel));
- 	box->takeTextWithTagsRequests() | rpl::on_next([=](TextWithTags &&text) {
+@@ -2213,1 +2221,1 @@
 -		_composeControls->setText(std::move(text));
 +		_composeControls->restoreText(text);
- 	}, box->lifetime());
- 
- 	Window::ActivateWindow(controller());
-@@ -4357,10 +4365,13 @@ bool ChatWidget::confirmSendingFiles(not_null<const QMimeData*> data) {
- 	return confirmSendingFiles(data, std::nullopt);
- }
- 
+@@ -4360,2 +4368,4 @@
 -void ChatWidget::insertTextAtCursor(const QString &text) {
 -	if (const auto field = _composeControls->fieldForMention()) {
 +bool ChatWidget::insertTextAtCursor(const QString &text) {
 +	if (_composeControls->shownRichMessage()) {
 +		return false;
 +	} else if (const auto field = _composeControls->fieldForMention()) {
- 		Menu::InsertTextAtCursor(field, text);
- 	}
+@@ -4363,0 +4374,1 @@
 +	return true;
- }
- 
- bool ChatWidget::confirmSendingFiles(

@@ -1,21 +1,13 @@
 diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_formatter_item.mm b/Telegram/SourceFiles/platform/mac/touchbar/items/mac_formatter_item.mm
-@@ -10,85 +10,44 @@
- #include "base/platform/mac/base_utilities_mac.h"
- #include "lang/lang_keys.h"
- #include "platform/mac/touchbar/mac_touchbar_common.h"
+@@ -12,0 +13,3 @@
 +#include "ui/style/style_core.h"
 +
 +#include <array>
- 
- #import <AppKit/NSCustomTouchBarItem.h>
- #import <AppKit/NSScrollView.h>
- #import <AppKit/NSSegmentedControl.h>
- 
+@@ -18,3 +20,0 @@
 -#include <QtWidgets/QApplication>
 -#include <QtWidgets/QTextEdit>
 -
- namespace {
- 
+@@ -23,9 +22,0 @@
 -constexpr auto kCommandBold = 0x010;
 -constexpr auto kCommandItalic = 0x011;
 -constexpr auto kCommandUnderline = 0x012;
@@ -25,8 +17,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_formatter_item
 -constexpr auto kCommandClear = 0x016;
 -constexpr auto kCommandLink = 0x017;
 -
- const auto kPopoverFormatter = @"popoverInputFormatter";
- 
+@@ -34,44 +25,10 @@
 -void SendKeyEvent(int command) {
 -	auto *focused = qobject_cast<QTextEdit*>(QApplication::focusWidget());
 -	if (!focused) {
@@ -81,52 +72,31 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_formatter_item
 +	TouchBar::FormatKind::Clear,
 +	TouchBar::FormatKind::Link,
 +};
- 
- } // namespace
- 
- #pragma mark - TextFormatPopover
- 
- @implementation TextFormatPopover {
+@@ -84,1 +41,1 @@
 -	rpl::lifetime _lifetime;
 +	Fn<void(TouchBar::FormatKind)> _applyFormat;
- }
- 
+@@ -87,1 +44,2 @@
 -- (id)init:(NSTouchBarItemIdentifier)identifier {
 +- (id)init:(NSTouchBarItemIdentifier)identifier
 +		applyFormat:(Fn<void(TouchBar::FormatKind)>)applyFormat {
- 	self = [super initWithIdentifier:identifier];
- 	if (!self) {
- 		return nil;
- 	}
+@@ -91,0 +50,1 @@
 +	_applyFormat = applyFormat;
- 
- 	self.collapsedRepresentationImage = [NSImage
- 		imageNamed:NSImageNameTouchBarTextItalicTemplate]; // autorelease];
-@@ -134,9 +93,13 @@ - (id)init:(NSTouchBarItemIdentifier)identifier {
- }
- 
- - (void)segmentClicked:(NSSegmentedControl*)sender {
+@@ -137,1 +96,1 @@
 -	const auto command = int(sender.selectedSegment) + kCommandBold;
 +	const auto index = int(sender.selectedSegment);
- 	sender.selectedSegment = -1;
+@@ -139,1 +98,5 @@
 -	SendKeyEvent(command);
 +	if (_applyFormat
 +		&& index >= 0
 +		&& index < int(kFormatKinds.size())) {
 +		_applyFormat(kFormatKinds[index]);
 +	}
- 
- 	[self dismissPopover:nil];
- }
 diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_item.mm b/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_item.mm
-@@ -7,32 +7,23 @@
- */
- #include "platform/mac/touchbar/items/mac_pinned_chats_item.h"
- 
+@@ -10,1 +10,2 @@
 -#include "apiwrap.h"
 +#include "base/platform/mac/base_utilities_mac.h"
 +#include "base/algorithm.h"
- #include "base/call_delayed.h"
+@@ -12,14 +13,4 @@
 -#include "base/timer.h"
 -#include "base/unixtime.h"
 -#include "core/application.h"
@@ -145,27 +115,20 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +#include "base/weak_ptr.h"
 +#include "lang/lang_keys.h"
 +#include "platform/mac/touchbar/items/mac_pinned_chat_accessibility.h"
- #include "platform/mac/touchbar/mac_touchbar_common.h"
+@@ -27,1 +17,0 @@
 -#include "styles/style_dialogs.h"
- #include "ui/effects/animations.h"
+@@ -28,0 +19,1 @@
 +#include "ui/style/style_core.h"
- #include "ui/empty_userpic.h"
+@@ -30,1 +20,0 @@
 -#include "ui/userpic_view.h"
- #include "ui/unread_badge_paint.h"
+@@ -32,2 +22,2 @@
 -#include "window/window_controller.h"
 -#include "window/window_session_controller.h"
 +
 +#include "styles/style_dialogs.h"
- 
- #include <QtGui/QPainter>
+@@ -35,0 +26,1 @@
 +#include <QtWidgets/QApplication>
- 
- #import <AppKit/NSColor.h>
- #import <AppKit/NSGraphicsContext.h>
-@@ -49,16 +40,21 @@
- constexpr auto kOnlineCircleStrokeWidth = 1.5;
- constexpr auto kUnreadBadgeSize = 15;
- 
+@@ -52,2 +43,7 @@
 -inline bool IsSelfPeer(PeerData *peer) {
 -	return peer && peer->isSelf();
 +using NativeImage = std::shared_ptr<CGImage>;
@@ -175,24 +138,15 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +		return NativeImage(result, CGImageRelease);
 +	}
 +	return nullptr;
- }
- 
+@@ -56,2 +52,2 @@
 -inline bool IsRepliesPeer(PeerData *peer) {
 -	return peer && peer->isRepliesChat();
 +int UserpicSize() {
 +	return kCircleDiameter * style::DevicePixelRatio();
- }
- 
- QImage PrepareImage() {
+@@ -61,1 +57,1 @@
 -	const auto s = kCircleDiameter * style::DevicePixelRatio();
 +	const auto s = UserpicSize();
- 	auto result = QImage(QSize(s, s), QImage::Format_ARGB32_Premultiplied);
- 	result.fill(Qt::transparent);
- 	return result;
-@@ -82,26 +78,11 @@ QImage RepliesMessagesUserpic() {
- 	return result;
- }
- 
+@@ -85,17 +81,2 @@
 -QImage ArchiveUserpic(not_null<Data::Folder*> folder) {
 -	auto result = PrepareImage();
 -	auto paint = QPainter(&result);
@@ -212,17 +166,10 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 -		: QString();
 +QImage UnreadBadge(int count, bool muted) {
 +	const auto counter = count ? QString::number(count) : QString();
- 	Ui::UnreadBadgeStyle unreadSt;
- 	unreadSt.sizeId = Ui::UnreadBadgeSize::TouchBar;
+@@ -104,1 +85,1 @@
 -	unreadSt.muted = state.unreadMuted;
 +	unreadSt.muted = muted;
- 	// Use constant values to draw badge regardless of cConfigScale().
- 	unreadSt.size = kUnreadBadgeSize * float64(style::DevicePixelRatio());
- 	unreadSt.padding = 4 * float64(style::DevicePixelRatio());
-@@ -135,28 +116,27 @@ NSRect PeerRectByIndex(int index) {
- 		kCircleDiameter);
- }
- 
+@@ -138,8 +118,0 @@
 -[[nodiscard]] Data::LastseenStatus CalculateLastseenStatus(
 -		not_null<PeerData*> peer) {
 -	if (const auto user = peer->asUser()) {
@@ -231,23 +178,17 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 -	return Data::LastseenStatus();
 -}
 -
- } // namespace
- 
- #pragma mark - PinnedDialogsPanel
- 
+@@ -150,1 +123,2 @@
 -@interface PinnedDialogsPanel()
 +@interface PinnedDialogsPanel() <PinnedChatActions>
 +- (int)indexOfPeer:(TouchBar::PeerId)peerId;
- @end // @interface PinnedDialogsPanel
- 
- @implementation PinnedDialogsPanel {
- 	struct Pin {
+@@ -155,2 +129,3 @@
 -		PeerData *peer = nullptr;
 -		Ui::PeerUserpicView userpicView;
 +		TouchBar::PeerId peerId = 0;
 +		QString name;
 +		QImage userpicImage;
- 		int index = -1;
+@@ -158,2 +133,7 @@
 -		QImage userpic;
 -		QImage unreadBadge;
 +		NativeImage userpic;
@@ -257,21 +198,13 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +		bool isSelf = false;
 +		bool isReplies = false;
 +		bool online = false;
- 
- 		Ui::Animations::Simple shiftAnimation;
- 		int shift = 0;
-@@ -167,26 +147,42 @@ @implementation PinnedDialogsPanel {
- 		bool onTop = false;
- 
- 		Ui::Animations::Simple onlineAnimation;
+@@ -170,1 +149,0 @@
 -		Data::LastseenStatus lastseen;
- 	};
- 	rpl::lifetime _lifetime;
+@@ -173,1 +152,2 @@
 -	Main::Session *_session;
 +	TouchBar::HostCommands _commands;
 +	NSMutableDictionary *_accessiblePins;
- 
- 	std::vector<std::unique_ptr<Pin>> _pins;
+@@ -176,3 +156,8 @@
 -	QImage _savedMessages;
 -	QImage _repliesMessages;
 -	QImage _archive;
@@ -283,19 +216,10 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +	uint64_t _generation;
 +	bool _hasGeneration;
 +	bool _invalidated;
- 
- 	bool _hasArchive;
- 	bool _selfUnpinned;
- 	bool _repliesUnpinned;
- 
+@@ -183,0 +169,2 @@
 +	Fn<void()> _cancelDrag;
 +
- 	rpl::event_stream<not_null<NSEvent*>> _touches;
- 	rpl::event_stream<not_null<NSPressGestureRecognizer*>> _gestures;
- 
- 	CGFloat _r, _g, _b, _a; // The online circle color.
- }
- 
+@@ -189,0 +177,9 @@
 +- (int)indexOfPeer:(TouchBar::PeerId)peerId {
 +	for (auto i = 0, count = int(_pins.size()); i != count; ++i) {
 +		if (_pins[i]->peerId == peerId) {
@@ -305,20 +229,10 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +	return -1;
 +}
 +
- - (void)processHorizontalReorder {
- 	// This method is a simplified version of the VerticalLayoutReorder class
- 	// and is adapatized for horizontal use.
-@@ -197,16 +193,16 @@ - (void)processHorizontalReorder {
- 	};
- 
- 	const auto currentStart = _lifetime.make_state<int>(0);
+@@ -200,1 +196,1 @@
 -	const auto currentPeer = _lifetime.make_state<PeerData*>(nullptr);
 +	const auto currentPeer = _lifetime.make_state<TouchBar::PeerId>(0);
- 	const auto currentState = _lifetime.make_state<State>(State::Cancelled);
- 	const auto currentDesiredIndex = _lifetime.make_state<int>(-1);
- 	const auto waitForFinish = _lifetime.make_state<bool>(false);
- 	const auto isDragging = _lifetime.make_state<bool>(false);
- 
+@@ -206,4 +202,4 @@
 -	const auto indexOf = [=](PeerData *p) {
 -		const auto i = ranges::find(_pins, p, &Pin::peer);
 -		Assert(i != end(_pins));
@@ -327,22 +241,10 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +		const auto index = [self indexOfPeer:peerId];
 +		Assert(index >= 0);
 +		return index;
- 	};
- 
- 	const auto setHorizontalShift = [=](const auto &pin, int shift) {
-@@ -216,20 +212,19 @@ - (void)processHorizontalReorder {
- 
- 			// Redraw a rectangle
- 			// from the beginning point of the pin movement to the end point.
+@@ -219,1 +215,1 @@
 -			auto rect = PeerRectByIndex(indexOf(pin->peer) + [self shift]);
 +			auto rect = PeerRectByIndex(indexOf(pin->peerId) + [self shift]);
- 			const auto absDelta = std::abs(delta);
- 			rect.origin.x = pin->x - absDelta;
- 			rect.size.width += absDelta * 2;
- 			[self setNeedsDisplayInRect:rect];
- 		}
- 	};
- 
+@@ -227,6 +223,5 @@
 -	const auto updateShift = [=](not_null<PeerData*> peer, int indexHint) {
 -		Expects(indexHint >= 0 && indexHint < _pins.size());
 -
@@ -354,13 +256,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +		if (index < 0) {
 +			return;
 +		}
- 		const auto &entry = _pins[index];
- 		entry->shift = entry->deltaShift
- 			+ base::SafeRound(
-@@ -242,14 +237,19 @@ - (void)processHorizontalReorder {
- 	};
- 
- 	const auto moveToShift = [=](int index, int shift) {
+@@ -245,2 +240,8 @@
 -		Core::Sandbox::Instance().customEnterFromEventLoop([=] {
 -			auto &entry = _pins[index];
 +		Expects(index >= 0 && index < int(_pins.size()));
@@ -371,98 +267,50 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +				return;
 +			}
 +			auto &entry = _pins[currentIndex];
- 			if (entry->finalShift + entry->deltaShift == shift) {
- 				return;
- 			}
+@@ -250,1 +250,0 @@
 -			const auto peer = entry->peer;
- 			entry->shiftAnimation.start(
+@@ -252,1 +252,1 @@
 -				[=] { updateShift(peer, index); },
 +				[=] { updateShift(peerId); },
- 				entry->finalShift,
- 				shift - entry->deltaShift,
- 				st::slideWrapDuration);
-@@ -258,12 +258,12 @@ - (void)processHorizontalReorder {
- 	};
- 
- 	const auto cancelCurrentPeer = [=] {
+@@ -261,1 +261,1 @@
 -		Expects(*currentPeer != nullptr);
 +		Expects(*currentPeer != 0);
- 
- 		if (*currentState == State::Started) {
- 			*currentState = State::Cancelled;
- 		}
+@@ -266,1 +266,1 @@
 -		*currentPeer = nullptr;
 +		*currentPeer = 0;
- 		for (auto i = 0, count = int(_pins.size()); i != count; ++i) {
- 			moveToShift(i, 0);
- 		}
-@@ -274,6 +274,7 @@ - (void)processHorizontalReorder {
- 			cancelCurrentPeer();
- 		}
- 	};
+@@ -276,0 +277,1 @@
 +	_cancelDrag = cancelCurrent;
- 
- 	const auto updateOrder = [=](int index, int positionX) {
- 		const auto shift = positionX - *currentStart;
-@@ -282,15 +283,14 @@ - (void)processHorizontalReorder {
- 		current->shift = current->finalShift = shift;
- 		setHorizontalShift(current, shift);
- 
+@@ -285,2 +286,2 @@
 -		const auto count = _pins.size();
 -		const auto currentWidth = current->userpic.width();
 +		const auto count = int(_pins.size());
 +		const auto currentWidth = UserpicSize();
- 		const auto currentMiddle = current->x + currentWidth / 2;
- 		*currentDesiredIndex = index;
- 		if (shift > 0) {
- 			auto top = current->x - shift;
- 			for (auto next = index + 1; next != count; ++next) {
+@@ -292,2 +293,1 @@
 -				const auto &entry = _pins[next];
 -				top += entry->userpic.width();
 +				top += currentWidth;
- 				if (currentMiddle < top) {
- 					moveToShift(next, 0);
- 				} else {
-@@ -332,9 +332,9 @@ - (void)processHorizontalReorder {
- 		*currentDesiredIndex = index;
- 
- 		// Raise the pin.
+@@ -335,1 +335,1 @@
 -		ranges::for_each(_pins, [=](const auto &pin) {
 +		for (const auto &pin : _pins) {
- 			pin->onTop = false;
+@@ -337,1 +337,1 @@
 -		});
 +		}
- 		_pins[index]->onTop = true;
- 
- 		updateOrder(index, positionX);
-@@ -354,12 +354,12 @@ - (void)processHorizontalReorder {
- 		}
- 		const auto result = *currentDesiredIndex;
- 		*currentState = State::Cancelled;
+@@ -357,1 +357,1 @@
 -		*currentPeer = nullptr;
 +		*currentPeer = 0;
- 
- 		const auto &current = _pins[index];
- 		// Since the width of all elements is the same
- 		// we can use a single value.
+@@ -362,1 +362,1 @@
 -		current->finalShift += (index - result) * current->userpic.width();
 +		current->finalShift += (index - result) * UserpicSize();
- 
- 		if (!(current->finalShift + current->deltaShift)) {
- 			current->shift = 0;
-@@ -368,25 +368,28 @@ - (void)processHorizontalReorder {
- 		current->horizontalShift = current->finalShift;
- 		base::reorder(_pins, index, result);
- 
+@@ -370,0 +371,6 @@
 +		auto order = std::vector<TouchBar::PeerId>();
 +		order.reserve(_pins.size());
 +		for (const auto &pin : _pins) {
 +			order.push_back(pin->peerId);
 +		}
 +
- 		*waitForFinish = true;
+@@ -371,0 +378,1 @@
 +		const auto generation = _generation;
- 		// Call on end of an animation.
+@@ -373,4 +380,12 @@
 -		base::call_delayed(st::slideWrapDuration, &(*localGuard), [=] {
 -			const auto guard = gsl::finally([=] {
 -				_session->data().notifyPinnedDialogsOrderUpdated();
@@ -479,7 +327,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +					}
 +					*waitForFinish = false;
 +				});
- 			});
+@@ -378,12 +392,0 @@
 -			if (index == result) {
 -				return;
 -			}
@@ -492,52 +340,28 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 -			}
 -			_session->api().savePinnedOrder(nullptr);
 -		});
- 
- 		moveToShift(result, 0);
- 	};
-@@ -402,7 +405,7 @@ - (void)processHorizontalReorder {
- 		if (index < 0) {
- 			return;
- 		}
+@@ -405,1 +408,1 @@
 -		*currentPeer = _pins[index]->peer;
 +		*currentPeer = _pins[index]->peerId;
- 	};
- 
- 	const auto touchMoved = [=](int touchX) {
-@@ -427,9 +430,7 @@ - (void)processHorizontalReorder {
- 	};
- 
- 	_gestures.events(
+@@ -430,3 +433,1 @@
 -	) | rpl::filter([=] {
 -		return !(*waitForFinish);
 -	}) | rpl::on_next([=](
 +	) | rpl::filter([=] { return !(*waitForFinish); }) | rpl::on_next([=](
- 			not_null<NSPressGestureRecognizer*> gesture) {
- 		const auto currentPosition = [gesture locationInView:self].x;
- 
-@@ -444,9 +445,6 @@ - (void)processHorizontalReorder {
- 		}
- 	}, _lifetime);
- 
+@@ -447,3 +447,0 @@
 -	_session->data().pinnedDialogsOrderUpdated(
 -	) | rpl::on_next(cancelCurrent, _lifetime);
 -
- 	_lifetime.add([=] {
- 		for (const auto &pin : _pins) {
- 			pin->shiftAnimation.stop();
-@@ -456,13 +454,18 @@ - (void)processHorizontalReorder {
- 
- }
- 
+@@ -459,2 +457,3 @@
 -- (id)init:(not_null<Main::Session*>)session
 -		destroyEvent:(rpl::producer<>)touchBarSwitches {
 +- (id)init:(rpl::producer<TouchBar::PinnedSnapshot>)pinned
 +		commands:(TouchBar::HostCommands)commands
 +		destroyEvent:(rpl::producer<>)destroyEvent {
- 	self = [super init];
+@@ -462,1 +461,1 @@
 -	_session = session;
 +	_commands = commands;
- 	_hasArchive = _selfUnpinned = false;
+@@ -464,2 +463,6 @@
 -	_savedMessages = SavedMessagesUserpic();
 -	_repliesMessages = RepliesMessagesUserpic();
 +	_selfPeerId = 0;
@@ -546,13 +370,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +	_invalidated = false;
 +	_savedMessages = Native(SavedMessagesUserpic());
 +	_repliesMessages = Native(RepliesMessagesUserpic());
- 
- 	auto *gesture = [[[NSPressGestureRecognizer alloc]
- 		initWithTarget:self
-@@ -472,228 +475,202 @@ - (id)init:(not_null<Main::Session*>)session
- 	gesture.allowableMovement = 0;
- 	[self addGestureRecognizer:gesture];
- 
+@@ -475,9 +478,1 @@
 -	// For some reason, sometimes a parent deallocates not immediately,
 -	// but only after the user's input (mouse movement, key pressing, etc.).
 -	// So we have to use a custom event to destroy the current lifetime
@@ -563,7 +381,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 -		_lifetime.destroy();
 -	}, _lifetime);
 +	const auto lastDialogsCount = _lifetime.make_state<int>(0);
- 
+@@ -485,29 +480,3 @@
 -	using UpdateFlag = Data::PeerUpdate::Flag;
 -
 -	const auto downloadLifetime = _lifetime.make_state<rpl::lifetime>();
@@ -596,8 +414,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +	const auto animateOnline = [=](Pin *pin) {
 +		if (![NSApplication sharedApplication].active) {
 +			pin->onlineAnimation.stop();
- 			return;
- 		}
+@@ -516,16 +485,5 @@
 -		auto userpic = PrepareImage();
 -		auto p = QPainter(&userpic);
 -
@@ -619,8 +436,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +			pin->onlineAnimation.change(
 +				online ? 1. : 0.,
 +				st::dialogsOnlineBadgeDuration);
- 			return;
- 		}
+@@ -534,14 +492,5 @@
 -		pin->unreadBadge = UnreadBadge(peer);
 -
 -		const auto userpicIndex = pin->index + [self shift];
@@ -640,7 +456,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +			const auto index = [self indexOfPeer:peerId];
 +			if (index < 0) {
 +				return;
- 			}
+@@ -549,2 +498,17 @@
 -			updateUserpics();
 -		}, *downloadLifetime);
 +			const auto s = kOnlineCircleSize + kOnlineCircleStrokeWidth;
@@ -660,7 +476,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +				online ? 1. : 0.,
 +				st::dialogsOnlineBadgeDuration);
 +		});
- 	};
+@@ -552,16 +516,23 @@
 -	const auto processOnline = [=](const auto &pin) {
 -		// TODO: this should be replaced
 -		// with the global application timer for online statuses.
@@ -700,15 +516,14 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +				if (_pins[i]->peerId != snapshot.items[i].peerId) {
 +					orderChanged = true;
 +					break;
- 				}
- 			}
+@@ -570,2 +541,4 @@
 -		};
 -		callTimer(pin);
 +		}
 +		if (orderChanged && _cancelDrag) {
 +			_cancelDrag();
 +		}
- 
+@@ -573,16 +546,5 @@
 -		using PeerUpdate = Data::PeerUpdate;
 -		auto to_peer = rpl::map([=](const PeerUpdate &update) -> PeerData* {
 -			return update.peer;
@@ -730,13 +545,13 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +			_archiveImage = snapshot.archiveUserpic;
 +			_archive = Native(_archiveImage);
 +		}
- 
+@@ -590,1 +552,4 @@
 -			callTimer(pin);
 +		auto previous = base::flat_map<TouchBar::PeerId, Pin*>();
 +		for (const auto &pin : _pins) {
 +			previous.emplace(pin->peerId, pin.get());
 +		}
- 
+@@ -592,3 +557,13 @@
 -			if (![NSApplication sharedApplication].active) {
 -				pin->onlineAnimation.stop();
 -				return;
@@ -753,7 +568,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +						break;
 +					}
 +				}
- 			}
+@@ -596,22 +571,17 @@
 -			const auto now = base::unixtime::now();
 -			const auto online = pin->lastseen.isOnline(now);
 -			if (pin->onlineAnimation.animating()) {
@@ -793,10 +608,10 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +			} else if (pin->userpicImage != item.userpic) {
 +				pin->userpicImage = item.userpic;
 +				pin->userpic = Native(item.userpic);
- 			}
+@@ -619,2 +588,0 @@
 -		}, *peerChangedLifetime);
 -	};
- 
+@@ -622,17 +590,16 @@
 -	const auto updatePinnedChats = [=] {
 -		_pins = ranges::views::zip(
 -			_session->data().pinnedChatsOrder(nullptr),
@@ -830,7 +645,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +					? nullptr
 +					: Native(UnreadBadge(pin->badgeCount, pin->badgeMuted));
 +			}
- 
+@@ -640,18 +607,4 @@
 -		peerChangedLifetime->destroy();
 -		for (const auto &pin : _pins) {
 -			const auto peer = pin->peer;
@@ -853,9 +668,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +				pin->online = item.online;
 +				if (!isNew) {
 +					collected.push_back(pin.get());
- 				}
- 			}
- 
+@@ -661,15 +614,42 @@
 -			rpl::merge(
 -				_session->changes().historyUpdates(
 -					_session->data().history(peer),
@@ -913,8 +726,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +
 +		[self setNeedsDisplay:YES];
 +		[self accessibleOrderChanged];
- 	};
- 
+@@ -678,17 +658,10 @@
 -	rpl::single(rpl::empty) | rpl::then(
 -		_session->data().pinnedDialogsOrderUpdated()
 -	) | rpl::on_next(updatePinnedChats, _lifetime);
@@ -942,19 +754,12 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +		}
 +		[_accessiblePins removeAllObjects];
 +		_lifetime.destroy();
- 	}, _lifetime);
- 
+@@ -696,0 +670,4 @@
 +	std::move(
 +		pinned
 +	) | rpl::on_next(applySnapshot, _lifetime);
 +
- 	const auto updateOnlineColor = [=] {
- 		auto r = 0, g = 0, b = 0, a = 0;
- 		st::dialogsOnlineBadgeFg->c.getRgb(&r, &g, &b, &a);
-@@ -710,21 +687,30 @@ - (id)init:(not_null<Main::Session*>)session
- 	) | rpl::on_next([=] {
- 		crl::on_main(&(*localGuard), [=] {
- 			updateOnlineColor();
+@@ -713,2 +690,14 @@
 -			if (const auto f = _session->data().folderLoaded(ArchiveId)) {
 -				_archive = ArchiveUserpic(f);
 +			_archive = Native(_archiveImage);
@@ -971,28 +776,17 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +				pin->unreadBadge = (pin->badgeCount < 0)
 +					? nullptr
 +					: Native(UnreadBadge(pin->badgeCount, pin->badgeMuted));
- 			}
+@@ -716,3 +705,1 @@
 -			_savedMessages = SavedMessagesUserpic();
 -			_repliesMessages = RepliesMessagesUserpic();
 -			updateUserpics();
 +			[self setNeedsDisplay:YES];
- 		});
- 	}, _lifetime);
- 
+@@ -722,2 +708,0 @@
 -	listenToDownloaderFinished();
 -	[self processHorizontalReorder];
- 	return self;
- }
- 
- - (void)dealloc {
+@@ -727,0 +713,1 @@
 +	[_accessiblePins release];
- 	if (self.image) {
- 		[self.image release];
- 	}
-@@ -735,6 +721,75 @@ - (int)shift {
- 	return (_hasArchive ? 1 : 0) + (_selfUnpinned ? 1 : 0);
- }
- 
+@@ -737,0 +724,69 @@
 +- (void)accessibleOrderChanged {
 +	if (_accessiblePins) {
 +		[self accessibilityChildren];
@@ -1062,13 +856,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +	return [self activatePinAtIndex:int(index) - [self shift]];
 +}
 +
- - (void)gestureHandler:(NSPressGestureRecognizer*)gesture {
- 	_gestures.fire(std::move(gesture));
- }
-@@ -747,48 +802,43 @@ - (int)indexFromX:(int)position {
- }
- 
- - (void)performAction:(int)xPosition {
+@@ -750,7 +805,2 @@
 -	const auto index = [self indexFromX:xPosition];
 -	const auto peer = (index < 0 || index >= int(std::size(_pins)))
 -		? nullptr
@@ -1078,7 +866,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 -	}
 +	[self activatePinAtIndex:[self indexFromX:xPosition]];
 +}
- 
+@@ -758,4 +808,3 @@
 -	const auto active = Core::App().activePrimaryWindow();
 -	const auto controller = active ? active->sessionController() : nullptr;
 -	if (!controller) {
@@ -1086,7 +874,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +- (BOOL)activatePinAtIndex:(int)index {
 +	if (_invalidated || index < -[self shift] || index >= int(_pins.size())) {
 +		return NO;
- 	}
+@@ -763,13 +812,13 @@
 -	const auto openFolder = [=] {
 -		const auto folder = _session->data().folderLoaded(Data::Folder::kId);
 -		if (folder && controller) {
@@ -1113,73 +901,46 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_i
 +			}
 +		} else if (_commands.openPeer) {
 +			_commands.openPeer(peerId);
- 		}
- 	});
+@@ -777,0 +827,1 @@
 +	return YES;
- }
- 
+@@ -780,1 +830,1 @@
 -- (QImage)imageToDraw:(int)i {
 +- (CGImageRef)imageToDraw:(int)i {
- 	Expects(i < int(std::size(_pins)));
- 	if (i < 0) {
- 		if (_hasArchive && (i == -[self shift])) {
+@@ -784,1 +834,1 @@
 -			return _archive;
 +			return _archive.get();
- 		} else if (_selfUnpinned) {
+@@ -786,1 +836,1 @@
 -			return _savedMessages;
 +			return _savedMessages.get();
- 		} else if (_repliesUnpinned) {
+@@ -788,1 +838,1 @@
 -			return _repliesMessages;
 +			return _repliesMessages.get();
- 		}
- 	}
+@@ -791,1 +841,1 @@
 -	return _pins[i]->userpic;
 +	return _pins[i]->userpic.get();
- }
- 
- - (void)drawSinglePin:(int)i rect:(NSRect)dirtyRect {
-@@ -807,17 +857,12 @@ - (void)drawSinglePin:(int)i rect:(NSRect)dirtyRect {
- 		return;
- 	}
- 	CGContextRef context = [[NSGraphicsContext currentContext] CGContext];
+@@ -810,5 +860,1 @@
 -	{
 -		CGImageRef image = ([self imageToDraw:i]).toCGImage();
 -		CGContextDrawImage(context, rect, image);
 -		CGImageRelease(image);
 -	}
 +	CGContextDrawImage(context, rect, [self imageToDraw:i]);
- 
- 	if (i >= 0) {
- 		const auto &pin = _pins[i];
- 		const auto rectRight = NSMaxX(rect);
+@@ -819,2 +865,1 @@
 -		if (!pin->unreadBadge.isNull()) {
 -			CGImageRef image = pin->unreadBadge.toCGImage();
 +		if (const auto image = pin->unreadBadge.get()) {
- 			const auto w = CGImageGetWidth(image)
- 				/ float64(style::DevicePixelRatio());
- 			const auto borderRect = CGRectMake(
-@@ -827,11 +872,9 @@ - (void)drawSinglePin:(int)i rect:(NSRect)dirtyRect {
- 				CGImageGetHeight(image)
- 					/ float64(style::DevicePixelRatio()));
- 			CGContextDrawImage(context, borderRect, image);
+@@ -830,1 +874,0 @@
 -			CGImageRelease(image);
- 			return;
- 		}
+@@ -833,2 +877,1 @@
 -		const auto now = base::unixtime::now();
 -		const auto online = pin->lastseen.isOnline(now);
 +		const auto online = pin->online;
- 		const auto value = pin->onlineAnimation.value(online ? 1. : 0.);
- 		if (value < 0.05) {
- 			return;
 diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.mm b/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.mm
-@@ -7,72 +7,38 @@
- */
- #include "platform/mac/touchbar/items/mac_scrubber_item.h"
- 
+@@ -10,3 +9,0 @@
 -#include "api/api_common.h"
 -#include "api/api_sending.h"
 -#include "base/call_delayed.h"
- #include "base/platform/mac/base_utilities_mac.h"
+@@ -14,16 +11,2 @@
 -#include "ui/boxes/confirm_box.h"
 -#include "ui/painter.h"
 -#include "chat_helpers/emoji_list_widget.h"
@@ -1198,43 +959,24 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -#include "main/main_session.h"
 +#include "platform/mac/touchbar/items/mac_sticker_item_view.h"
 +#include "platform/mac/touchbar/items/mac_touchbar_emoji_images.h"
- #include "platform/mac/touchbar/mac_touchbar_common.h"
+@@ -31,1 +14,3 @@
 -#include "styles/style_basic.h"
 +#include "ui/emoji_config.h"
 +#include "ui/power_saving.h"
 +
- #include "styles/style_settings.h"
- #include "styles/style_settings_premium.h"
+@@ -34,4 +18,0 @@
 -#include "ui/widgets/fields/input_field.h"
 -#include "window/section_widget.h"
 -#include "window/window_controller.h"
 -#include "window/window_session_controller.h"
- 
- #import <AppKit/NSCustomTouchBarItem.h>
- #import <AppKit/NSGestureRecognizer.h>
- #import <AppKit/NSImage.h>
- #import <AppKit/NSImageView.h>
- #import <AppKit/NSPressGestureRecognizer.h>
+@@ -44,1 +24,0 @@
 -#import <AppKit/NSScrollView.h>
- #import <AppKit/NSScrubber.h>
- #import <AppKit/NSScrubberItemView.h>
- #import <AppKit/NSScrubberLayout.h>
- #import <AppKit/NSSegmentedControl.h>
- #import <AppKit/NSTextField.h>
- 
+@@ -51,1 +31,1 @@
 -#include <QtWidgets/QTextEdit>
 +#include <QtWidgets/QApplication>
- 
- using TouchBar::kCircleDiameter;
- using TouchBar::CreateNSImageFromStyleIcon;
- 
- namespace {
- 
- //https://developer.apple.com/design/human-interface-guidelines/macos/touch-bar/touch-bar-icons-and-images/
+@@ -59,1 +38,0 @@
 -constexpr auto kIdealIconSize = 36;
- constexpr auto kSegmentIconSize = 25;
- constexpr auto kSegmentSize = 92;
- 
+@@ -63,13 +41,0 @@
 -constexpr auto kMaxStickerSets = 5;
 -
 -constexpr auto kGestureStateProcessed = {
@@ -1248,13 +990,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -	NSGestureRecognizerStateFailed,
 -};
 -
- const auto kStickersScrubber = @"scrubberStickers";
- const auto kEmojiScrubber = @"scrubberEmoji";
- 
-@@ -90,254 +56,47 @@ inline bool IsSticker(ScrubberItemType type) {
- 	return type == ScrubberItemType::Sticker;
- }
- 
+@@ -93,54 +58,0 @@
 -struct PickerScrubberItem {
 -	PickerScrubberItem(QString title) : title(title) {
 -	}
@@ -1309,7 +1045,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -	}
 -};
 -
- using Platform::Q2NSString;
+@@ -148,149 +59,0 @@
 -using Platform::Q2NSImage;
 -
 -NSImage *CreateNSImageFromEmoji(EmojiPtr emoji) {
@@ -1459,9 +1195,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -		}
 -	}
 -}
- 
- } // namespace
- 
+@@ -300,8 +62,0 @@
 -@interface PickerScrubberItemView : NSScrubberImageItemView {
 -	@public
 -	DocumentId documentId;
@@ -1470,19 +1204,11 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -@implementation PickerScrubberItemView
 -@end // @implementation PickerScrubberItemView
 -
- #pragma mark - PickerCustomTouchBarItem
- 
- @interface PickerCustomTouchBarItem : NSCustomTouchBarItem
- 	<NSScrubberDelegate,
- 	NSScrubberDataSource,
- 	NSScrubberFlowLayoutDelegate>
+@@ -313,0 +69,3 @@
 +- (void)invalidate;
 +- (rpl::producer<>)closeRequests;
 +- (rpl::lifetime &)lifetime;
- @end // @interface PickerCustomTouchBarItem
- 
- @implementation PickerCustomTouchBarItem {
- 	ScrubberItemType _type;
+@@ -318,5 +76,9 @@
 -	std::shared_ptr<PickerScrubberItemsHolder> _itemsDataSource;
 -	std::unique_ptr<PickerScrubberItem> _error;
 -	DocumentId _lastPreviewedSticker;
@@ -1497,38 +1223,19 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +	NSRange _visibleStickers;
 +	bool _observingVisibility;
 +	uint64_t _lastPreviewedSticker;
- 
- 	rpl::event_stream<> _closeRequests;
- 	rpl::lifetime _lifetime;
- }
- 
- - (id)init:(ScrubberItemType)type
+@@ -329,3 +91,1 @@
 -		controller:(not_null<Window::Controller*>)controller
 -		items:(std::shared_ptr<PickerScrubberItemsHolder>)items {
 -	Expects(controller->sessionController() != nullptr);
 +		host:(TouchBar::RootHost)host {
- 	self = [super initWithIdentifier:IsSticker(type)
- 		? kStickersScrubber
- 		: kEmojiScrubber];
- 	if (!self) {
- 		return self;
- 	}
- 	_type = type;
+@@ -339,2 +99,1 @@
 -	_controller = controller;
 -	_itemsDataSource = items;
 +	_host = host;
- 
- 	auto *scrubber = [[[NSScrubber alloc] initWithFrame:NSZeroRect]
- 		autorelease];
-@@ -355,80 +114,184 @@ - (id)init:(ScrubberItemType)type
- 		forItemIdentifier:kStickerItemIdentifier];
- 	[scrubber registerClass:[NSScrubberTextItemView class]
- 		forItemIdentifier:kPickerTitleItemIdentifier];
+@@ -358,1 +117,1 @@
 -	[scrubber registerClass:[NSScrubberImageItemView class]
 +	[scrubber registerClass:[PickerImageItemView class]
- 		forItemIdentifier:kEmojiItemIdentifier];
- 
- 	if (IsSticker(type)) {
+@@ -361,0 +121,11 @@
 +		_thumbnails = [[NSCache alloc] init];
 +		_thumbnails.countLimit = 64;
 +		_stickerCells = [[NSMapTable weakToStrongObjectsMapTable] retain];
@@ -1540,20 +1247,14 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +		PowerSaving::Changes() | rpl::on_next([=] {
 +			[self updatePlayback];
 +		}, _lifetime);
- 		auto *gesture = [[[NSPressGestureRecognizer alloc]
- 			initWithTarget:self
- 			action:@selector(gesturePreviewHandler:)] autorelease];
- 		gesture.allowedTouchTypes = NSTouchTypeMaskDirect;
- 		gesture.minimumPressDuration = QApplication::startDragTime() / 1000.;
- 		gesture.allowableMovement = 0;
- 		[scrubber addGestureRecognizer:gesture];
+@@ -369,6 +138,0 @@
 -
 -		const auto kRight = ChatRestriction::SendStickers;
 -		if (const auto error = RestrictionToSend(_controller, kRight)) {
 -			_error = std::make_unique<PickerScrubberItem>(
 -				tr::lng_restricted_send_stickers_all(tr::now));
 -		}
- 	} else {
+@@ -376,5 +140,6 @@
 -		const auto kRight = ChatRestriction::SendOther;
 -		if (const auto error = RestrictionToSend(_controller, kRight)) {
 -			_error = std::make_unique<PickerScrubberItem>(
@@ -1565,10 +1266,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +			_emojiImages = [[TouchBarEmojiImages alloc] init];
 +			[scrubber reloadData];
 +		}, _lifetime);
- 	}
- 	_lastPreviewedSticker = 0;
- 
- 	self.view = scrubber;
+@@ -384,0 +150,19 @@
 +
 +	auto snapshots = IsSticker(type)
 +		? _host.stickers
@@ -1588,15 +1286,12 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +	} else if (!IsSticker(type) && _host.commands.refreshEmoji) {
 +		_host.commands.refreshEmoji();
 +	}
- 	return self;
- }
- 
+@@ -388,2 +172,2 @@
 -- (PickerScrubberItem)itemAt:(int)index {
 -	return _error ? *_error : _itemsDataSource->at(index, _type);
 +- (BOOL)hasError {
 +	return !_snapshot.error.isEmpty();
- }
- 
+@@ -392,8 +176,3 @@
 -- (void)gesturePreviewHandler:(NSPressGestureRecognizer*)gesture {
 -	const auto customEnter = [=](auto &&callback) {
 -		Core::Sandbox::Instance().customEnterFromEventLoop([=] {
@@ -1608,7 +1303,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +- (NSInteger)itemCount {
 +	return [self hasError] ? 1 : NSInteger(_snapshot.items.size());
 +}
- 
+@@ -401,3 +180,12 @@
 -	const auto checkState = [&](const auto &states) {
 -		return ranges::contains(states, gesture.state);
 -	};
@@ -1624,7 +1319,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +	}
 +	return _snapshot.items[index];
 +}
- 
+@@ -405,5 +193,88 @@
 -	if (checkState(kGestureStateProcessed)) {
 -		NSScrollView *scrollView = self.view;
 -		auto *container = scrollView.documentView.subviews.firstObject;
@@ -1718,7 +1413,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +		while (hit && hit != scrubber
 +				&& ![hit isKindOfClass:[PickerScrubberItemView class]]) {
 +			hit = hit.superview;
- 		}
+@@ -411,17 +282,5 @@
 -		const auto point = [gesture locationInView:container];
 -
 -		for (PickerScrubberItemView *item in container.subviews) {
@@ -1741,7 +1436,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +			: uint64_t();
 +		if (id == _lastPreviewedSticker) {
 +			return;
- 		}
+@@ -429,2 +288,5 @@
 -	} else if (checkState(kGestureStateFinished)) {
 -		customEnter([=] { _controller->widget()->hideMediaPreview(); });
 +		_lastPreviewedSticker = id;
@@ -1749,27 +1444,15 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +	} else if (gesture.state == NSGestureRecognizerStateEnded
 +		|| gesture.state == NSGestureRecognizerStateCancelled
 +		|| gesture.state == NSGestureRecognizerStateFailed) {
- 		_lastPreviewedSticker = 0;
+@@ -431,0 +294,1 @@
 +		[self sendPreview:0];
- 	}
- }
- 
-@@ -439,24 +302,27 @@ - (void)encodeWithCoder:(nonnull NSCoder*)aCoder {
- #pragma mark - NSScrubberDelegate
- 
- - (NSInteger)numberOfItemsForScrubber:(NSScrubber*)scrubber {
+@@ -442,1 +305,1 @@
 -	return _error ? 1 : _itemsDataSource->size(_type);
 +	return [self itemCount];
- }
- 
- - (NSScrubberItemView*)scrubber:(NSScrubber*)scrubber
- 		viewForItemAtIndex:(NSInteger)index {
- 	const auto item = [self itemAt:index];
+@@ -448,1 +311,1 @@
 -	if (const auto document = item.document) {
 +	if (item.kind == TouchBar::ScrubberKind::Sticker) {
- 		PickerScrubberItemView *itemView = [scrubber
- 			makeItemWithIdentifier:kStickerItemIdentifier
- 			owner:self];
+@@ -452,2 +315,5 @@
 -		itemView.imageView.image = Q2NSImage(item.image);
 -		itemView->documentId = document->id;
 +		[itemView showDocumentId:item.documentId
@@ -1777,21 +1460,13 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +			cache:_thumbnails];
 +		[_stickerCells setObject:@(index) forKey:itemView];
 +		[itemView setPlaying:[self shouldPlayAtIndex:index]];
- 		return itemView;
+@@ -455,1 +321,1 @@
 -	} else if (const auto emoji = item.emoji) {
 +	} else if (item.kind == TouchBar::ScrubberKind::Emoji) {
- 		NSScrubberImageItemView *itemView = [scrubber
- 			makeItemWithIdentifier:kEmojiItemIdentifier
- 			owner:self];
+@@ -459,1 +325,1 @@
 -		itemView.imageView.image = CreateNSImageFromEmoji(emoji);
 +		[_emojiImages showByIndex:item.emojiIndex inView:itemView.imageView];
- 		return itemView;
- 	} else {
- 		NSScrubberTextItemView *itemView = [scrubber
-@@ -478,48 +344,32 @@ - (NSSize)scrubber:(NSScrubber*)scrubber
- - (void)scrubber:(NSScrubber*)scrubber
- 		didSelectItemAtIndex:(NSInteger)index {
- 	scrubber.selectedIndex = -1;
+@@ -481,7 +347,3 @@
 -	const auto sticker = _itemsDataSource->at(index, _type);
 -	const auto document = sticker.document;
 -	const auto emoji = sticker.emoji;
@@ -1802,8 +1477,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +	if ([self hasError]
 +		|| index < 0
 +		|| index >= NSInteger(_snapshot.items.size())) {
- 		return;
- 	}
+@@ -490,29 +352,2 @@
 -	auto callback = [=] {
 -		if (document) {
 -			if (const auto error = RestrictionToSend(_controller, kRight)) {
@@ -1835,8 +1509,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -			std::move(callback))) {
 +	const auto item = [self itemAt:index];
 +	if (item.kind == TouchBar::ScrubberKind::Title) {
- 		return;
- 	}
+@@ -521,2 +356,17 @@
 -
 -	_closeRequests.fire({});
 +	const auto commands = _host.commands;
@@ -1856,43 +1529,26 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +			_closeRequests.fire({});
 +		}
 +	});
- }
- 
- - (rpl::producer<>)closeRequests {
-@@ -535,23 +385,20 @@ - (void)scrubber:(NSScrubber*)scrubber
- #pragma mark - StickerEmojiPopover
- 
- @implementation StickerEmojiPopover {
+@@ -538,4 +388,1 @@
 -	Window::Controller *_controller;
 -	Main::Session *_session;
 -	std::shared_ptr<PickerScrubberItemsHolder> _itemsDataSource;
 -	ScrubberItemType _waitingForUpdate;
 +	TouchBar::RootHost _host;
- 
+@@ -542,0 +390,1 @@
 +	rpl::event_stream<> _invalidations;
- 	rpl::lifetime _lifetime;
- }
- 
+@@ -546,2 +394,3 @@
 -- (id)init:(not_null<Window::Controller*>)controller
 -		identifier:(NSTouchBarItemIdentifier)identifier {
 +- (id)init:(TouchBar::RootHost)host
 +		identifier:(NSTouchBarItemIdentifier)identifier
 +		destroyEvent:(rpl::producer<>)destroyEvent {
- 	self = [super initWithIdentifier:identifier];
- 	if (!self) {
- 		return nil;
- 	}
+@@ -552,3 +401,1 @@
 -	_controller = controller;
 -	_session = &controller->sessionController()->session();
 -	_waitingForUpdate = ScrubberItemType::None;
 +	_host = host;
- 
- 	auto *segment = [[[NSSegmentedControl alloc] init] autorelease];
- 	const auto size = kSegmentIconSize;
-@@ -573,49 +420,26 @@ - (id)init:(not_null<Window::Controller*>)controller
- 
- 	self.popoverTouchBar = [[[NSTouchBar alloc] init] autorelease];
- 	self.popoverTouchBar.delegate = self;
+@@ -576,13 +423,2 @@
 -
 -	controller->sessionController()->activeChatValue(
 -	) | rpl::map([](Dialogs::Key k) {
@@ -1908,7 +1564,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -		[self dismissPopover:nil];
 +	std::move(destroyEvent) | rpl::on_next([=] {
 +		[self invalidate];
- 	}, _lifetime);
+@@ -590,24 +426,5 @@
 -
 -
 -	_itemsDataSource = std::make_shared<PickerScrubberItemsHolder>();
@@ -1938,11 +1594,9 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +		if (!snapshot.pickerAvailable) {
 +			[self invalidate];
 +		}
- 	}, _lifetime);
+@@ -615,1 +431,0 @@
 -
- 	return self;
- }
- 
+@@ -618,0 +435,8 @@
 +- (void)invalidate {
 +	[(NSSegmentedControl*)self.collapsedRepresentation setTarget:nil];
 +	self.popoverTouchBar.delegate = nil;
@@ -1951,29 +1605,20 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +	[self dismissPopover:nil];
 +}
 +
- - (NSTouchBarItem*)touchBar:(NSTouchBar*)touchBar
- 		makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
- 	if (!touchBar) {
-@@ -628,92 +452,49 @@ - (NSTouchBarItem*)touchBar:(NSTouchBar*)touchBar
- 	if (isEqual(kStickersScrubber)) {
- 		auto *item = [[[PickerCustomTouchBarItem alloc]
- 			init:(ScrubberItemType::Sticker)
+@@ -631,2 +455,1 @@
 -			controller:_controller
 -			items:_itemsDataSource] autorelease];
 +			host:_host] autorelease];
- 		auto &lifetime = [item lifetime];
+@@ -633,0 +457,3 @@
 +		_invalidations.events() | rpl::on_next([=] {
 +			[item invalidate];
 +		}, lifetime);
- 		[item closeRequests] | rpl::on_next([=] {
- 			[self dismissPopover:nil];
+@@ -636,1 +461,0 @@
 -			[self updateStickers];
- 		}, lifetime);
- 		return item;
- 	} else if (isEqual(kEmojiScrubber)) {
+@@ -640,1 +465,1 @@
 -		return [[[PickerCustomTouchBarItem alloc]
 +		auto *item = [[[PickerCustomTouchBarItem alloc]
- 			init:(ScrubberItemType::Emoji)
+@@ -642,2 +467,9 @@
 -			controller:_controller
 -			items:_itemsDataSource] autorelease];
 +			host:_host] autorelease];
@@ -1985,11 +1630,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +			[self dismissPopover:nil];
 +		}, lifetime);
 +		return item;
- 	}
- 	return nil;
- }
- 
- - (void)segmentClicked:(NSSegmentedControl*)sender {
+@@ -648,0 +481,7 @@
 +	if (sender.selectedSegment) {
 +		if (_host.commands.refreshEmoji) {
 +			_host.commands.refreshEmoji();
@@ -1997,11 +1638,7 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 +	} else if (_host.commands.refreshStickers) {
 +		_host.commands.refreshStickers();
 +	}
- 	self.popoverTouchBar.defaultItemIdentifiers = @[];
- 	const auto identifier = sender.selectedSegment
- 		? kEmojiScrubber
- 		: kStickersScrubber;
- 
+@@ -654,8 +492,0 @@
 -	if (sender.selectedSegment
 -			&& _waitingForUpdate == ScrubberItemType::Emoji) {
 -		[self updateEmoji];
@@ -2010,13 +1647,11 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -		[self updateStickers];
 -	}
 -
- 	self.popoverTouchBar.defaultItemIdentifiers = @[identifier];
+@@ -662,0 +494,3 @@
 +	auto *item = (NSCustomTouchBarItem*)[self.popoverTouchBar
 +		itemForIdentifier:identifier];
 +	[(NSScrubber*)item.view reloadData];
- 	[self showPopover:nil];
- }
- 
+@@ -666,53 +499,0 @@
 -- (void)addDownloadHandler {
 -	const auto loadingLifetime = _lifetime.make_state<rpl::lifetime>();
 -	const auto checkLoaded = [=](const auto &sticker) {
@@ -2070,7 +1705,6 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.
 -	_waitingForUpdate = ScrubberItemType::None;
 -}
 -
- @end // @implementation StickerEmojiPopover
 diff --git a/Telegram/SourceFiles/platform/mac/touchbar_host_mac.mm b/Telegram/SourceFiles/platform/mac/touchbar_host_mac.mm
 @@ -0,0 +1,811 @@
 +/*
@@ -3560,31 +3194,16 @@ diff --git a/Telegram/SourceFiles/platform/mac/touchbar_picker_host_mac.mm b/Tel
 +
 +} // namespace TouchBar::App
 diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.cpp b/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.cpp
-@@ -36,11 +36,6 @@ enum class SourceKind : uchar {
- 	Other,
- };
- 
+@@ -39,5 +38,0 @@
 -struct ParsedAction {
 -	TonConnectAction action;
 -	bool credited = false;
 -};
 -
- [[nodiscard]] SourceKind SourceKindOf(const std::string &kind) {
- 	struct Known {
- 		std::string_view name;
-@@ -166,7 +161,7 @@ struct ParsedAction {
- 	Unexpected("Kind in ActionKindOf.");
- }
- 
+@@ -169,1 +164,1 @@
 -[[nodiscard]] std::optional<ParsedAction> ParseAction(
 +[[nodiscard]] std::optional<TonConnectAction> ParseAction(
- 		const engine::SendEmulationAction &action,
- 		const QString &own) {
- 	const auto kind = SourceKindOf(action.kind);
-@@ -177,27 +172,19 @@ struct ParsedAction {
- 	const auto source = DetailsAddress(details, u"source"_q);
- 	const auto destination = DetailsAddress(details, u"destination"_q);
- 	if (kind == SourceKind::ContractDeploy) {
+@@ -180,5 +175,3 @@
 -		return ParsedAction{
 -			.action = {
 -				.kind = TonConnectActionKind::DeployContract,
@@ -3593,9 +3212,7 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.cpp b/Tele
 +		return TonConnectAction{
 +			.kind = TonConnectActionKind::DeployContract,
 +			.counterparty = destination,
- 		};
- 	}
- 	const auto side = SideOf(source, destination, own);
+@@ -188,13 +181,7 @@
 -	const auto amount = DetailsNano(details);
 -	const auto basic = (kind == SourceKind::Transfer)
 -		|| (kind == SourceKind::CallContract);
@@ -3616,25 +3233,18 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.cpp b/Tele
 +		.counterparty = ((side == TonConnectActionSide::Incoming)
 +			? source
 +			: destination),
- 	};
- }
- 
-@@ -219,38 +206,18 @@ struct ParsedAction {
- 
- TonConnectEmulation ParseTonConnectEmulation(
- 		const engine::SendEmulation &emulation,
+@@ -222,4 +209,1 @@
 -		const QString &walletAddress,
 -		int64 requestTotalNano) {
 -	constexpr auto kMax = std::numeric_limits<int64>::max();
 -	constexpr auto kMin = std::numeric_limits<int64>::min();
 +		const QString &walletAddress) {
- 	auto result = TonConnectEmulation{ .status = TrustStatus(emulation) };
- 	const auto own = CanonicalAddress(walletAddress);
+@@ -228,3 +212,1 @@
 -	auto valid = !own.isEmpty();
 -	auto credited = int64(0);
 -	if (valid) {
 +	if (!own.isEmpty()) {
- 		for (const auto &action : emulation.actions) {
+@@ -232,10 +214,2 @@
 -			auto parsed = ParseAction(action, own);
 -			if (!parsed) {
 -				continue;
@@ -3647,80 +3257,42 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.cpp b/Tele
 -				}
 +			if (auto parsed = ParseAction(action, own)) {
 +				result.actions.push_back(std::move(*parsed));
- 			}
+@@ -243,1 +216,0 @@
 -			result.actions.push_back(std::move(parsed->action));
- 		}
- 	}
+@@ -246,6 +218,0 @@
 -	if ((requestTotalNano < 0 && credited > kMax + requestTotalNano)
 -		|| (requestTotalNano > 0 && credited < kMin + requestTotalNano)) {
 -		valid = false;
 -	} else if (valid) {
 -		result.netNano = credited - requestTotalNano;
 -	}
- 	if (result.status == TonConnectEmulationStatus::Shown
+@@ -253,1 +220,1 @@
 -		&& (!valid || result.actions.empty())) {
 +		&& result.actions.empty()) {
- 		result.status = TonConnectEmulationStatus::Empty;
- 	}
- 	return result;
 diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.h b/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.h
-@@ -57,7 +57,6 @@ enum class TonConnectEmulationStatus : uchar {
- 
- struct TonConnectEmulation {
- 	std::vector<TonConnectAction> actions;
+@@ -60,1 +59,0 @@
 -	int64 netNano = 0;
- 	TonConnectEmulationStatus status = TonConnectEmulationStatus::Empty;
- 
- 	friend bool operator==(
-@@ -67,7 +66,6 @@ struct TonConnectEmulation {
- 
- [[nodiscard]] TonConnectEmulation ParseTonConnectEmulation(
- 	const wallet_engine::SendEmulation &emulation,
+@@ -70,2 +69,1 @@
 -	const QString &walletAddress,
 -	int64 requestTotalNano);
 +	const QString &walletAddress);
- 
- } // namespace Wallet
 diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_request_box.cpp b/Telegram/SourceFiles/wallet/wallet_ton_connect_request_box.cpp
-@@ -45,6 +45,7 @@ using ActionSide = TonConnectActionSide;
- using EmulationStatus = TonConnectEmulationStatus;
- using SignDataType = TonConnectSignDataType;
- 
+@@ -47,0 +48,1 @@
 +constexpr auto kPressGuard = crl::time(800);
- constexpr auto kPayloadShown = 1024;
- constexpr auto kFieldDepthShown = 8;
- constexpr auto kMinus = QChar(0x2212);
-@@ -601,13 +602,9 @@ void FillSheet(
- 	const auto destinations = now.transfer
- 		? CollectDestinations(*now.transfer)
- 		: Destinations();
+@@ -604,1 +604,0 @@
 -	const auto shown = ShownEmulation(now);
- 	body->add(
- 		MakeTransferCard(body, context.session, {
- 			.totalNano = now.transfer ? now.transfer->totalNano : int64(0),
+@@ -608,3 +607,0 @@
 -			.netNano = (shown
 -				? std::make_optional(shown->netNano)
 -				: std::nullopt),
- 			.destination = ((destinations.distinct == 1)
- 				? destinations.first
- 				: QString()),
-@@ -695,6 +692,12 @@ void FillEmulatedDetails(
- 			style::margins(),
- 			style::margins());
- 	}
+@@ -697,0 +695,6 @@
 +	body->add(
 +		object_ptr<Ui::FlatLabel>(
 +			body,
 +			tr::lng_wallet_connect_request_preview_about(),
 +			st::walletCommentCaptionLabel),
 +		st::walletCommentCaptionMargin);
- 	const auto &messages = transfer.messages;
- 	if (ranges::none_of(messages, HasContent)) {
- 		return;
-@@ -1038,19 +1041,17 @@ void TonConnectRequestBox(
- 		.confirm = args.confirm,
- 		.decline = args.decline,
- 	};
+@@ -1041,13 +1044,11 @@
 -	if (args.pressGuard > 0) {
 -		state->guarded = true;
 -		box->setCloseByOutsideClick(false);
@@ -3745,6 +3317,3 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_request_box.cpp b/Te
 +			Update(state, *state->built, anim::type::normal);
 +		}
 +	});
- 	std::move(
- 		args.state
- 	) | rpl::on_next([=](const TonConnectRequestBoxState &now) {

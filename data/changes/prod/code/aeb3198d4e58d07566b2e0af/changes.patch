@@ -1,8 +1,5 @@
 diff --git a/include/tinyasr.h b/include/tinyasr.h
-@@ -17,10 +17,11 @@ typedef struct tinyasr_models tinyasr_models;
- typedef struct tinyasr_session tinyasr_session;
- typedef struct tinyasr_file tinyasr_file;
- 
+@@ -20,4 +20,5 @@
 -/* Version of the library (its API and the model files it reads): 7. Reads Silero VAD v5 or v6 and TZF7 model files
 - * (which may set per-model VAD thresholds "vad_on" / "vad_off"), TZF6 files (whose languages carry their writing rules:
 - * timed units per character for Chinese, its own sentence ends 。？！), TZF5 files (which may give the first token block
@@ -12,45 +9,21 @@ diff --git a/include/tinyasr.h b/include/tinyasr.h
 + * per-model VAD thresholds "vad_on" / "vad_off"), TZF6 files (whose languages carry their writing rules: timed units
 + * per character for Chinese, its own sentence ends 。？！), TZF5 files (which may give the first token block to the
 + * first language alone, for a model without English such as fr-de), TZF4 files (TZF3 plus a per-language decoder
-  * vector, so a dialect code shapes the output), TZF3 files, which name their languages, and the TZF1 / TZF2 files of
-  * version 2. Language codes are matched case-insensitively. */
- uint32_t tinyasr_version(void);
-@@ -29,6 +30,10 @@ uint32_t tinyasr_version(void);
-  * sentence ends after 1.6 s of silence) and silero_vad.onnx (v5 or v6). NULL on failure, with the reason in err. */
- tinyasr_models *tinyasr_load(const uint8_t *asr, size_t asr_len, const uint8_t *vad, size_t vad_len, char *err,
-                              size_t err_len);
+@@ -31,0 +33,4 @@
 +/* Optional paragraph / line-break model (.tpar, uncompressed, copied). Call after tinyasr_load while no session or
 + * file is running; NULL disables paragraphing. When loaded, both live sessions and file transcriptions insert "\n" or
 + * "\n\n" words (with join=true) at line and paragraph boundaries. Returns 1 on success, 0 on failure (reason in err). */
 +int tinyasr_set_para(tinyasr_models *m, const uint8_t *para, size_t para_len, char *err, size_t err_len);
- void tinyasr_free(tinyasr_models *m);
- uint32_t tinyasr_chunk_ms(const tinyasr_models *m); /* 0 for NULL */
- /* The model's languages: codes its file names ("en", "uz_cyrillic", ...), in its order; the library knows none of its
-@@ -110,6 +115,7 @@ void tinyasr_set_parallel_for(tinyasr_models *m, tinyasr_parallel_for parallel_f
-  * clock: monotonic seconds, or NULL. beam: beam width of the full-context passes (0: the default, 4; 1: greedy,
-  * fastest; streaming text is always greedy). push / finish return a JSON array of events:
-  *   {"type":"commit","words":[{"text":"Hello,","start":0.52,"end":0.9}, ...]}   final words, appended
+@@ -112,0 +118,1 @@
 + *   {"type":"replace","words":[...]}   at finish when tinypar is set: replaces all committed words of the session with full-context paragraphs
-  *   {"type":"partial","open":[...],"tail":[...]}   words not final yet (replace the previous partial); in a pause the
-  *                                                  end-of-turn head says the speaker goes on after, the last ends "..."
-  *   {"type":"language","lang":"uk"}      several languages: the recognizer switched to this one
 diff --git a/src/ffi.rs b/src/ffi.rs
-@@ -103,6 +103,11 @@ pub fn events_json(ev: &[Event]) -> String {
-                 words(w, &mut o);
-                 o.push('}');
-             }
+@@ -105,0 +106,5 @@
 +            Event::Replace(w) => {
 +                o.push_str("{\"type\":\"replace\",\"words\":");
 +                words(w, &mut o);
 +                o.push('}');
 +            }
-             Event::Partial { open, tail } => {
-                 o.push_str("{\"type\":\"partial\",\"open\":");
-                 words(open, &mut o);
-@@ -165,6 +170,38 @@ pub unsafe extern "C" fn tinyasr_load(
-     }
- }
- 
+@@ -167,0 +173,32 @@
 +/// Bind an optional `tinypar` paragraph / line-break model (.tpar, uncompressed, copied).
 +/// Pass null (or len 0) to disable paragraphing. Returns 1 on success, 0 on failure (reason in `err`).
 +#[unsafe(no_mangle)]
@@ -83,35 +56,17 @@ diff --git a/src/ffi.rs b/src/ffi.rs
 +    }
 +}
 +
- /// Free models (after every session / file using them).
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_free(m: *mut Models) {
 diff --git a/src/file.rs b/src/file.rs
-@@ -32,6 +32,8 @@ pub struct Transcription<'m> {
-     ctx: usize,   // frames of left context for it
-     ended: bool,
-     last_end: f64, // end of the last word given out (s)
+@@ -34,0 +35,2 @@
 +    para: crate::tinypar::ParaState,
 +    pending: Option<(Vec<Word>, usize)>, // 1-piece lookahead when tinypar is bound
- }
- 
- impl<'m> Transcription<'m> {
-@@ -54,7 +56,10 @@ impl<'m> Transcription<'m> {
-             vf.push(on);
-         }
-         let langs = allowed(m, langs);
+@@ -57,1 +59,4 @@
 -        Transcription { m, audio: a, vf, lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, ended: true, last_end: 0.0 }
 +        Transcription {
 +            m, audio: a, vf, lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, ended: true, last_end: 0.0,
 +            para: crate::tinypar::ParaState::new(), pending: None,
 +        }
-     }
- 
-     /// The language's code (with several: of the last piece).
-@@ -89,6 +94,25 @@ impl Iterator for Transcription<'_> {
- 
-     fn next(&mut self) -> Option<Vec<Word>> {
-         let m = self.m;
+@@ -91,0 +97,19 @@
 +        if let Some(ref para) = m.para {
 +            // 1-piece lookahead so tinypar sees both past and upcoming sentence context + real pause_sec!
 +            let cur = match self.pending.take() {
@@ -131,22 +86,10 @@ diff --git a/src/file.rs b/src/file.rs
 +            let la_ref = lookahead_owned.as_ref().map(|(t, p)| (t.as_str(), *p));
 +            return Some(self.para.format_piece(para, cur.0, la_ref, m.code(cur.1)));
 +        }
-         m.with_threads(|| self.next_here())
-     }
- }
 diff --git a/src/lib.rs b/src/lib.rs
-@@ -48,6 +48,7 @@ mod par;
- mod pool;
- mod session;
- mod text;
+@@ -50,0 +51,1 @@
 +mod tinypar;
- mod vad;
- 
- use alloc::boxed::Box;
-@@ -64,13 +65,10 @@ pub const SAMPLE_RATE: u32 = 16_000;
- /// Beam width of the full-context pass unless the host sets one ([`Options::beam`], [`Transcription::new`]); 1 is greedy.
- pub const DEFAULT_BEAM: usize = 4;
- 
+@@ -67,5 +68,2 @@
 -/// Version of the library (its API and the model files it reads: TZF7, which may set per-model VAD thresholds
 -/// `"vad_on"` / `"vad_off"`, plus Silero VAD v5 and v6 support; TZF6, whose languages carry their writing rules
 -/// (timed units per character for Chinese, its own sentence ends); TZF5, which may give the first token block to the
@@ -154,39 +97,17 @@ diff --git a/src/lib.rs b/src/lib.rs
 -/// shapes the output; TZF3, which names its languages; the older TZF1/TZF2); C: `tinyasr_version()`.
 +/// Version of the library (its API and the model files it reads: 8 adds optional `tinypar` TPAR4 paragraph / line-break
 +/// formatting via `Models::set_para` / `tinyasr_set_para`, plus TZF7/6/5/4/3/2/1 and Silero VAD v5/v6); C: `tinyasr_version()`.
- pub fn version() -> u32 {
+@@ -73,1 +71,1 @@
 -    7
 +    8
- }
- 
- /// The languages a recognition may use, as the host allows them (codes, any case: BCP 47 tags are case-insensitive;
-@@ -98,6 +96,8 @@ pub struct Word {
- pub enum Event {
-     /// Final words, after all earlier ones; they never change.
-     Commit(Vec<Word>),
+@@ -100,0 +99,2 @@
 +    /// Replaces all committed words of the session (emitted at `finish` when `tinypar` is loaded, formatted with full context).
 +    Replace(Vec<Word>),
-     /// The words not final yet, replacing the previous `Partial`: `open` from the full-context re-decode, `tail` from
-     /// the streaming pass after it (newest, least sure).
-     Partial { open: Vec<Word>, tail: Vec<Word> },
-@@ -120,6 +120,7 @@ pub struct Files<'a> {
- pub struct Models {
-     asr: model::Model,
-     vad: Vad,
+@@ -122,0 +123,1 @@
 +    pub(crate) para: Option<tinypar::TinyPar>,
-     #[cfg(feature = "std")]
-     exec: Option<alloc::sync::Arc<par::Exec>>,
- }
-@@ -129,11 +130,21 @@ impl Models {
-         Ok(Models {
-             asr: crate::model::Model::from_bytes(f.asr)?,
-             vad: Vad::from_onnx(f.vad)?,
+@@ -131,0 +133,1 @@
 +            para: None,
-             #[cfg(feature = "std")]
-             exec: None,
-         })
-     }
- 
+@@ -136,0 +139,9 @@
 +    /// Bind an optional `tinypar` paragraph / line-break model (`.tpar`, uncompressed). `None` disables paragraphing.
 +    pub fn set_para(&mut self, para: Option<&[u8]>) -> Result<(), &'static str> {
 +        self.para = match para {
@@ -196,30 +117,12 @@ diff --git a/src/lib.rs b/src/lib.rs
 +        Ok(())
 +    }
 +
-     /// Run the bigger steps on up to `threads` threads (1, the default: only the calling one). The extra threads
-     /// start on first use, from the thread that calls in, and inherit its CPU affinity (Linux, Android): pin that
-     /// thread to the cores you want them on. Results are the same for any number of threads.
 diff --git a/src/session.rs b/src/session.rs
-@@ -83,6 +83,7 @@ pub struct Session<'m> {
-     open_ends: Vec<(f64, String)>, // sentence ends the last re-decode wrote (end s, word)
-     prev_ends: Vec<(f64, String)>, // and the one before it
-     last_frozen: Vec<(f64, String)>, // last few frozen words (end s, norm) to dedup late stream tail after freeze
+@@ -85,0 +86,1 @@
 +    committed: Vec<Vec<Word>>, // kept only when tinypar is set, to format with full context at finish()
- }
- 
- impl<'m> Session<'m> {
-@@ -133,6 +134,7 @@ impl<'m> Session<'m> {
-             open_ends: Vec::new(),
-             prev_ends: Vec::new(),
-             last_frozen: Vec::new(),
+@@ -135,0 +137,1 @@
 +            committed: Vec::new(),
-         }
-     }
- 
-@@ -183,6 +185,14 @@ impl<'m> Session<'m> {
-         self.commit(true);
-         self.stoks.clear();
-         self.display();
+@@ -185,0 +188,8 @@
 +        if let Some(ref para) = self.m.para {
 +            let pieces = core::mem::take(&mut self.committed);
 +            let total_chars: usize = pieces.iter().map(|ws| crate::tinypar::ParaState::join_text(ws).chars().count()).sum();
@@ -228,19 +131,10 @@ diff --git a/src/session.rs b/src/session.rs
 +                self.ev.push(Event::Replace(formatted));
 +            }
 +        }
-         core::mem::take(&mut self.ev)
-     }
- 
-@@ -400,6 +410,9 @@ impl<'m> Session<'m> {
-         if let Some(w) = words.last() {
-             self.last_end = w.end as f64;
-         }
+@@ -402,0 +413,3 @@
 +        if self.m.para.is_some() {
 +            self.committed.push(words.clone());
 +        }
-         self.ev.push(Event::Commit(words));
-         self.ended = is_end(&self.open[n - 1].w, &self.m.asr.langs[self.lang]);
-         let start = n.saturating_sub(3);
 diff --git a/src/tinypar.rs b/src/tinypar.rs
 @@ -0,0 +1,914 @@
 +//! tinypar: ~790 KB int4-g64 all-languages paragraph & line-break model (0 = space, 1 = \n, 2 = \n\n).

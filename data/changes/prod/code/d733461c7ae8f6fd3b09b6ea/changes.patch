@@ -341,65 +341,27 @@ diff --git a/Telegram/SourceFiles/api/api_album_order.cpp b/Telegram/SourceFiles
 +
 +} // namespace Api
 diff --git a/Telegram/SourceFiles/boxes/translate_box.cpp b/Telegram/SourceFiles/boxes/translate_box.cpp
-@@ -30,7 +30,7 @@ For license and copyright information please follow this link:
- #include "mtproto/sender.h"
- #include "spellcheck/platform/platform_language.h"
- #include "ui/boxes/choose_language_box.h"
+@@ -33,1 +33,1 @@
 -#include "ui/effects/loading_element.h"
 +#include "ui/effects/skeleton_rows.h"
- #include "ui/layers/generic_box.h"
- #include "ui/text/text_utilities.h"
- #include "ui/widgets/labels.h"
-@@ -356,7 +356,7 @@ bool ShowRichArticlePage(
- 	constexpr auto kMaxLines = 3;
- 	const auto loading = box->addRow(object_ptr<SlideWrap<RpWidget>>(
- 		box,
+@@ -359,1 +359,1 @@
 -		CreateLoadingTextWidget(
 +		Ui::Skeleton::CreateTextWidget(
- 			box,
- 			st::aboutLabel.style,
- 			kMaxLines,
 diff --git a/Telegram/SourceFiles/boxes/translate_box_content.cpp b/Telegram/SourceFiles/boxes/translate_box_content.cpp
-@@ -9,7 +9,7 @@ For license and copyright information please follow this link:
- 
- #include "lang/lang_keys.h"
- #include "ui/boxes/choose_language_box.h"
+@@ -12,1 +12,1 @@
 -#include "ui/effects/loading_element.h"
 +#include "ui/effects/skeleton_rows.h"
- #include "ui/layers/generic_box.h"
- #include "ui/text/text_utilities.h"
- #include "ui/widgets/buttons.h"
-@@ -199,7 +199,7 @@ void TranslateBoxContent(
- 	container->resizeToWidth(box->width());
- 	const auto loading = box->addRow(object_ptr<SlideWrap<RpWidget>>(
- 		box,
+@@ -202,1 +202,1 @@
 -		CreateLoadingTextWidget(
 +		Ui::Skeleton::CreateTextWidget(
- 			box,
- 			st::aboutLabel.style,
- 			std::min(original->entity()->height() / lineHeight, kMaxLines),
 diff --git a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
-@@ -75,10 +75,10 @@ For license and copyright information please follow this link:
- #include "ui/controls/ton_common.h"
- #include "ui/controls/userpic_button.h"
- #include "ui/effects/credits_graphics.h"
+@@ -78,1 +77,0 @@
 -#include "ui/effects/loading_element.h"
- #include "ui/effects/premium_graphics.h"
- #include "ui/effects/premium_stars_colored.h"
- #include "ui/effects/premium_top_bar.h"
+@@ -81,0 +81,1 @@
 +#include "ui/effects/skeleton_rows.h"
- #include "ui/effects/toggle_arrow.h"
- #include "ui/image/image_prepare.h"
- #include "ui/layers/generic_box.h"
-@@ -680,7 +680,7 @@ void FillCreditOptions(
- 				rpl::never<QString>(),
- 				st);
- 			owned->setAttribute(Qt::WA_TransparentForMouseEvents);
+@@ -683,1 +683,1 @@
 -			auto loadingLeft = Ui::CreateLoadingTextWidget(
 +			auto loadingLeft = Ui::Skeleton::CreateTextWidget(
- 				owned,
- 				st.style,
- 				1,
 diff --git a/Telegram/SourceFiles/ui/effects/loading_element.cpp b/Telegram/SourceFiles/ui/effects/loading_element.cpp
 @@ -1,276 +0,0 @@
 -/*
@@ -1002,14 +964,11 @@ diff --git a/Telegram/SourceFiles/ui/effects/skeleton_rows.cpp b/Telegram/Source
 +
 +} // namespace Ui::Skeleton
 diff --git a/Telegram/SourceFiles/ui/effects/skeleton_rows.h b/Telegram/SourceFiles/ui/effects/skeleton_rows.h
-@@ -17,23 +17,17 @@ struct DialogRow;
- } // namespace style
- 
- namespace Ui {
+@@ -20,1 +19,0 @@
 -
- class RpWidget;
+@@ -21,0 +21,1 @@
 +} // namespace Ui
- 
+@@ -23,7 +23,1 @@
 -class LoadingElement {
 -public:
 -	virtual ~LoadingElement() = default;
@@ -1018,38 +977,24 @@ diff --git a/Telegram/SourceFiles/ui/effects/skeleton_rows.h b/Telegram/SourceFi
 -	virtual void paint(QPainter &p, int width) = 0;
 -};
 +namespace Ui::Skeleton {
- 
+@@ -31,1 +25,1 @@
 -class LoadingLine final : public LoadingElement {
 +class Line final {
- public:
+@@ -33,1 +27,1 @@
 -	LoadingLine(int thickness, int skip, const QColor &color);
 +	Line(int thickness, int skip, const QColor &color);
- 
+@@ -35,2 +29,2 @@
 -	[[nodiscard]] int height() const override;
 -	void paint(QPainter &p, int width) override;
 +	[[nodiscard]] int height() const;
 +	void paint(QPainter &p, int width);
- 
- private:
- 	const int _thickness;
-@@ -42,21 +36,26 @@ class LoadingLine final : public LoadingElement {
- 
- };
- 
+@@ -45,1 +39,1 @@
 -object_ptr<Ui::RpWidget> CreateLoadingTextWidget(
 +object_ptr<Ui::RpWidget> CreateTextWidget(
- 	not_null<Ui::RpWidget*> parent,
- 	const style::TextStyle &st,
- 	int lines,
- 	rpl::producer<bool> rtl);
- 
+@@ -51,1 +45,1 @@
 -object_ptr<Ui::RpWidget> CreateLoadingPeerListItemWidget(
 +object_ptr<Ui::RpWidget> CreatePeerRows(
- 	not_null<Ui::RpWidget*> parent,
- 	const style::PeerListItem &st,
- 	int lines,
- 	std::optional<QColor> bgOverride);
- 
+@@ -57,1 +51,6 @@
 -object_ptr<Ui::RpWidget> CreateLoadingDialogRowWidget(
 +object_ptr<Ui::RpWidget> CreateStaticPeerRows(
 +	not_null<Ui::RpWidget*> parent,
@@ -1057,9 +1002,6 @@ diff --git a/Telegram/SourceFiles/ui/effects/skeleton_rows.h b/Telegram/SourceFi
 +	int count);
 +
 +object_ptr<Ui::RpWidget> CreateDialogRowWidget(
- 	not_null<Ui::RpWidget*> parent,
- 	const style::DialogRow &st,
- 	int lines);
- 
+@@ -62,1 +61,1 @@
 -} // namespace Ui
 +} // namespace Ui::Skeleton

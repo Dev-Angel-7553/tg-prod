@@ -1,86 +1,49 @@
 diff --git a/Telegram/Controls/ProfileGiftsCover.xaml.cs b/Telegram/Controls/ProfileGiftsCover.xaml.cs
-@@ -54,9 +54,9 @@ public float TransitionFraction
-         private void Update(float avatarTransitionFraction, UIElement titleRoot)
-         {
-             var newSize = new Vector2(ActualSize.X + 36, ActualSize.Y);
+@@ -57,1 +56,0 @@
 -            var seed = _seed;
- 
+@@ -59,1 +58,2 @@
 -            var gifts = GetPinnedGifts(out long hash);
 +            // Runs for every scroll step: hashing reads the list in place, and only a change builds it.
 +            var hash = GetHash(GetSource(), GetWornGiftId());
- 
-             var avatarSize = new Vector2(120, 120);
-             var centerFrame = new RectangleF((-72 + newSize.X - avatarSize.X) / 2f, (-36 + 204 - avatarSize.Y) / 2f, avatarSize.X, avatarSize.Y);
-@@ -99,7 +99,7 @@ private void GeneratePositions(float avatarTransitionFraction, UIElement titleRo
-             var newSize = new Vector2(ActualSize.X + 36, ActualSize.Y);
-             var seed = _seed;
- 
+@@ -102,1 +102,1 @@
 -            var gifts = GetPinnedGifts(out long hash);
 +            var gifts = GetShownGifts(GetSource(), GetWornGiftId(), out long hash);
- 
-             var avatarSize = new Vector2(120, 120);
-             var centerFrame = new RectangleF((-72 + newSize.X - avatarSize.X) / 2f, (-36 + 204 - avatarSize.Y) / 2f, avatarSize.X, avatarSize.Y);
-@@ -143,11 +143,13 @@ private void GeneratePositions(float avatarTransitionFraction, UIElement titleRo
- 
-             for (int i = 0; i < Math.Max(iconPositions.Count, gifts.Count); i++)
-             {
+@@ -146,1 +146,1 @@
 -                if (i >= gifts.Count || i >= iconPositions.Count || gifts[i].Gift is not SentGiftUpgraded upgraded)
 +                if (i >= gifts.Count || i >= iconPositions.Count)
-                 {
-                     continue;
-                 }
- 
+@@ -150,0 +151,2 @@
 +                var upgraded = gifts[i];
 +
-                 OrbitGenerator.Position iconPosition = iconPositions[i];
-                 var itemDistanceFraction = Math.Max(0.0f, Math.Min(0.5f, (iconPosition.Distance - avatarSize.X / 2.0f) / 144.0f));
-                 var itemScaleFraction = OrbitGenerator.PatternScaleValueAt(fraction: Math.Min(1.0f, avatarTransitionFraction * 1.33f), t: itemDistanceFraction, reverse: false);
-@@ -159,7 +161,7 @@ private void GeneratePositions(float avatarTransitionFraction, UIElement titleRo
- 
-                 var absolutePosition = effectivePosition.GetAbsolutePosition(centerFrame.Center);
- 
+@@ -162,1 +164,1 @@
 -                var centerColor = upgraded.Gift.Backdrop.Colors.CenterColor.ToColor().WithBrightness(0.3f);
 +                var centerColor = upgraded.Backdrop.Colors.CenterColor.ToColor().WithBrightness(0.3f);
- 
-                 var gradient = new RadialGradientBrush();
-                 gradient.Center = new Point(0.5f, 0.5f);
-@@ -181,7 +183,7 @@ private void GeneratePositions(float avatarTransitionFraction, UIElement titleRo
- 
-                 var icon = new CustomEmojiIcon
-                 {
+@@ -184,1 +186,1 @@
 -                    Source = DelayedFileSource.FromSticker(ViewModel.ClientService, upgraded.Gift.Model.Sticker),
 +                    Source = DelayedFileSource.FromSticker(ViewModel.ClientService, upgraded.Model.Sticker),
-                     Width = 28,
-                     Height = 28,
-                     FrameSize = new Size(28, 28),
-@@ -241,28 +243,59 @@ private void OnReady(object sender, EventArgs e)
-             visual.StartAnimation("Scale", scale);
-         }
- 
+@@ -244,1 +246,2 @@
 -        private IList<ReceivedGift> GetPinnedGifts(out long hash)
 +        // The profile's pins, never the tab's list, which a collection or a filter changes.
 +        private IList<ReceivedGift> GetSource()
-         {
+@@ -246,1 +249,2 @@
 -            hash = 0;
 +            return ViewModel?.GiftsTab?.PinnedGifts ?? Array.Empty<ReceivedGift>();
 +        }
- 
+@@ -248,2 +252,4 @@
 -            var itemsView = ViewModel?.GiftsTab?.Items;
 -            if (itemsView == null)
 +        private long GetWornGiftId()
 +        {
 +            var viewModel = ViewModel;
 +            if (viewModel?.Chat is not Chat chat)
-             {
+@@ -251,1 +257,1 @@
 -                return Array.Empty<ReceivedGift>();
 +                return 0;
-             }
- 
+@@ -254,1 +260,3 @@
 -            var items = new List<ReceivedGift>();
 +            var status = viewModel.ClientService.TryGetUser(chat, out User user)
 +                ? user.EmojiStatus
 +                : chat.EmojiStatus;
- 
+@@ -256,1 +264,10 @@
 -            foreach (var gift in itemsView)
 +            return status?.Type is EmojiStatusTypeUpgradedGift upgradedGift
 +                ? upgradedGift.UpgradedGiftId
@@ -92,15 +55,12 @@ diff --git a/Telegram/Controls/ProfileGiftsCover.xaml.cs b/Telegram/Controls/Pro
 +            var hash = 0L;
 +
 +            for (int i = 0; i < source.Count; i++)
-             {
+@@ -258,1 +275,1 @@
 -                if (gift.IsPinned && gift.Gift is SentGiftUpgraded upgraded)
 +                if (source[i].Gift is SentGiftUpgraded upgraded && upgraded.Gift.Id != wornGiftId)
-                 {
+@@ -260,1 +276,0 @@
 -                    items.Add(gift);
-                     hash = ((hash * 20261) + 0x80000000L + upgraded.Gift.Id) % 0x80000000L;
-                 }
-             }
- 
+@@ -265,1 +281,18 @@
 -            return items;
 +            return hash;
 +        }
@@ -120,40 +80,16 @@ diff --git a/Telegram/Controls/ProfileGiftsCover.xaml.cs b/Telegram/Controls/Pro
 +            }
 +
 +            return gifts;
-         }
-     }
- 
 diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs
-@@ -40,6 +40,7 @@ public partial class ProfileGiftsTabViewModel : ViewModelBase, IHandle, IDiffHan
-         // The profile's pinned gifts in order, whichever collection or filter is on screen;
-         // null until a pin operation needs it.
-         private List<ReceivedGift> _pinned;
+@@ -42,0 +43,1 @@
 +        private IList<ReceivedGift> _pinnedGifts = Array.Empty<ReceivedGift>();
- 
-         public ProfileGiftsTabViewModel(IClientService clientService, ISettingsService settingsService, IEventAggregator aggregator)
-             : base(clientService, settingsService, aggregator)
-@@ -391,7 +392,7 @@ private void UpdateIsSaved(string receivedGiftId, bool isSaved)
-             var unpinned = !isSaved && IsPinned(receivedGiftId);
-             if (unpinned && _pinned != null)
-             {
+@@ -394,1 +395,1 @@
 -                _pinned = Without(_pinned, receivedGiftId);
 +                SetPinned(Without(_pinned, receivedGiftId));
-             }
- 
-             foreach (var collection in Collections)
-@@ -438,7 +439,7 @@ private void Handle(UpdateGiftIsSold update)
-             {
-                 if (_pinned != null)
-                 {
+@@ -441,1 +442,1 @@
 -                    _pinned = Without(_pinned, update.ReceivedGiftId);
 +                    SetPinned(Without(_pinned, update.ReceivedGiftId));
-                 }
- 
-                 foreach (var collection in Collections)
-@@ -679,6 +680,34 @@ public bool SortByPrice
-             }
-         }
- 
+@@ -681,0 +683,28 @@
 +        public bool HasFilters => _excludeUnsaved || _excludeSaved || _excludeUnlimited || _excludeUpgradable || _excludeNonUpgradable || _excludeUpgraded || _sortByPrice;
 +
 +        public void ResetFilters()
@@ -182,20 +118,9 @@ diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/
 +            Reload();
 +        }
 +
-         /// <summary>
-         /// Limits the list to gifts that can still be upgraded, as the type filters would; takes
-         /// effect on the next load.
-@@ -796,26 +825,51 @@ public IAsyncOperation<LoadMoreItemsResult> LoadMoreItemsAsync(uint count)
- 
-                     var total = 0u;
-                     var limit = count == 3 ? 3 : 50;
+@@ -798,0 +828,1 @@
 +                    var first = !IsLoaded;
- 
-                     var response = await _viewModel.ClientService.SendAsync(new GetReceivedGifts(_ownerId, _collection.Id, _excludeUnsaved, _excludeSaved, _excludeUnlimited, _excludeUpgradable, _excludeNonUpgradable, _excludeUpgraded, false, false, _sortByPrice, _nextOffsetId, limit));
-                     if (response is ReceivedGifts gifts)
-                     {
-                         _nextOffsetId = gifts.NextOffset;
- 
+@@ -804,0 +835,7 @@
 +                        // Sorted by date with nothing left out, the first page opens with every
 +                        // pinned gift, and the header needs no request of its own for them. They
 +                        // are only known to be all of them once a gift that is not pinned follows.
@@ -203,8 +128,7 @@ diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/
 +                        var complete = leading && string.IsNullOrEmpty(gifts.NextOffset);
 +                        var pinned = leading ? new List<ReceivedGift>() : null;
 +
-                         foreach (var gift in gifts.Gifts)
-                         {
+@@ -807,1 +844,13 @@
 -                            Add(_viewModel.GetOrCreate(gift));
 +                            var item = _viewModel.GetOrCreate(gift);
 +
@@ -219,31 +143,19 @@ diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/
 +                            }
 +
 +                            Add(item);
-                             total++;
-                         }
+@@ -809,0 +859,5 @@
 +
 +                        if (first)
 +                        {
 +                            _viewModel.OnFirstPage(complete ? pinned : null);
 +                        }
-                     }
- 
-                     _viewModel.OnItemsReady();
- 
+@@ -814,2 +867,0 @@
 -                    _collection.IsEmpty = Items.Count == 0;
 -
-                     HasMoreItems = !string.IsNullOrEmpty(_nextOffsetId);
-                     IsLoaded = true;
- 
+@@ -818,0 +871,2 @@
 +                    _collection.OnLoaded(Items.Count == 0);
 +
-                     _loading = false;
-                     return new LoadMoreItemsResult
-                     {
-@@ -960,7 +1014,35 @@ private async Task<List<ReceivedGift>> GetPinnedAsync()
-                 pinned.Add(GetOrCreate(gift));
-             }
- 
+@@ -963,1 +1017,29 @@
 -            return _pinned = pinned;
 +            SetPinned(pinned);
 +            return pinned;
@@ -274,30 +186,12 @@ diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/
 +            {
 +                _ = GetPinnedAsync();
 +            }
-         }
- 
-         public async Task<bool> IsPinLimitReachedAsync(ReceivedGift gift)
-@@ -1100,7 +1182,7 @@ private async Task<bool> SetPinnedAsync(List<ReceivedGift> pinned, List<Received
- 
-         private void ApplyPinned(List<ReceivedGift> pinned, List<ReceivedGift> updated)
-         {
+@@ -1103,1 +1185,1 @@
 -            _pinned = updated;
 +            SetPinned(updated);
- 
-             foreach (var gift in pinned)
-             {
-@@ -1517,6 +1599,7 @@ public bool IsEmpty
-                 if (Set(ref _isEmpty, value))
-                 {
-                     RaisePropertyChanged(nameof(ShowEmptyState));
+@@ -1519,0 +1602,1 @@
 +                    RaisePropertyChanged(nameof(ShowNotFound));
-                 }
-             }
-         }
-@@ -1527,6 +1610,19 @@ public bool IsEmpty
-         /// </summary>
-         public bool ShowEmptyState => _isEmpty && Id != 0 && _viewModel.IsOwned;
- 
+@@ -1529,0 +1613,13 @@
 +        /// <summary>
 +        /// Only an answer once the list has loaded: a reload empties it first.
 +        /// </summary>
@@ -311,6 +205,3 @@ diff --git a/Telegram/ViewModels/Profile/ProfileGiftsTabViewModel.cs b/Telegram/
 +            RaisePropertyChanged(nameof(ShowNotFound));
 +        }
 +
-         //public void ReorderStories()
-         //{
-         //    if (Id != 0)

@@ -31,10 +31,7 @@ diff --git a/TMessagesProj/jni/prebuild/include/nova/nova_engine.h b/TMessagesPr
 diff --git a/TMessagesProj/jni/prebuild/include/tinyasr/tinyasr.h b/TMessagesProj/jni/prebuild/include/tinyasr/tinyasr.h
 --- 
 +++ 
-@@ -17,10 +17,11 @@
- typedef struct tinyasr_session tinyasr_session;
- typedef struct tinyasr_file tinyasr_file;
- 
+@@ -20,4 +20,5 @@
 -/* Version of the library (its API and the model files it reads): 7. Reads Silero VAD v5 or v6 and TZF7 model files
 - * (which may set per-model VAD thresholds "vad_on" / "vad_off"), TZF6 files (whose languages carry their writing rules:
 - * timed units per character for Chinese, its own sentence ends 。？！), TZF5 files (which may give the first token block
@@ -44,28 +41,13 @@ diff --git a/TMessagesProj/jni/prebuild/include/tinyasr/tinyasr.h b/TMessagesPro
 + * per-model VAD thresholds "vad_on" / "vad_off"), TZF6 files (whose languages carry their writing rules: timed units
 + * per character for Chinese, its own sentence ends 。？！), TZF5 files (which may give the first token block to the
 + * first language alone, for a model without English such as fr-de), TZF4 files (TZF3 plus a per-language decoder
-  * vector, so a dialect code shapes the output), TZF3 files, which name their languages, and the TZF1 / TZF2 files of
-  * version 2. Language codes are matched case-insensitively. */
- uint32_t tinyasr_version(void);
-@@ -29,6 +30,10 @@
-  * sentence ends after 1.6 s of silence) and silero_vad.onnx (v5 or v6). NULL on failure, with the reason in err. */
- tinyasr_models *tinyasr_load(const uint8_t *asr, size_t asr_len, const uint8_t *vad, size_t vad_len, char *err,
-                              size_t err_len);
+@@ -31,0 +33,4 @@
 +/* Optional paragraph / line-break model (.tpar, uncompressed, copied). Call after tinyasr_load while no session or
 + * file is running; NULL disables paragraphing. When loaded, both live sessions and file transcriptions insert "\n" or
 + * "\n\n" words (with join=true) at line and paragraph boundaries. Returns 1 on success, 0 on failure (reason in err). */
 +int tinyasr_set_para(tinyasr_models *m, const uint8_t *para, size_t para_len, char *err, size_t err_len);
- void tinyasr_free(tinyasr_models *m);
- uint32_t tinyasr_chunk_ms(const tinyasr_models *m); /* 0 for NULL */
- /* The model's languages: codes its file names ("en", "uz_cyrillic", ...), in its order; the library knows none of its
-@@ -110,6 +115,7 @@
-  * clock: monotonic seconds, or NULL. beam: beam width of the full-context passes (0: the default, 4; 1: greedy,
-  * fastest; streaming text is always greedy). push / finish return a JSON array of events:
-  *   {"type":"commit","words":[{"text":"Hello,","start":0.52,"end":0.9}, ...]}   final words, appended
+@@ -112,0 +118,1 @@
 + *   {"type":"replace","words":[...]}   at finish when tinypar is set: replaces all committed words of the session with full-context paragraphs
-  *   {"type":"partial","open":[...],"tail":[...]}   words not final yet (replace the previous partial); in a pause the
-  *                                                  end-of-turn head says the speaker goes on after, the last ends "..."
-  *   {"type":"language","lang":"uk"}      several languages: the recognizer switched to this one
 
 diff --git a/TMessagesProj/jni/prebuild/include/twidget_rust/COMMITS b/TMessagesProj/jni/prebuild/include/twidget_rust/COMMITS
 # Patch unavailable from source; see source.json for status.
@@ -231,29 +213,17 @@ diff --git a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp b/TMessagesProj/jni/
 diff --git a/TMessagesProj/jni/tinyasr_jni.c b/TMessagesProj/jni/tinyasr_jni.c
 --- 
 +++ 
-@@ -1,4 +1,4 @@
+@@ -1,1 +1,1 @@
 -// [DICTATION] JNI for tinyasr (speech recognition, en / ru / uk): org.telegram.ui.Dictation.DictationAsr
 +// [DICTATION] JNI for tinyasr (speech recognition, with tinypar's paragraphs): org.telegram.ui.Dictation.DictationAsr
- #define _GNU_SOURCE
- #include <errno.h>
- #include <jni.h>
-@@ -94,8 +94,10 @@
-     if (pin_cores > 0 && pin_cores < all_cores) sched_setaffinity(0, sizeof(pin_set), &pin_set);
- }
- 
+@@ -97,2 +97,4 @@
 -/** The recognizer (.tzf) and the VAD (.onnx) files → models, 0 on failure (the reason in the log). */
 -JNIEXPORT jlong Java_org_telegram_ui_Dictation_DictationAsr_nativeLoad(JNIEnv *env, jclass clazz, jstring asrPath, jstring vadPath) {
 +/** The recognizer (.tzf) and the VAD (.onnx) files → models, 0 on failure (the reason in the log). paraPath: tinypar's
 + *  paragraph model (.tpar, tinyasr 8) bound to them, or null; when it can't be read or bound: 0 too (DictationAsr keeps
 + *  a copy with tinypar for voice messages alone, and without it that copy has no use). */
 +JNIEXPORT jlong Java_org_telegram_ui_Dictation_DictationAsr_nativeLoad(JNIEnv *env, jclass clazz, jstring asrPath, jstring vadPath, jstring paraPath) {
-     size_t asr_len = 0, vad_len = 0;
-     uint8_t *asr = read_file(env, asrPath, &asr_len);
-     uint8_t *vad = read_file(env, vadPath, &vad_len);
-@@ -108,6 +110,16 @@
-         } else {
-             init_cores();
-             tinyasr_set_threads(m, (uint32_t) threads); // before any session or file of m runs
+@@ -110,0 +113,10 @@
 +            if (paraPath != NULL) {
 +                size_t para_len = 0;
 +                uint8_t *para = read_file(env, paraPath, &para_len);
@@ -264,9 +234,6 @@ diff --git a/TMessagesProj/jni/tinyasr_jni.c b/TMessagesProj/jni/tinyasr_jni.c
 +                }
 +                free(para); // copied by the library
 +            }
-             __android_log_print(ANDROID_LOG_DEBUG, "Dictation", "tinyasr: %d thread(s), pinned to %d of %d cores", threads, pin_cores, all_cores);
-         }
-     }
 
 diff --git a/TMessagesProj/jni/twidget/README.md b/TMessagesProj/jni/twidget/README.md
 # Patch unavailable from source; see source.json for status.
@@ -3898,14 +3865,14 @@ diff --git a/TMessagesProj/jni/twidget/rust/tests/session.rs b/TMessagesProj/jni
 diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/twidget/twidget-bridge.cpp
 --- 
 +++ 
-@@ -1,121 +1,30 @@
+@@ -1,2 +1,4 @@
 -// Android binding only. WidgetHost and the validator are compiled directly from
 -// jni/twidget/widget-sandbox; the renderer is TwidgetCore on its litehtml fork (jni/twidget/twidget).
 +// Android binding only: JNI. The widget's engine end (widget-sandbox's hosted runtime: the sandbox engine on Nova, the
 +// trusted validator, the served host's glue; twidget's renderer) is the Rust library behind twidget_rust.h
 +// (jni/twidget/rust). This file hands it Java's bytes and answers its callbacks from Java (WidgetSandboxBackend), and
 +// gives it the OS's clocks, time zone and CSPRNG.
- #include "twidget-bridge.h"
+@@ -4,6 +6,1 @@
 -#include "backend.h"
 -#include "display_list.h"
 -#include "renderer.h"
@@ -3913,38 +3880,31 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 -#include "twidget/widget_host.h"
 -#include <algorithm>
 +#include "twidget_rust.h"
- #include <atomic>
+@@ -11,2 +7,0 @@
 -#include <chrono>
 -#include <cmath>
- #include <cstring>
+@@ -13,0 +9,1 @@
 +#include <ctime>
- #include <jni.h>
+@@ -15,1 +11,1 @@
 -#include <map>
 +#include <memory>
- #include <mutex>
+@@ -17,1 +12,0 @@
 -#include <optional>
- #include <stdexcept>
+@@ -19,1 +14,1 @@
 -#include <string_view>
 +#include <string>
- #include <unordered_map>
- #ifdef __ANDROID__
- #include <android/log.h>
+@@ -23,1 +17,0 @@
 -#include <android/trace.h>
- #include <sys/resource.h>
- #include <unistd.h>
- #endif
+@@ -26,0 +21,1 @@
 +#include <stdlib.h>
- 
- namespace {
+@@ -29,6 +23,0 @@
 -// Debug: the conformance runner (WidgetConformanceRunner) reads each widget's `data-conformance` verdict.
 -std::atomic<bool> conformanceReports{false};
 -// Debug (the stress kit's measure pass, packages/stress/CLIENTS.md): limits every new session takes instead of the
 -// defaults, as JSON {"policy","cpuQuotaMs","cpuQuotaWindowMs","mainThreadQuotaMs","maxTimers","memoryLimitBytes"}.
 -std::mutex limitsMutex;
 -std::string limitsOverride;
- // Debug: the attack runner (WidgetAttackRunner) hears of every URL that could reach the network (signal 10).
- std::atomic<bool> attackScan{false};
- 
+@@ -38,66 +26,0 @@
 -// widget-sandbox's attack check (packages/desktop/harness/main.cpp, `twidget-run --attacks`) on the ops this
 -// renderer gets: anything but data: and #fragment URLs in them is a leak. A URL inside a data: payload is inert
 -// (an image may not fetch), and in CSS only the url() family and @import can fetch.
@@ -4011,7 +3971,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 -                }
 -    }
 -}
- JavaVM *vm = nullptr;
+@@ -105,14 +27,0 @@
 -
 -// Systrace sections (API 23, the client's minimum).
 -struct TraceScope {
@@ -4026,20 +3986,14 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 -#endif
 -    }
 -};
- 
- struct ThreadEnv {
-     JNIEnv *env = nullptr;
-@@ -146,301 +55,46 @@
-     e->GetByteArrayRegion(value, 0, result.size(), reinterpret_cast<jbyte *>(result.data()));
-     return result;
- }
+@@ -148,0 +58,6 @@
 +jbyteArray bytes(JNIEnv *e, const uint8_t *data, size_t size) {
 +    jbyteArray result = e->NewByteArray(jsize(size));
 +    if (result && size)
 +        e->SetByteArrayRegion(result, 0, jsize(size), reinterpret_cast<const jbyte *>(data));
 +    return result;
 +}
- jbyteArray bytes(JNIEnv *e, const std::string &value) {
+@@ -150,5 +65,3 @@
 -    jbyteArray result = e->NewByteArray(value.size());
 -    if (result)
 -        e->SetByteArrayRegion(result, 0, value.size(), reinterpret_cast<const jbyte *>(value.data()));
@@ -4048,11 +4002,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    return bytes(e, reinterpret_cast<const uint8_t *>(value.data()), value.size());
 +}
 +TwsBytes view(const std::string &value) { return TwsBytes{reinterpret_cast<const uint8_t *>(value.data()), value.size()}; }
- void check(JNIEnv *e) {
-     if (!e->ExceptionCheck())
-         return;
-     e->ExceptionDescribe();
-     e->ExceptionClear();
+@@ -160,284 +73,25 @@
 -    throw std::runtime_error("Android renderer callback failed");
 -}
 -
@@ -4362,17 +4312,9 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +// and the session's signals, frame clock, frames and Intl. Owned by the Rust session through its TwsHost context,
 +// freed when it releases it.
 +class AndroidBackend final {
-   public:
-     AndroidBackend(JNIEnv *e, jobject value) : object_(e->NewGlobalRef(value)) {
-         jclass type = e->GetObjectClass(value);
-@@ -460,12 +114,92 @@
-         e->DeleteLocalRef(type);
-         check(e);
-     }
+@@ -462,0 +117,1 @@
 +    ~AndroidBackend() { env()->DeleteGlobalRef(object_); }
- #ifdef WIDGET_SANDBOX_TESTING
-     jobject test_object(JNIEnv *e) { return e->NewLocalRef(object_); }
- #endif
+@@ -466,3 +121,82 @@
 -    ~AndroidBackend() override { env()->DeleteGlobalRef(object_); }
 -    int create_font(const std::string &families, float size, int weight, bool italic,
 -                    const std::string &features, twlite::FontMetrics &out) override {
@@ -4458,53 +4400,28 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    // Metrics into out[7]: ascent, descent, height, x-height, zero width, and the em box Java does not read (0, 0).
 +    int create_font(const std::string &families, float size, int weight, bool italic, const std::string &features,
 +                    float *out) {
-         auto *e = env();
-         auto text = bytes(e, families);
-         // OpenType features as `tag=value` pairs (`tnum=1,zero=1`), empty for the font's defaults.
-@@ -480,10 +214,12 @@
-         jfloat data[6] = {};
-         e->GetFloatArrayRegion(values, 0, 6, data);
-         e->DeleteLocalRef(values);
+@@ -483,1 +217,3 @@
 -        out = {data[1], data[2], data[3], data[4], data[5]};
 +        for (int i = 0; i < 5; i++)
 +            out[i] = data[i + 1];
 +        out[5] = out[6] = 0;
-         return int(data[0]);
-     }
+@@ -486,1 +222,1 @@
 -    void delete_font(int id) override {
 +    void delete_font(int id) {
-         auto *e = env();
-         e->CallVoidMethod(object_, delete_, id);
-         // Called from document destructors: never let an exception escape.
-@@ -492,7 +228,7 @@
-             e->ExceptionClear();
-         }
-     }
+@@ -495,1 +231,1 @@
 -    float text_width(int id, const std::string &value) override {
 +    float text_width(int id, const std::string &value) {
-         auto *e = env();
-         auto text = bytes(e, value);
-         float result = e->CallFloatMethod(object_, width_, id, text);
-@@ -500,10 +236,12 @@
-         check(e);
-         return result;
-     }
+@@ -503,1 +239,1 @@
 -    bool load_image(int id, const std::string &url, float &w, float &h) override {
 +    bool load_image(int id, const std::string &url, float &w, float &h) {
-         // The backend loads data: URLs only; with the validator in front no other may come here.
+@@ -505,2 +241,4 @@
 -        if (attackScan && url.rfind("data:", 0) != 0)
 -            signal(10, "renderer asked for " + url.substr(0, 160));
 +        if (attackScan && url.rfind("data:", 0) != 0) {
 +            std::string leak = "renderer asked for " + url.substr(0, 160);
 +            signal(10, reinterpret_cast<const uint8_t *>(leak.data()), leak.size());
 +        }
-         auto *e = env();
-         auto text = bytes(e, url);
-         auto values = static_cast<jfloatArray>(e->CallObjectMethod(object_, image_, id, text));
-@@ -518,47 +256,20 @@
-         h = data[1];
-         return w > 0 && h > 0;
-     }
+@@ -521,31 +259,4 @@
 -    std::string intl(const std::string &request) {
 -        auto *e = env();
 -        auto text = bytes(e, request);
@@ -4540,43 +4457,23 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    void canvas_run(int id, int w, int h, const uint8_t *words, size_t size) {
 +        auto *e = env();
 +        auto data = e->NewIntArray(jsize(size / 4));
-         if (!data) {
-             check(e);
-             return;
-         }
+@@ -556,1 +267,1 @@
 -        e->SetIntArrayRegion(data, 0, jsize(canvasWords_.size()), canvasWords_.data());
 +        e->SetIntArrayRegion(data, 0, jsize(size / 4), reinterpret_cast<const jint *>(words));
-         e->CallVoidMethod(object_, canvas_run_, id, w, h, data);
-         e->DeleteLocalRef(data);
-         check(e);
-     }
+@@ -561,1 +272,1 @@
 -    bool canvas_read(int id, int x, int y, int w, int h, std::vector<uint8_t> &rgba) override {
 +    bool canvas_read(int id, int x, int y, int w, int h, uint8_t *rgba) {
-         auto *e = env();
-         auto data = static_cast<jbyteArray>(e->CallObjectMethod(object_, canvas_read_, id, x, y, w, h));
-         check(e);
-@@ -566,14 +277,12 @@
-             return false;
-         size_t size = e->GetArrayLength(data);
-         bool ok = w > 0 && h > 0 && size == size_t(w) * size_t(h) * 4;
+@@ -569,4 +280,2 @@
 -        if (ok) {
 -            rgba.resize(size);
 -            e->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte *>(rgba.data()));
 -        }
 +        if (ok)
 +            e->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte *>(rgba));
-         e->DeleteLocalRef(data);
-         return ok;
-     }
+@@ -576,1 +285,1 @@
 -    void canvas_release(int id) override {
 +    void canvas_release(int id) {
-         auto *e = env();
-         e->CallVoidMethod(object_, canvas_release_, id);
-         // Called while the document is torn down: never let an exception escape.
-@@ -582,624 +291,103 @@
-             e->ExceptionClear();
-         }
-     }
+@@ -585,4 +294,18 @@
 -    // The text the widget made selectable (Renderer::selectable_text_json), before the frame it belongs to.
 -    void selectable_text(const std::string &runs) {
 -        auto *e = env();
@@ -4599,21 +4496,14 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    void selectable_text(const uint8_t *data, size_t size) {
 +        auto *e = env();
 +        auto text = bytes(e, data, size);
-         e->CallVoidMethod(object_, text_, text);
-         e->DeleteLocalRef(text);
-         check(e);
-     }
-     // A layer's content, recorded by the backend before the frame that names it.
+@@ -594,3 +317,3 @@
 -    void layer(int index, int version, const std::string &list) {
 -        auto *e = env();
 -        auto text = bytes(e, list);
 +    void layer(int index, int version, const uint8_t *data, size_t size) {
 +        auto *e = env();
 +        auto text = bytes(e, data, size);
-         e->CallVoidMethod(object_, layer_, index, version, text);
-         e->DeleteLocalRef(text);
-         check(e);
-     }
+@@ -601,7 +324,6 @@
 -    void record(const std::string &list, const std::string &composition, double clock, int w, int h, float dpr,
 -                const twlite::BuildStats &stats) {
 -        auto *e = env();
@@ -4627,10 +4517,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +        auto text = bytes(e, list, list_size);
 +        auto layers = bytes(e, composition, composition_size);
 +        e->CallVoidMethod(object_, record_, text, layers, clock, w, h, dpr, float(parse_ms), passes, builds);
-         e->DeleteLocalRef(text);
-         e->DeleteLocalRef(layers);
-         check(e);
-     }
+@@ -612,2 +334,13 @@
 -
 -  private:
 +    // Android ICU through Java; empty when it cannot answer (API < 24, ListFormatter < 26).
@@ -4646,12 +4533,9 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +        return value;
 +    }
 +
-     jobject object_;
+@@ -615,1 +347,0 @@
 -    std::vector<jint> canvasWords_;
-     jmethodID font_, delete_, width_, image_, record_, signal_, state_, intl_, canvas_run_, canvas_read_, canvas_release_, text_,
-         layer_;
- };
- 
+@@ -620,17 +352,22 @@
 -// Android ICU through Java; what it cannot answer (API < 24, ListFormatter < 26) the engine's own
 -// BasicIntl formats, English-style, rather than leaving the widget without a value.
 -class AndroidIntl final : public twidget::IntlProvider {
@@ -4691,7 +4575,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +        return int32_t(local.tm_gmtoff);
 +    },
 +    [](uint8_t *out, size_t size) { arc4random_buf(out, size); },
- };
+@@ -638,528 +374,0 @@
 -
 -class AndroidRenderer final : public twidget::Renderer {
 -  public:
@@ -5220,14 +5104,12 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 -        value = twidget::SandboxResources::fromDirectory(path);
 -    return value;
 -}
- } // namespace
- 
+@@ -1168,2 +377,2 @@
 -// The bundles as bytes under `key`, which create then takes as its directory: the isolated process
 -// (WidgetEngineService) reads them from the APK's assets and has no files of its own to put them in.
 +// The bundles as bytes under `key`, which create then names: the isolated process (WidgetEngineService) reads them from
 +// the APK's assets and has no files of its own to put them in.
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_registerResources(
-     JNIEnv *e, jclass, jbyteArray key, jbyteArray sandbox, jbyteArray validator, jbyteArray renderer) {
+@@ -1172,13 +381,6 @@
 -    // No bytecode (the `.qbc` bundles are QuickJS's): Nova compiles each bundle once a process.
 -    auto value = std::make_shared<twidget::SandboxResources>();
 -    value->sandboxBundle = bytes(e, sandbox);
@@ -5247,7 +5129,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +
 +// A process kept ready for a widget makes the widget-independent half of its validator now; the next session of these
 +// bundles takes it.
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_prepare(JNIEnv *e, jclass,
+@@ -1186,17 +388,3 @@
 -                                                                                               jbyteArray path) {
 -    try {
 -        twidget::TrustedValidator::prepare(resources(bytes(e, path)), twidget::quickjsDefaultBackend());
@@ -5268,15 +5150,9 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +                                                                                               jbyteArray key) {
 +    auto value = bytes(e, key);
 +    tws_prepare(view(value));
- }
- 
- extern "C" JNIEXPORT jlong JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_create(
-@@ -1220,405 +408,148 @@
-                 setpriority(PRIO_PROCESS, 0, before);
-         }
-     } priority;
+@@ -1222,0 +411,1 @@
 +    std::shared_ptr<AndroidBackend> owner;
-     try {
+@@ -1224,225 +413,1 @@
 -        auto session = std::make_shared<Session>();
 -        session->backend = std::make_shared<AndroidBackend>(e, backend);
 -        twidget::WidgetHostOptions options;
@@ -5503,12 +5379,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 -        session->host->start();
 -        return id;
 +        owner = std::make_shared<AndroidBackend>(e, backend);
-     } catch (const std::exception &error) {
-         jclass type = e->FindClass("java/lang/IllegalStateException");
-         e->ThrowNew(type, error.what());
-         e->DeleteLocalRef(type);
-         return 0;
-     }
+@@ -1455,5 +420,26 @@
 -}
 -extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_destroy(JNIEnv *,
 -                                                                                              jclass,
@@ -5540,7 +5411,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +        return 0;
 +    }
 +#ifdef WIDGET_SANDBOX_TESTING
-     {
+@@ -1461,8 +447,12 @@
 -        std::lock_guard lock(registryMutex);
 -        auto it = sessions.find(id);
 -        if (it == sessions.end())
@@ -5561,9 +5432,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    std::lock_guard lock(backendsMutex);
 +    backends.erase(id);
 +#endif
- }
- extern "C" JNIEXPORT void JNICALL
- Java_org_telegram_utils_twidget_WidgetSandboxNative_visible(JNIEnv *, jclass, jlong id, jboolean visible) {
+@@ -1472,6 +462,3 @@
 -    auto s = get(id);
 -    if (s)
 -        s->input([owner = s.get(), visible](auto &) { owner->host->setVisible(visible); });
@@ -5573,7 +5442,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    tws_visible(id, visible ? 1 : 0);
 +}
 +extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_theme(JNIEnv *e, jclass, jlong id,
-                                                                                             jbyteArray theme) {
+@@ -1479,6 +466,5 @@
 -    auto s = get(id);
 -    if (s)
 -        s->input([owner = s.get(), value = parseTheme(bytes(e, theme))](auto &) { owner->host->setTheme(value); });
@@ -5585,7 +5454,7 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +}
 +// What the client draws over the widget changed with the bubble's layout (docs/sdk-v1.md §2.17): the content inset, or
 +// on a profile page {"content":{…},"device":{…},"viewportHeight":h}. Never per frame.
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_safeArea(JNIEnv *e, jclass,
+@@ -1486,24 +472,3 @@
 -                                                                                               jlong id,
 -                                                                                               jbyteArray area) {
 -    auto s = get(id);
@@ -5613,12 +5482,11 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +                                                                                               jlong id, jbyteArray area) {
 +    auto value = bytes(e, area);
 +    tws_safe_area(id, view(value));
- }
- // The widget's state changed (updateMessageWidgetData, a polled public_data): the full state, `data` of the sdk JSON.
+@@ -1512,2 +477,1 @@
 -extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_data(JNIEnv *e, jclass,
 -                                                                                           jlong id,
 +extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_data(JNIEnv *e, jclass, jlong id,
-                                                                                            jbyteArray data) {
+@@ -1515,6 +479,2 @@
 -    auto s = get(id);
 -    if (!s)
 -        return;
@@ -5627,14 +5495,12 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 -        s->input([owner = s.get(), state = parseData(*value)](auto &) { owner->host->setData(state); });
 +    auto value = bytes(e, data);
 +    tws_data(id, view(value));
- }
- // The client's answer to request or wallet call `request` (signal 12, 19): `failure` 0 answered (`result`, null for
+@@ -1523,2 +483,2 @@
 -// none), 1 timeout, 2 rate limited, 3 failed; a wallet call's also 4 rejected (the user declined), 5 bad request (the
 -// wallet refused it). Once; an unknown or answered id is ignored.
 +// none), 1 timeout, 2 rate limited, 3 failed; a wallet call's also 4 rejected, 5 bad request. Once; an unknown or
 +// answered id is ignored.
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_answerRequest(
-     JNIEnv *e, jclass, jlong id, jlong request, jint failure, jbyteArray result) {
+@@ -1527,25 +487,4 @@
 -    auto s = get(id);
 -    if (!s)
 -        return;
@@ -5664,14 +5530,12 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    tws_answer(id, request, failure, view(value), result ? 1 : 0);
 +}
 +extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_width(JNIEnv *, jclass, jlong id,
-                                                                                             jfloat width) {
+@@ -1553,3 +492,1 @@
 -    auto s = get(id);
 -    if (s)
 -        s->input([width](auto &r) { r.setWidth(width); });
 +    tws_width(id, width);
- }
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_tick(
-     JNIEnv *, jclass, jlong id, jfloat ms, jboolean frame, jboolean animate, jboolean paint) {
+@@ -1559,10 +496,4 @@
 -    auto s = get(id);
 -    if (s)
 -        s->input([=](auto &r) { r.tick(ms, frame, animate, paint); });
@@ -5686,17 +5550,12 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +}
 +extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_repaint(JNIEnv *, jclass, jlong id) {
 +    tws_repaint(id);
- }
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_touch(
-     JNIEnv *, jclass, jlong id, jint action, jfloat x, jfloat y, jint pointer, jboolean primary, jboolean mouse,
-     jint modifiers, jint button) {
+@@ -1573,3 +504,1 @@
 -    auto s = get(id);
 -    if (s)
 -        s->input([=](auto &r) { r.touch(action, x, y, pointer, primary, mouse, modifiers, button); });
 +    tws_touch(id, action, x, y, pointer, primary ? 1 : 0, mouse ? 1 : 0, modifiers, button);
- }
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_hover(
-     JNIEnv *, jclass, jlong id, jint action, jfloat x, jfloat y, jint modifiers) {
+@@ -1579,4 +508,3 @@
 -    auto s = get(id);
 -    if (s)
 -        s->input([=](auto &r) { r.hover(action, x, y, modifiers); });
@@ -5704,16 +5563,14 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    tws_hover(id, action, x, y, modifiers);
 +}
 +// Debug: the conformance runner (WidgetConformanceRunner) reads each widget's `data-conformance` verdict.
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_conformance(JNIEnv *, jclass,
-                                                                                                   jboolean enabled) {
+@@ -1585,3 +513,3 @@
 -    conformanceReports = enabled;
 -}
 -
 +    tws_set_conformance(enabled ? 1 : 0);
 +}
 +// Debug (the stress kit's measure pass): limits every new session takes instead of the defaults, as JSON.
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_limits(JNIEnv *e, jclass,
-                                                                                               jbyteArray json) {
+@@ -1590,4 +518,3 @@
 -    std::lock_guard lock(limitsMutex);
 -    limitsOverride = json ? bytes(e, json) : std::string();
 -}
@@ -5721,15 +5578,9 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    auto value = json ? bytes(e, json) : std::string();
 +    tws_set_limits(view(value));
 +}
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_attackScan(JNIEnv *, jclass,
-                                                                                                  jboolean enabled) {
-     attackScan = enabled;
+@@ -1596,0 +524,1 @@
 +    tws_set_attack_scan(enabled ? 1 : 0);
- }
- 
- #ifdef WIDGET_SANDBOX_TESTING
- extern "C" JNIEXPORT jobject JNICALL
- Java_org_telegram_ui_Components_WidgetSandboxTestNative_backend(JNIEnv *e, jclass, jlong id) {
+@@ -1602,5 +530,6 @@
 -    auto s = get(id);
 -    return s && !s->closing ? s->backend->test_object(e) : nullptr;
 -}
@@ -5741,35 +5592,24 @@ diff --git a/TMessagesProj/jni/twidget/twidget-bridge.cpp b/TMessagesProj/jni/tw
 +    return backend ? backend->test_object(e) : nullptr;
 +}
 +// Host harness only; Android release builds expose no arbitrary JS evaluation API.
- extern "C" JNIEXPORT jbyteArray JNICALL
- Java_org_telegram_ui_Components_WidgetSandboxTestNative_probe(JNIEnv *e, jclass, jlong id, jbyteArray code) {
+@@ -1609,2 +538,4 @@
 -    auto s = get(id);
 -    return bytes(e, s && !s->closing ? s->host->probe(bytes(e, code)) : "closed");
 +    auto value = bytes(e, code);
 +    std::string answer;
 +    tws_probe(id, view(value), stringSink(answer));
 +    return bytes(e, answer);
- }
- extern "C" JNIEXPORT jint JNICALL
- Java_org_telegram_ui_Components_WidgetSandboxTestNative_liveSessions(JNIEnv *, jclass) {
+@@ -1614,2 +545,1 @@
 -    std::lock_guard lock(registryMutex);
 -    return sessions.size();
 +    return tws_live_sessions();
- }
- #endif
- 
- extern "C" bool registerTwidgetNatives(JNIEnv *e) {
-     if (!e || e->GetJavaVM(&vm) != JNI_OK)
-         return false;
+@@ -1621,0 +552,1 @@
 +    tws_init(&platform);
-     jclass type = e->FindClass("org/telegram/utils/twidget/WidgetSandboxNative");
-     if (!type)
-         return false;
 
 diff --git a/TMessagesProj/jni/twidget/twidget-client.cpp b/TMessagesProj/jni/twidget/twidget-client.cpp
 --- 
 +++ 
-@@ -1,11 +1,10 @@
+@@ -1,5 +1,5 @@
 -// What the client process needs of the widget engine's code, compiled into the client library (libtmessages) so the
 -// client never loads libtwidget.so: that library, the JavaScript engine and the renderer, is mapped only into the isolated engine
 -// process (WidgetEngineService) and the debug runners' in-process engine. Two pieces, neither of which reads widget
@@ -5780,25 +5620,19 @@ diff --git a/TMessagesProj/jni/twidget/twidget-client.cpp b/TMessagesProj/jni/tw
 +// debug runners' in-process engine. Two pieces, neither of which reads widget code: widget-sandbox's gesture policy and
 +// twidget's CPU filter pass, both in Rust (jni/twidget/client, in the client's libtgrust.a; twidget_client.h); and the
 +// file gate's stat (WidgetFileGate), for the engine process, which looks at no path itself. This file is the JNI.
- // Java: org.telegram.utils.twidget.WidgetClientNative, resolved by name (Java_* is exported, exports.map).
+@@ -7,2 +7,1 @@
 -#include "filters.h"
 -#include "twidget/gesture_policy.h"
 +#include "twidget_client.h"
- 
- #include <android/bitmap.h>
- #include <fcntl.h>
-@@ -17,149 +16,82 @@
- #include <cerrno>
- 
- #include <cstdint>
+@@ -20,2 +18,0 @@
 -#include <optional>
 -#include <vector>
- 
+@@ -23,4 +19,0 @@
 -// widget-sandbox's gesture policy (twidget/gesture_policy.h) for the chat's recognizers over a widget
 -// (WidgetGestureArbiter): one arbiter per player, on the UI thread. A verdict crosses as bits: owner (0-1),
 -// gesture (2-4), cancel (5), the bubble's action + 1 (6-8), the widget's event + 1 (9-10), edge (11); -1 for
 -// no press.
- namespace {
+@@ -28,24 +20,0 @@
 -jint verdictBits(const twidget::GestureVerdict &v) {
 -    return jint(int(v.owner) | int(v.gesture) << 2 | (v.cancel ? 1 : 0) << 5 | (v.action ? int(*v.action) + 1 : 0) << 6 |
 -                (v.event ? int(*v.event) + 1 : 0) << 9 | (v.edge ? 1 : 0) << 11);
@@ -5823,27 +5657,19 @@ diff --git a/TMessagesProj/jni/twidget/twidget-client.cpp b/TMessagesProj/jni/tw
 -    }
 -}
 -
- // The most pixels the CPU pass takes: it works in three float copies of the bitmap, 48 bytes a pixel. The painter
- // sends at most half of this (WidgetSandboxPainter MAX_CPU_FILTER_PIXELS, with rounding to spare).
- constexpr uint64_t kMaxFilterPixels = 8u * 1024 * 1024;
+@@ -54,0 +24,2 @@
 +// No more steps than a display list's filter has (WidgetDisplayList MAX_FILTERS).
 +constexpr jsize kMaxFilterSteps = 64;
- } // namespace
- 
+@@ -56,0 +28,2 @@
 +// The gesture arbiter for the chat's recognizers over a widget (WidgetGestureArbiter): one per player, on the UI
 +// thread, by its id; the verdict's bits as twidget_client.h has them.
- extern "C" JNIEXPORT jlong JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_arbiterCreate(JNIEnv *, jclass) {
+@@ -58,1 +31,1 @@
 -    return guarded(jlong(0), [] { return reinterpret_cast<jlong>(new twidget::GestureArbiter()); });
 +    return twc_arbiter_create();
- }
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_arbiterDestroy(JNIEnv *, jclass,
-                                                                                                     jlong h) {
+@@ -62,1 +35,1 @@
 -    delete arbiterOf(h);
 +    twc_arbiter_destroy(h);
- }
- extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_arbiterDown(
-     JNIEnv *, jclass, jlong h, jdouble t, jdouble x, jdouble y, jboolean claimX, jboolean claimY, jboolean hold,
-     jboolean mouse, jint button) {
+@@ -67,9 +40,1 @@
 -    if (!h)
 -        return -1;
 -    twidget::WidgetGestureClaim claim;
@@ -5854,40 +5680,27 @@ diff --git a/TMessagesProj/jni/twidget/twidget-client.cpp b/TMessagesProj/jni/tw
 -        return verdictBits(arbiterOf(h)->down(t, x, y, claim, mouse ? twidget::PointerKind::Mouse : twidget::PointerKind::Touch, button));
 -    });
 +    return twc_arbiter_down(h, t, x, y, claimX, claimY, hold, mouse, button);
- }
- extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_arbiterMove(JNIEnv *, jclass,
-                                                                                                  jlong h, jdouble t,
-                                                                                                  jdouble x, jdouble y) {
+@@ -80,3 +45,1 @@
 -    if (!h)
 -        return -1;
 -    return guarded(jint(-1), [&] { return verdictBits(arbiterOf(h)->move(t, x, y)); });
 +    return twc_arbiter_move(h, t, x, y);
- }
- extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_arbiterTick(JNIEnv *, jclass,
-                                                                                                  jlong h, jdouble t) {
+@@ -86,3 +49,1 @@
 -    if (!h)
 -        return -1;
 -    return guarded(jint(-1), [&] { return verdictBits(arbiterOf(h)->tick(t)); });
 +    return twc_arbiter_tick(h, t);
- }
- extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_arbiterUp(JNIEnv *, jclass,
-                                                                                                jlong h, jdouble t,
-                                                                                                jdouble x, jdouble y) {
+@@ -93,3 +54,1 @@
 -    if (!h)
 -        return -1;
 -    return guarded(jint(-1), [&] { return verdictBits(arbiterOf(h)->up(t, x, y)); });
 +    return twc_arbiter_up(h, t, x, y);
- }
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_arbiterCancel(JNIEnv *, jclass,
-                                                                                                    jlong h) {
+@@ -99,3 +58,1 @@
 -    if (!h)
 -        return;
 -    guarded([&] { arbiterOf(h)->cancel(); });
 +    twc_arbiter_cancel(h);
- }
- extern "C" JNIEXPORT jdouble JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_arbiterHoldDeadline(JNIEnv *,
-                                                                                                            jclass,
-                                                                                                            jlong h) {
+@@ -106,6 +63,1 @@
 -    if (!h)
 -        return -1;
 -    return guarded(jdouble(-1), [&]() -> jdouble {
@@ -5895,25 +5708,17 @@ diff --git a/TMessagesProj/jni/twidget/twidget-client.cpp b/TMessagesProj/jni/tw
 -        return deadline ? *deadline : -1;
 -    });
 +    return twc_arbiter_hold_deadline(h);
- }
- 
- // CSS filters where RenderEffect is missing (before API 31) or the canvas is a bitmap's: a FilterPush's filters
+@@ -115,2 +67,3 @@
 -// (display_list.h's Filter: kind, amount, x, y, ARGB, as parallel arrays of one length) over an ARGB_8888 bitmap's
 -// premultiplied pixels, in place. `scale`: the bitmap's px per CSS px.
 +// (kind, amount, x, y, ARGB as parallel arrays of one length) over an ARGB_8888 bitmap's premultiplied pixels, in
 +// place. `scale`: the bitmap's px per CSS px. Out of memory for the pass leaves the pixels as they were: the content
 +// is drawn unfiltered.
- extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetClientNative_filterPixels(
-     JNIEnv *e, jclass, jobject bitmap, jintArray kinds, jfloatArray amounts, jfloatArray xs, jfloatArray ys,
-     jintArray colors, jfloat scale) {
-     if (!bitmap || !kinds || !amounts || !xs || !ys || !colors)
-         return;
-     jsize n = e->GetArrayLength(kinds);
+@@ -123,2 +76,1 @@
 -    // No more steps than a display list's filter has (WidgetDisplayList MAX_FILTERS).
 -    if (n <= 0 || n > 64 || e->GetArrayLength(amounts) != n || e->GetArrayLength(xs) != n ||
 +    if (n <= 0 || n > kMaxFilterSteps || e->GetArrayLength(amounts) != n || e->GetArrayLength(xs) != n ||
-         e->GetArrayLength(ys) != n || e->GetArrayLength(colors) != n)
-         return;
+@@ -127,23 +79,7 @@
 -    twlite::Filters steps;
 -    bool read = guarded(false, [&] {
 -        std::vector<jint> kind(n), color(n);
@@ -5944,14 +5749,10 @@ diff --git a/TMessagesProj/jni/twidget/twidget-client.cpp b/TMessagesProj/jni/tw
 +    e->GetFloatArrayRegion(amounts, 0, n, amount);
 +    e->GetFloatArrayRegion(xs, 0, n, x);
 +    e->GetFloatArrayRegion(ys, 0, n, y);
-     AndroidBitmapInfo info;
-     void *pixels = nullptr;
+@@ -152,1 +88,1 @@
 -    if (!read || steps.empty() || AndroidBitmap_getInfo(e, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
 +    if (AndroidBitmap_getInfo(e, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
-         info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || uint64_t(info.width) * info.height > kMaxFilterPixels)
-         return;
-     if (AndroidBitmap_lockPixels(e, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS)
-         return;
+@@ -157,6 +93,2 @@
 -    // Out of memory in the pass leaves the pixels as they were (it writes them back at its end): the content is
 -    // drawn unfiltered, and the lock is given back either way.
 -    guarded([&] {
@@ -5960,37 +5761,21 @@ diff --git a/TMessagesProj/jni/twidget/twidget-client.cpp b/TMessagesProj/jni/tw
 -    });
 +    twc_filter_pixels(static_cast<uint8_t *>(pixels), int32_t(info.width), int32_t(info.height), info.stride, kind,
 +                      amount, x, y, color, size_t(n), scale);
-     AndroidBitmap_unlockPixels(e, bitmap);
- }
- 
 
 diff --git a/TMessagesProj/jni/twidget/twidget-onload.cpp b/TMessagesProj/jni/twidget/twidget-onload.cpp
 --- 
 +++ 
-@@ -1,6 +1,6 @@
- // libtwidget.so: the widget engine on its own. The isolated engine process (WidgetEngineService) loads nothing else;
- // the client never loads it, but for the private builds' in-process engine of the debug runners (its filters and
+@@ -3,1 +3,1 @@
 -// gesture arbiter are in the client library, twidget-client.cpp).
 +// gesture arbiter are the client's: twidget-client.cpp over jni/twidget/client in libtgrust.a).
- #include "twidget-bridge.h"
- 
- extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
 
 diff --git a/TMessagesProj/jni/twidget/twidget-seccomp.cpp b/TMessagesProj/jni/twidget/twidget-seccomp.cpp
 --- 
 +++ 
-@@ -1,6 +1,6 @@
- // The widget engine process's own seccomp-bpf filter (WidgetEngineService#filter, before the first session), on top of
- // SELinux isolated_app and the zygote's app filter: code that escapes the JavaScript engine or the renderer should find
+@@ -3,1 +3,1 @@
 -// the client's binder (WidgetGate on its side) as its only way out, no way to start programs, processes or threads,
 +// the client's binder (WidgetGate on its side) as its only way out, no way to start programs or processes,
- // no file to write or create (from Android 10 none to open but the fonts the client's file gate hands over: the file
- // broker below), no executable memory, and as little of the kernel's attack surface as possible.
- //
-@@ -8,13 +8,13 @@
- // processes call once the filter is on, found by tracing every call they made (the conformance set, the attack corpus,
- // the stress kit, the hostile client, the pool and boot runners, on QuickJS and on Nova, on Android 6, 9, 13 and 16),
- // and checked by running the same with the filter enforcing: a call refused in a way ART does not survive is on it.
+@@ -11,7 +11,7 @@
 -// What can be done before the filter is: the process's threads are started (a process of one widget's; one that runs
 -// every widget keeps starting them), the bundles read, the time zone loaded, the log connected. ENOSYS, not
 -// a kill, for what is not on the list: a call some vendor's library makes elsewhere should fail the way it fails on an
@@ -6005,22 +5790,10 @@ diff --git a/TMessagesProj/jni/twidget/twidget-seccomp.cpp b/TMessagesProj/jni/t
 +// not take the widget down. Calls refused on purpose are named on the list too (REFUSE), so that the audit log reads;
 +// some are allowed only before Android 10 (OLD), in private builds (LOGS: the log is a way out that is not the
 +// client's) or in a process that starts threads (THREADS).
- //
- // Stricter rules. The calls nothing in an app process makes and exploits do (KILL) end the process, which the client
- // restarts. Process creation and exec are refused (EPERM). A few calls the engine has no use for but a system library
-@@ -286,7 +286,7 @@
-     REFUSE,   // not needed, named for the log: ENOSYS, as any call not on the list
-     OLD,      // what the process needs before Android 10 (ALLOW there, REFUSE from 10)
-     LOGS,     // the log (liblog's writes to logd): ALLOW in private builds, REFUSE in releases
+@@ -289,1 +289,1 @@
 -    THREADS,  // a process that starts threads after the filter (one that runs every widget): ALLOW there only
 +    THREADS,  // a process that starts threads after the filter (every engine process): ALLOW there only
-     ALLOW,    // what the process needs
- };
- 
-@@ -1171,10 +1171,21 @@
-     return result;
- }
- 
+@@ -1173,0 +1174,11 @@
 +// A descriptor's status as bionic's struct stat. The 32-bit ABIs' struct stat is the kernel's stat64, filled by fstat64:
 +// their old fstat fills another struct, and the zygote's app filter traps it (a SIGSYS that is not ours, the end of
 +// the process).
@@ -6032,39 +5805,19 @@ diff --git a/TMessagesProj/jni/twidget/twidget-seccomp.cpp b/TMessagesProj/jni/t
 +#endif
 +}
 +
- // statx of a descriptor (an empty path with AT_EMPTY_PATH), from its fstat: no path, no broker.
- long statxOfDescriptor(int fd, void *buffer) {
-     struct stat st = {};
+@@ -1177,1 +1188,1 @@
 -    if (syscall(__NR_fstat, fd, &st) != 0) return -errno;
 +    if (long error = statOfDescriptor(fd, &st)) return error;
-     struct statx sx = {};
-     sx.stx_mask = STATX_BASIC_STATS;
-     sx.stx_blksize = static_cast<uint32_t>(st.st_blksize);
-@@ -1205,7 +1216,7 @@
-     if (nr == __NR_fstatat64) {
- #endif
-         const char *path = reinterpret_cast<const char *>(a[1]);
+@@ -1208,1 +1219,1 @@
 -        if (path && !path[0] && (a[3] & AT_EMPTY_PATH)) return syscall(__NR_fstat, a[0], reinterpret_cast<void *>(a[2])) == 0 ? 0 : -errno;
 +        if (path && !path[0] && (a[3] & AT_EMPTY_PATH)) return statOfDescriptor(static_cast<int>(a[0]), reinterpret_cast<struct stat *>(a[2]));
-         return call(STAT, path, static_cast<int32_t>(a[3]), STAT_STAT, 0, reinterpret_cast<void *>(a[2]), sizeof(struct stat));
-     }
-     if (nr == __NR_statx) {
-@@ -1492,7 +1503,8 @@
-     p.ifEqual(__NR_clone3, SECCOMP_RET_ERRNO | ENOSYS);
- #endif
-     if (threads) {
+@@ -1495,1 +1506,2 @@
 -        // A process that runs every widget starts their threads as they come. clone: bionic's thread, its exact flags
 +        // Threads start as they come: a widget's, and the framework's own (vendor hooks start them per binder request).
 +        // clone: bionic's thread, its exact flags
-         // and no bits above them (the kernel reads the low word; 32-bit ABIs have no high word).
- #if defined(__LP64__)
-         p.op(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 7);  // past the 7 instructions below
-@@ -1802,10 +1814,16 @@
-         expect("gettid", syscall(__NR_gettid) > 0);
-         expect("getuid", syscall(__NR_getuid) >= 0);
-         timespec now = {};
+@@ -1804,0 +1817,1 @@
 +        expect("clock_gettime", syscall(__NR_clock_gettime, CLOCK_MONOTONIC, &now) == 0);
- #ifdef __NR_clock_gettime64
+@@ -1806,3 +1819,8 @@
 -        expect("clock_gettime64", syscall(__NR_clock_gettime64, CLOCK_MONOTONIC, &now) == 0);
 -#else
 -        expect("clock_gettime", syscall(__NR_clock_gettime, CLOCK_MONOTONIC, &now) == 0);
@@ -6076,24 +5829,15 @@ diff --git a/TMessagesProj/jni/twidget/twidget-seccomp.cpp b/TMessagesProj/jni/t
 +        long gotTime = syscall(__NR_clock_gettime64, CLOCK_MONOTONIC, &now64);
 +        if (gotTime < 0 && errno == ENOSYS) works++;
 +        else expect("clock_gettime64", gotTime == 0);
- #endif
-         timespec zero = {};
-         expect("nanosleep", syscall(__NR_nanosleep, &zero, nullptr) == 0);
-@@ -1832,8 +1850,13 @@
-                     expect("fstatat", fstatat(AT_FDCWD, path, &byPath, 0) == 0 && byPath.st_ino == st.st_ino);
-                     struct statx sx = {};
-                     expect("statx", syscall(__NR_statx, AT_FDCWD, path, 0, STATX_BASIC_STATS, &sx) == 0 && sx.stx_ino == st.st_ino);
+@@ -1834,0 +1853,2 @@
 +                    // A descriptor's status by an empty path: answered in the handler, not by the broker.
 +                    sx = {};
-                     expect("statx(AT_EMPTY_PATH)", syscall(__NR_statx, file, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &sx) == 0
+@@ -1836,1 +1856,4 @@
 -                            && sx.stx_size == static_cast<uint64_t>(st.st_size));
 +                            && sx.stx_size == static_cast<uint64_t>(st.st_size) && sx.stx_ino == st.st_ino);
 +                    struct stat byDescriptor = {};
 +                    expect("fstatat(AT_EMPTY_PATH)", fstatat(file, "", &byDescriptor, AT_EMPTY_PATH) == 0
 +                            && byDescriptor.st_ino == st.st_ino && byDescriptor.st_size == st.st_size);
-                 }
-                 expect("close", syscall(__NR_close, file) == 0);
-             }
 
 diff --git a/TMessagesProj/jni/twidget/twidget.cmake b/TMessagesProj/jni/twidget/twidget.cmake
 # Patch unavailable from source; see source.json for status.
@@ -6206,39 +5950,18 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DebugSettingsActivity.j
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java
 --- 
 +++ 
-@@ -33,6 +33,7 @@
- public final class DictationAsr {
- 
-     private static final String VAD_FILE = "silero_vad.onnx";
+@@ -35,0 +36,1 @@
 +    private static final String PAR_FILE = "tinypar.tpar"; // tinyasr 8: paragraphs of long transcriptions (~700 KB)
-     private static final long VAD_BYTES = 2_300_000L; // until the server says (gzipped: less)
-     private static final long UPDATE_CHECK_PERIOD = 24 * 60 * 60 * 1000L;
- 
-@@ -46,7 +47,10 @@
-         public volatile long bytes; // as downloaded (gzipped)
- 
-         private volatile long handle;
+@@ -49,1 +50,4 @@
 -        private int users;                                     // sessions / transcriptions running on `handle`
 +        private long paraHandle; // a second copy with tinypar, for voice messages alone (see acquireParagraphs); under `this`
 +        private boolean paraFailed; // the copy with tinypar couldn't load: not tried again until the files change
 +        private final Object paraLoading = new Object();
 +        private int users;                                     // sessions / transcriptions running on `handle` / `paraHandle`
-         private final ArrayList<Long> retired = new ArrayList<>(); // replaced handles still in use
-         private boolean loadStarted, downloading;
-         private volatile float progress;
-@@ -161,7 +165,7 @@
-         final ArrayList<TLRPC.TL_transcriptionModel> list = DictationModels.cachedList();
-         if (list != null) {
-             for (TLRPC.TL_transcriptionModel e : list) {
+@@ -164,1 +168,1 @@
 -                if (e.languages.isEmpty() || e.languages.contains(DictationModels.LID) || e.languages.contains(DictationModels.VAD)) continue;
 +                if (!DictationModels.isModel(e)) continue;
-                 final String[] tags = e.languages.toArray(new String[0]);
-                 String[] name = tags; // a downloaded file with these codes keeps its name (order)
-                 for (String[] l : local) {
-@@ -359,6 +363,20 @@
-         prefs().edit().putBoolean("asr_auto", on).apply();
-     }
- 
+@@ -361,0 +366,14 @@
 +    /** The speech settings' "Divide into paragraphs" (on by default): on-device transcriptions of voice messages longer than
 +     *  300 characters, and dictations once they stop, come in paragraphs, tinypar's ("\n" / "\n\n" words). They run on a
 +     *  copy of the model loaded with tinypar ({@link #acquireParagraphs}); captions (calls, stories) keep the plain one. */
@@ -6253,78 +5976,30 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.
 +        if (!on) dropParagraphs();
 +    }
 +
-     /** Betas, for debugging (the speech settings' "Show Detected Languages", off by default): a dictation shows
-      *  tinylid's last verdict — its top languages, how sure, and how much speech it heard — above its buttons. */
-     public static boolean isShowDetected() {
-@@ -650,7 +668,8 @@
-         if (m == null || !isDownloaded(m)) return false;
-         final ArrayList<TLRPC.TL_transcriptionModel> list = DictationModels.cachedList();
-         return DictationModels.hasUpdate(DictationModels.find(list, m.tags), new File(dir(), m.file()))
+@@ -653,1 +671,2 @@
 -            || DictationModels.hasUpdate(DictationModels.find(list, DictationModels.VAD), new File(dir(), VAD_FILE));
 +            || DictationModels.hasUpdate(DictationModels.find(list, DictationModels.VAD), new File(dir(), VAD_FILE))
 +            || isParagraphs() && DictationModels.hasUpdate(DictationModels.find(list, DictationModels.PAR), new File(dir(), PAR_FILE));
-     }
- 
-     /** From the settings: the newer files of {@code m} now, on any network (the old ones serve until replaced). */
-@@ -680,6 +699,7 @@
-                     }
-                     m.handle = 0;
-                 }
+@@ -682,0 +702,1 @@
 +                retireParagraphs(m);
-                 m.loadStarted = false;
-             }
-             synchronized (m.requestedLangs) {
-@@ -698,7 +718,7 @@
-         e.apply();
-         DictationModels.forgetAll();
-         rebuildModels(); // the ones only the files kept go
+@@ -701,1 +721,1 @@
 -        FileLog.d("Dictation: tinyasr: models, VAD and tinylid deleted");
 +        FileLog.d("Dictation: tinyasr: models, VAD, tinypar and tinylid deleted");
-         changed();
-     }
- 
-@@ -941,7 +961,11 @@
-         final boolean have = isDownloaded(m);
-         if (have) preload(m);
-         if (!have && !DictationModels.canAutoDownload()) return; // auto-download off: only a download asked for
+@@ -944,1 +964,5 @@
 -        if (!have || due) download(m, false);
 +        if (!have || due) {
 +            download(m, false);
 +        } else if (isParagraphs() && !new File(dir(), PAR_FILE).exists() && DictationModels.canAutoDownload()) {
 +            downloadPara(false); // tinypar came to the server after the model
 +        }
-     }
- 
-     /** {@code ready} once {@code m} is loaded (at once if it is), downloading it first when it is missing. */
-@@ -987,7 +1011,7 @@
-         final long t0 = SystemClock.elapsedRealtime();
-         final File asr = new File(dir(), m.file()), vad = new File(dir(), VAD_FILE);
-         try {
+@@ -990,1 +1014,1 @@
 -            final long h = nativeLoad(asr.getAbsolutePath(), vad.getAbsolutePath());
 +            final long h = nativeLoad(asr.getAbsolutePath(), vad.getAbsolutePath(), null);
-             if (h == 0) {
-                 FileLog.e("Dictation: tinyasr: " + m.name + " rejected (" + asr.length() + " + " + vad.length() + " bytes)");
-                 // corrupt or from an incompatible version: downloaded again next time
-@@ -1011,6 +1035,7 @@
-                         nativeFree(old);
-                     }
-                 }
+@@ -1013,0 +1038,1 @@
 +                retireParagraphs(m); // from the old files: the next transcription loads the new ones
-             }
-             FileLog.d("Dictation: tinyasr: " + m.name + " loaded in " + (SystemClock.elapsedRealtime() - t0) + " ms");
-             notifyReady(m, true);
-@@ -1030,6 +1055,7 @@
-         if (!new File(dir(), VAD_FILE).exists()) missingStart(VAD_FILE, DictationModels.size(DictationModels.VAD) > 0 ? DictationModels.size(DictationModels.VAD) : VAD_BYTES);
-         if (!new File(dir(), m.file()).exists()) missingStart(m.file(), m.bytes);
-         changed();
+@@ -1032,0 +1058,1 @@
 +        downloadPara(update); // beside, not waited for: only voice messages and dictation use it
-         downloader.execute(() -> {
-             boolean ok = true, changed = false;
-             dir().mkdirs();
-@@ -1088,6 +1114,84 @@
-         }
-     }
- 
+@@ -1090,0 +1117,78 @@
 +    /** tinypar's file (on {@link #vadDownloader}: never fetched twice at once), when paragraphs are on and the server has
 +     *  it; a new one replaces the copies loaded with the old. {@code update}: a newer file replaces it on any network. */
 +    private static void downloadPara(boolean update) {
@@ -6403,40 +6078,16 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.
 +        return acquire(m);
 +    }
 +
-     private static long acquire(Model m) {
-         synchronized (m) {
-             if (m.handle != 0) m.users++;
-@@ -1140,6 +1244,7 @@
-         private volatile int[] uiTimes;
-         private Snapshot uiSnapshot;
-         private int timeOffsetMs;
+@@ -1142,0 +1247,1 @@
 +        private int restoredLen, restoredTimes; // the restored text's chars / timings: before what this session's tinyasr heard
-         private String partial = "";
-         private int partialOpen; // [DICT-DRAFT] chars of partial from the second pass
-         private boolean partialJoin;
-@@ -1166,6 +1271,8 @@
-                 uiSnapshot = restore;
-                 readPos = restore.pos;
-             }
+@@ -1168,0 +1274,2 @@
 +            restoredLen = committed.length();
 +            restoredTimes = commitTimes.size();
-         }
- 
-         public Snapshot snapshot() {
-@@ -1204,7 +1311,8 @@
-         private void run(int from) {
-             timeOffsetMs = from / BYTES_PER_MS;
-             if (committed.length() > 0) post(null);
+@@ -1207,1 +1314,2 @@
 -            final long m = acquire(model);
 +            // with paragraphs on: the copy of the model with tinypar (the first time loaded here, the audio waiting for it)
 +            final long m = acquireParagraphs(model);
-             if (m == 0) {
-                 post(finished);
-                 return;
-@@ -1335,6 +1443,14 @@
-                             changed = true;
-                             break;
-                         }
+@@ -1337,0 +1446,8 @@
 +                        case "replace": {
 +                            // at finish, with tinypar: all the session's words again, in paragraphs (over 300 chars)
 +                            committed.setLength(restoredLen);
@@ -6445,160 +6096,73 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.
 +                            changed = true;
 +                            break;
 +                        }
-                         case "language": {
-                             final String lang = e.optString("lang");
-                             FileLog.d("Dictation: tinyasr: language → " + lang);
-@@ -1456,6 +1572,10 @@
-         }
-     }
- 
+@@ -1458,0 +1575,4 @@
 +    private static boolean isBreak(String text) {
 +        return "\n".equals(text) || "\n\n".equals(text);
 +    }
 +
-     /** {@code text} then {@code more}: space-separated, unless {@code join} (see Session.Listener). */
-     public static String concat(String text, String more, boolean join) {
-         return text.isEmpty() ? more : more.isEmpty() ? text : join ? text + more : text + " " + more;
-@@ -1469,7 +1589,8 @@
-     }
- 
-     /** Appends the words, space-separated (none before a word with "join": a Khmer syllable); with {@code timings}: char
+@@ -1472,1 +1592,2 @@
 -     *  start, char end, start ms, end ms of each. */
 +     *  start, char end, start ms, end ms of each. tinypar's line / paragraph breaks ("\n", "\n\n" words, joined on both
 +     *  sides) go in as they are, without timings. */
-     private static void appendWords(StringBuilder out, JSONArray words, ArrayList<Integer> timings) {
-         appendWords(out, words, timings, 0);
-     }
-@@ -1480,6 +1601,10 @@
-             final JSONObject w = words.optJSONObject(i);
-             final String text = w != null ? w.optString("text") : "";
-             if (text.isEmpty()) continue;
+@@ -1482,0 +1604,4 @@
 +            if (isBreak(text)) {
 +                if (out.length() > 0) out.append(text);
 +                continue;
 +            }
-             if (out.length() > 0 && !w.optBoolean("join")) out.append(' ');
-             if (timings != null) {
-                 timings.add(out.length());
-@@ -1625,7 +1750,7 @@
-                     }
-                     new Thread(() -> {
-                         try {
+@@ -1628,1 +1753,1 @@
 -                            transcribe(pcm, r, listener, cancelled);
 +                            transcribe(pcm, r, listener, cancelled, true);
-                         } catch (Throwable e) {
-                             FileLog.e("Dictation: tinyasr: transcription failed", e);
-                             AndroidUtilities.runOnUIThread(() -> {
-@@ -1667,7 +1792,7 @@
-             }
-             new Thread(() -> {
-                 try {
+@@ -1670,1 +1795,1 @@
 -                    transcribe(pcm, route, listener, cancelled);
 +                    transcribe(pcm, route, listener, cancelled, false); // captions: the plain model, no paragraphs
-                 } catch (Throwable e) {
-                     FileLog.e("Dictation: tinyasr: transcription failed", e);
-                     AndroidUtilities.runOnUIThread(() -> {
-@@ -1709,10 +1834,12 @@
-         return r;
-     }
- 
+@@ -1712,1 +1837,3 @@
 -    private static void transcribe(float[] pcm, Route route, FileListener listener, boolean[] cancelled) {
 +    /** {@code paragraphs}: a voice message's text, on the copy of the model with tinypar when there is one
 +     *  ({@link #acquireParagraphs}); else (a story's captions) the plain model. */
 +    private static void transcribe(float[] pcm, Route route, FileListener listener, boolean[] cancelled, boolean paragraphs) {
-         pinToFastCores();
-         final Model model = route.model;
+@@ -1715,1 +1842,1 @@
 -        final long m = acquire(model);
 +        final long m = paragraphs ? acquireParagraphs(model) : acquire(model);
-         final long t0 = SystemClock.elapsedRealtime();
-         final long f = m == 0 ? 0 : nativeFileNew(m, pcm, model.codes(route.langs), beam());
-         if (f == 0) {
-@@ -1785,7 +1912,8 @@
-     }
- 
-     private static native void nativePinFast();
+@@ -1788,1 +1915,2 @@
 -    private static native long nativeLoad(String asrPath, String vadPath);
 +    /** {@code paraPath}: tinypar's file, or null (no paragraphs). */
 +    private static native long nativeLoad(String asrPath, String vadPath, String paraPath);
-     private static native void nativeFree(long models);
-     private static native int nativeVersion();
-     /** The loaded models' language codes (tinyasr 3: the file names them), in its order. */
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationModels.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationModels.java
 --- 
 +++ 
-@@ -1,5 +1,6 @@
- // [DICTATION] The on-device speech models' files, from the server (messages.getTranscriptionModels, layer 234): one
+@@ -2,1 +2,2 @@
 -// Document per tinyasr line (by its languages: these make DictationAsr's models and languages), tinylid ("tinylid") and the Silero VAD ("silero-vad"), each gzipped.
 +// Document per tinyasr line (by its languages: these make DictationAsr's models and languages), tinylid ("tinylid"), the Silero VAD ("silero-vad")
 +// and tinypar ("tinypar", tinyasr 8: the paragraphs of long transcriptions), each gzipped.
- // The list is asked for the speech library's version (tinyasr_version) once a day, after an app update, and from the speech settings,
- // and kept (with each entry's Document) for offline use. A Document downloads through FileLoader into the cache, is
- // unzipped into its place and the cache copy dropped; the Document's id is remembered with the file. A newer Document for
-@@ -42,6 +43,7 @@
- 
-     static final String LID = "tinylid";
-     static final String VAD = "silero-vad";
+@@ -44,0 +46,1 @@
 +    static final String PAR = "tinypar";
-     private static final long CHECK_PERIOD = 24 * 60 * 60 * 1000L;
-     private static final long EMPTY_CHECK_PERIOD = 60 * 60 * 1000L; // none for this app yet: they may come any time
-     private static final long MIN_FETCH_PERIOD = 60 * 1000L; // the method's flood limit: 20 a minute
-@@ -120,9 +122,14 @@
-         final ArrayList<TLRPC.TL_transcriptionModel> l = cached();
-         if (l == null) return false;
-         for (TLRPC.TL_transcriptionModel m : l) {
+@@ -123,1 +125,1 @@
 -            if (!m.languages.isEmpty() && !m.languages.contains(LID) && !m.languages.contains(VAD)) return true;
 +            if (isModel(m)) return true;
-         }
-         return false;
+@@ -125,0 +128,5 @@
 +    }
 +
 +    /** A tinyasr line's entry (not tinylid's, the VAD's or tinypar's). */
 +    static boolean isModel(TLRPC.TL_transcriptionModel m) {
 +        return !m.languages.isEmpty() && !m.languages.contains(LID) && !m.languages.contains(VAD) && !m.languages.contains(PAR);
-     }
- 
-     /** The list known so far (null: never fetched). */
-@@ -206,7 +213,7 @@
-         return latch;
-     }
- 
+@@ -209,1 +216,1 @@
 -    /** The list's entry with exactly {@code langs} (a tinyasr line's, or {@link #LID} / {@link #VAD}); null: none. */
 +    /** The list's entry with exactly {@code langs} (a tinyasr line's, or {@link #LID} / {@link #VAD} / {@link #PAR}); null: none. */
-     static TLRPC.TL_transcriptionModel find(ArrayList<TLRPC.TL_transcriptionModel> l, String... langs) {
-         if (l == null) return null;
-         final String[] want = langs.clone();
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java
 --- 
 +++ 
-@@ -70,6 +70,7 @@
-     private static final int ID_DELETE_TRANSCRIPTIONS = 5;
-     public static final int ID_LIVE_TEXT = 6;
-     private static final int ID_SHOW_DETECTED = 8; // betas: tinylid's verdicts over a dictation
+@@ -72,0 +73,1 @@
 +    private static final int ID_PARAGRAPHS = 13; // tinypar: long on-device transcriptions in paragraphs
-     private static final int ID_COMPACT = 12; // [SPEECH-SETTINGS-LAYOUT]
-     public static final int ID_TRANSCRIBE_DEVICE = 10, ID_TRANSCRIBE_CLOUD = 11; // [SPEECH-SETTINGS-WHERE]
-     private static final int ID_LANGUAGE = 100; // + the row in DictationAsr.languages()
-@@ -374,6 +375,8 @@
-             items.add(UItem.asCheck(ID_SHOW_DETECTED, "Show Detected Languages").setChecked(DictationAsr.isShowDetected())); // debugging: not translated
-             items.add(UItem.asShadow(null));
-         }
+@@ -376,0 +378,2 @@
 +        items.add(UItem.asCheck(ID_PARAGRAPHS, LocaleController.getString(R.string.SpeechToTextParagraphs)).setChecked(DictationAsr.isParagraphs()));
 +        items.add(UItem.asShadow(LocaleController.getString(R.string.SpeechToTextParagraphsInfo)));
-         updateRows();
-     }
- 
-@@ -417,6 +420,9 @@
-                 break;
-             case ID_SHOW_DETECTED:
-                 DictationAsr.setShowDetected(!DictationAsr.isShowDetected());
+@@ -419,0 +423,3 @@
 +                break;
 +            case ID_PARAGRAPHS:
 +                DictationAsr.setParagraphs(!DictationAsr.isParagraphs());
-                 break;
-             case ID_DELETE:
-                 DictationAsr.deleteAll();
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
 # Patch unavailable from source; see source.json for status.
@@ -6642,64 +6206,33 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/Round
 diff --git a/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetClientNative.java b/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetClientNative.java
 --- 
 +++ 
-@@ -2,8 +2,9 @@
- 
- /**
-  * What the client process runs of the widget engine's native code: widget-sandbox's gesture policy and twidget's CPU
+@@ -5,2 +5,3 @@
 - * filter pass (and the file gate's stat), compiled into the client library (jni/twidget/twidget-client.cpp), so this process never loads
 - * libtwidget.so, the engine (Nova, the validator, the renderer) that only the isolated WidgetEngineService maps.
 + * filter pass, Rust in the client's bundle (jni/twidget/client, libtgrust.a), and the file gate's stat; their JNI is
 + * jni/twidget/twidget-client.cpp in the client library. So this process never loads libtwidget.so, the engine (Nova,
 + * the validator, the renderer) that only the isolated WidgetEngineService maps.
-  * Neither piece reads widget code. Resolved by name; the client library is loaded at startup (NativeLoader).
-  */
- final class WidgetClientNative {
-@@ -13,7 +14,7 @@
-     static native void filterPixels(
-             android.graphics.Bitmap bitmap, int[] kind, float[] amount, float[] x, float[] y, int[] color, float scale);
- 
+@@ -16,1 +17,1 @@
 -    // widget-sandbox's GestureArbiter (twidget/gesture_policy.h), one per WidgetGestureArbiter; UI thread.
 +    // widget-sandbox's GestureArbiter (twidget_gesture), one per WidgetGestureArbiter, by id; UI thread.
-     static native long arbiterCreate();
- 
-     static native void arbiterDestroy(long arbiter);
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetEngineService.java b/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetEngineService.java
 --- 
 +++ 
-@@ -79,9 +79,6 @@
-     public static final int SESSIONS_PER_PROCESS = 4;
-     /** The bind's extra: the process runs every widget (before Android 10, low-RAM devices, `widgets_processes` 1). */
-     public static final String EXTRA_SHARED = "shared";
+@@ -82,3 +81,0 @@
 -    // A session's threads (twidget-bridge.cpp, WidgetHost): its engine's, its validator's, the host's, `control` and the
 -    // recorder; and the validator made ahead of the first session (warmup).
 -    private static final int THREADS_PER_SESSION = 5, THREADS_AHEAD = 1;
- 
-     /**
-      * This is an engine's process: ApplicationLoader starts nothing of the client here. The app has no other isolated
-@@ -330,7 +327,7 @@
-     private static long createdAt, libraryMs;
-     // The filter is on (or the process said it cannot have one): set by the first bind.
-     private static boolean filterDone;
+@@ -333,1 +330,1 @@
 -    // A process of one widget's: its filter refuses to start threads.
 +    // A process of one widget's: it ends itself when the client unbinds.
-     private static volatile boolean noThreads;
- 
-     @Override
-@@ -364,18 +361,16 @@
- 
-     @Override
-     public boolean onUnbind(Intent intent) {
+@@ -367,3 +364,2 @@
 -        // The client is gone, and the system kills an isolated process it no longer binds. A process that may not start
 -        // threads ends itself first: the service's stop starts one (QueuedWork's, on some Android versions), which
 -        // would end it with a crash instead.
 +        // The client is gone, and the system kills an isolated process it no longer binds. A process of one widget's ends
 +        // itself first, at once, rather than going through the service's stop.
-         if (noThreads) exitNow(0);
-         return false;
-     }
- 
-     /**
+@@ -375,4 +371,3 @@
 -     * The process's threads, then its seccomp filter, before the binder that every session comes through is handed out:
 -     * everything widget code could reach runs under the filter. A process of one widget's (not `shared`) starts here
 -     * every thread it will need, its sessions' among them, and its filter refuses to start more; a shared one runs any
@@ -6707,13 +6240,7 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetEngine
 +     * The bundles, then the seccomp filter, before the binder that every session comes through is handed out: everything
 +     * widget code could reach runs under the filter. Sessions start their threads under it as they need them, in a
 +     * process of one widget's (not `shared`) as in a shared one.
-      */
-     private static synchronized void filter(boolean shared, String[] probes, AssetManager assets) {
-         if (filterDone) return;
-@@ -396,9 +391,12 @@
-         // The memory watcher's first look, now: the allocator counts the CPUs from a file.
-         android.os.Debug.getNativeHeapAllocatedSize();
-         long bundles = SystemClock.uptimeMillis() - start;
+@@ -399,3 +394,6 @@
 -        int reserved = shared ? 0 : WidgetSandboxNative.reserveThreads(SESSIONS_PER_PROCESS * THREADS_PER_SESSION + THREADS_AHEAD);
 -        long threads = SystemClock.uptimeMillis() - start - bundles;
 -        int seccomp = installSeccomp(SECCOMP_ENFORCE && !(SECCOMP_AUDIT_PRIVATE && verbose), verbose, shared, Build.VERSION.SDK_INT);
@@ -6723,63 +6250,36 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetEngine
 +        // and a session starts its own as it needs them. Only bionic's thread start passes; a new process, exec and
 +        // clone3 stay refused.
 +        int seccomp = installSeccomp(SECCOMP_ENFORCE && !(SECCOMP_AUDIT_PRIVATE && verbose), verbose, true, Build.VERSION.SDK_INT);
-         if (seccomp == 0) {
-             selfTestProbes = probes;
-             // From Android 10 once the file gate is there (files()).
-@@ -417,8 +415,8 @@
-             return;
-         }
-         if (verbose) Log.i(TAG, "engine up: " + (Build.VERSION.SDK_INT >= 24 ? createdAt - android.os.Process.getStartUptimeMillis() : -1)
+@@ -420,2 +418,2 @@
 -                + " ms from fork to onCreate, library " + libraryMs + " ms, bundles " + bundles + " ms, " + (shared ? "shared, threads as needed"
 -                : reserved + " session threads in " + threads + " ms") + ", seccomp " + (SystemClock.uptimeMillis() - start - bundles - threads)
 +                + " ms from fork to onCreate, library " + libraryMs + " ms, bundles " + bundles + " ms, " + (shared ? "shared" : "one widget's")
 +                + ", threads as needed, seccomp " + (SystemClock.uptimeMillis() - start - bundles - threads)
-                 + " ms" + (resources != null ? ", bundles from the app zygote" : ""));
-     }
- 
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetGestureArbiter.java b/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetGestureArbiter.java
 --- 
 +++ 
-@@ -3,8 +3,8 @@
- /**
-  * widget-sandbox's gesture policy (docs/sdk-v1.md §5.5): who gets a press over a widget, the widget or the bubble.
-  * The client's recognizers over one widget feed it the press with the widget's claim and act on its verdicts.
+@@ -6,2 +6,2 @@
 - * The rules are widget-sandbox's own C++ GestureArbiter (twidget/gesture_policy.h, checked against the shared
 - * fixture on every platform), reached through the bridge, so the chat follows the same policy as the sandbox
 + * The rules are widget-sandbox's own GestureArbiter (the Rust crate twidget_gesture, checked against the shared
 + * fixture on every platform), reached through WidgetClientNative, so the chat follows the same policy as the sandbox
-  * and the renderer that sends the widget its dblclick and contextmenu. UI thread.
-  *
-  * <p>Coordinates are CSS px from the widget's leading edge (the right one in a right-to-left UI) and its top;
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetSandboxNative.java b/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetSandboxNative.java
 --- 
 +++ 
-@@ -25,8 +25,6 @@
-     // The widget-independent half of the next session's validator, made now (tens of ms on a phone): a process kept
-     // ready for a widget calls it while it waits, and `create` with the same bundles then takes it over.
-     static native void prepare(byte[] directory);
+@@ -28,2 +27,0 @@
 -    /** Starts `count` threads for sessions to take later (twidget-bridge.cpp); the number waiting after. */
 -    static native int reserveThreads(int count);
- 
-     static native void destroy(long session);
- 
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetStressRunner.java b/TMessagesProj/src/main/java/org/telegram/utils/twidget/WidgetStressRunner.java
 --- 
 +++ 
-@@ -45,8 +45,8 @@
-  */
- public final class WidgetStressRunner {
-     private static final String TAG = "WidgetStress";
+@@ -48,2 +48,2 @@
 -    // The copies in jni/twidget, as in its patches/README.md, for the run file.
 -    private static final String SANDBOX_COMMIT = "733594c", TWIDGET_VERSION = "d6eabf2";
 +    // The submodules in jni/twidget, as in its README.md, for the run file.
 +    private static final String SANDBOX_COMMIT = "e4601ae", TWIDGET_VERSION = "6c0228c";
-     private static final long LOAD_TIMEOUT_MS = 60_000;
-     private static final long REST_MS = 1_000;
-     private static final long COOL_MS = 20_000;
 
 diff --git a/TMessagesProj/src/main/res/drawable/news_chat_add.xml b/TMessagesProj/src/main/res/drawable/news_chat_add.xml
 # Patch unavailable from source; see source.json for status.

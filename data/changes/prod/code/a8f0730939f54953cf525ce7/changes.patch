@@ -1,161 +1,67 @@
 diff --git a/src/lib.rs b/src/lib.rs
-@@ -50,6 +50,7 @@ mod session;
- mod text;
- mod tinypar;
- mod vad;
+@@ -52,0 +53,1 @@
 +mod zapformer;
- 
- use alloc::boxed::Box;
- use alloc::string::String;
-@@ -65,10 +66,11 @@ pub const SAMPLE_RATE: u32 = 16_000;
- /// Beam width of the full-context pass unless the host sets one ([`Options::beam`], [`Transcription::new`]); 1 is greedy.
- pub const DEFAULT_BEAM: usize = 4;
- 
+@@ -68,2 +69,3 @@
 -/// Version of the library (its API and the model files it reads: 8 adds optional `tinypar` TPAR4 paragraph / line-break
 -/// formatting via `Models::set_para` / `tinyasr_set_para`, plus TZF7/6/5/4/3/2/1 and Silero VAD v5/v6); C: `tinyasr_version()`.
 +/// Version of the library (its API and the model files it reads: 9 adds Zapformer `arch=1` + 2-layer causal gated
 +/// Conv1d `dec_conv2_k` decoder support on top of v8's optional `tinypar` TPAR4 paragraph / line-break formatting,
 +/// plus TZF7/6/5/4/3/2/1 and Silero VAD v5/v6); C: `tinyasr_version()`.
- pub fn version() -> u32 {
+@@ -71,1 +73,1 @@
 -    8
 +    9
- }
- 
- /// The languages a recognition may use, as the host allows them (codes, any case: BCP 47 tags are case-insensitive;
 diff --git a/src/model.rs b/src/model.rs
-@@ -22,20 +22,20 @@ use alloc::format;
- // ---------------------------------------------------------------------------------------------- weights
- 
- pub struct Tensors<'a> {
+@@ -25,2 +25,2 @@
 -    cfg: BTreeMap<String, i32>,
 -    text: BTreeMap<String, String>, // TZF3: text settings (language codes and rules)
 +    pub(crate) cfg: BTreeMap<String, i32>,
 +    pub(crate) text: BTreeMap<String, String>, // TZF3: text settings (language codes and rules)
-     t: BTreeMap<String, (Vec<usize>, Data<'a>)>,
-     pub pieces: Vec<String>,
- }
- 
- /// A tensor as stored: f32 values, or integer codes with one scale per `group` weights of a row (TZF2).
+@@ -32,1 +32,1 @@
 -enum Data<'a> {
 +pub(crate) enum Data<'a> {
-     F32(Vec<f32>),
-     Int(Ints<'a>),
- }
- 
- /// Integer codes, still as in the file (read where needed, never unpacked whole).
+@@ -38,1 +38,1 @@
 -struct Ints<'a> {
 +pub(crate) struct Ints<'a> {
-     bits: u8,
-     group: usize,
-     row: usize, // padded row length (multiple of group)
-@@ -46,7 +46,7 @@ struct Ints<'a> {
- impl Ints<'_> {
-     /// Code (r, c): int8, or int4 in -8..=7.
-     #[inline(always)]
+@@ -49,1 +49,1 @@
 -    fn code(&self, r: usize, c: usize) -> i8 {
 +    pub(crate) fn code(&self, r: usize, c: usize) -> i8 {
-         let i = r * self.row + c;
-         if self.bits == 8 {
-             self.raw[i] as i8
-@@ -58,7 +58,7 @@ impl Ints<'_> {
- 
-     /// Scale of (r, c).
-     #[inline(always)]
+@@ -61,1 +61,1 @@
 -    fn scale(&self, r: usize, c: usize) -> f32 {
 +    pub(crate) fn scale(&self, r: usize, c: usize) -> f32 {
-         self.scale[r * (self.row / self.group) + c / self.group]
-     }
- 
-@@ -69,14 +69,14 @@ impl Ints<'_> {
-     }
- 
-     /// Whether every row has one scale (rows of k values, no padding): kept as int8 rows (`QuantF`, `Emb`).
+@@ -72,1 +72,1 @@
 -    fn per_row(&self, k: usize) -> bool {
 +    pub(crate) fn per_row(&self, k: usize) -> bool {
-         self.bits == 8 && self.row == k && self.group == k
-     }
- }
- 
- impl Data<'_> {
-     /// f32 values (rows x k, padding dropped).
+@@ -79,1 +79,1 @@
 -    fn f32(self, dims: &[usize]) -> Vec<f32> {
 +    pub(crate) fn f32(self, dims: &[usize]) -> Vec<f32> {
-         match self {
-             Data::F32(v) => v,
-             Data::Int(q) => {
-@@ -117,12 +117,12 @@ fn f16(h: u16) -> f32 {
-     f32::from_bits(bits)
- }
- 
+@@ -120,1 +120,1 @@
 -type R<T> = Result<T, &'static str>;
 +pub(crate) type R<T> = Result<T, &'static str>;
- 
- const TRUNCATED: &str = "model file: truncated";
- const BAD: &str = "model file: corrupted tensor header";
- const MISSING: &str = "model file: a tensor is missing (corrupted or wrong version?)";
+@@ -125,1 +125,1 @@
 -const SHAPE: &str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)";
 +pub(crate) const SHAPE: &str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)";
- const SETTING: &str = "model file: a setting is missing or out of range (corrupted or wrong version?)";
- 
- struct Rd<'a> {
-@@ -229,7 +229,7 @@ impl<'a> Tensors<'a> {
-     }
- 
-     /// A setting, which must lie in lo..=hi.
+@@ -232,1 +232,1 @@
 -    fn c(&self, k: &str, lo: usize, hi: usize) -> R<usize> {
 +    pub(crate) fn c(&self, k: &str, lo: usize, hi: usize) -> R<usize> {
-         let v = *self.cfg.get(k).ok_or(SETTING)?;
-         usize::try_from(v).ok().filter(|v| (lo..=hi).contains(v)).ok_or(SETTING)
-     }
-@@ -241,7 +241,7 @@ impl<'a> Tensors<'a> {
-     }
- 
-     /// A tensor of exactly n values.
+@@ -244,1 +244,1 @@
 -    fn vec(&mut self, k: &str, n: usize) -> R<Vec<f32>> {
 +    pub(crate) fn vec(&mut self, k: &str, n: usize) -> R<Vec<f32>> {
-         let v = self.get(k)?.1;
-         if v.len() == n { Ok(v) } else { Err(SHAPE) }
-     }
-@@ -252,30 +252,30 @@ impl<'a> Tensors<'a> {
-         if (lo..=hi).contains(&v.len()) { Ok(v) } else { Err(SHAPE) }
-     }
- 
+@@ -255,1 +255,1 @@
 -    fn scalar(&mut self, k: &str) -> R<f32> {
 +    pub(crate) fn scalar(&mut self, k: &str) -> R<f32> {
-         Ok(self.vec(k, 1)?[0])
-     }
- 
-     /// The tensor itself (f32 or integer codes), removed.
+@@ -260,1 +260,1 @@
 -    fn take(&mut self, k: &str) -> R<(Vec<usize>, Data<'a>)> {
 +    pub(crate) fn take(&mut self, k: &str) -> R<(Vec<usize>, Data<'a>)> {
-         self.t.remove(k).ok_or(MISSING)
-     }
- 
+@@ -264,1 +264,1 @@
 -    fn has(&self, k: &str) -> bool {
 +    pub(crate) fn has(&self, k: &str) -> bool {
-         self.t.contains_key(k)
-     }
- 
-     /// `k`.weight (n x kk; n None: any n >= 1) and, with `bias`, `k`.bias (n). Integer weights stay integer (`Quant`)
-     /// when the groups tile the row exactly; otherwise f32.
+@@ -270,1 +270,1 @@
 -    fn linear(&mut self, k: &str, bias: bool, n: Option<usize>, kk: usize) -> R<Linear> {
 +    pub(crate) fn linear(&mut self, k: &str, bias: bool, n: Option<usize>, kk: usize) -> R<Linear> {
-         let b = if bias { Some(alloc::format!("{k}.bias")) } else { None };
-         self.linear_named(&alloc::format!("{k}.weight"), b.as_deref(), n, kk)
-     }
- 
-     /// A 3x3 convolution `k` (cout x cin x 3 x 3, with bias) as a Linear over im2col rows with tap-major columns:
-     /// column (a * 3 + b) * cin + ci is PyTorch's ci * 9 + a * 3 + b. Integer weights stay integer when one group
-     /// spans the row (the reordering keeps every group's set of weights); otherwise f32.
+@@ -278,1 +278,1 @@
 -    fn conv_linear(&mut self, k: &str, cout: usize, cin: usize) -> R<Linear> {
 +    pub(crate) fn conv_linear(&mut self, k: &str, cout: usize, cin: usize) -> R<Linear> {
-         let kk = 9 * cin;
-         let (d, data) = self.take(&alloc::format!("{k}.weight"))?;
-         if d.first() != Some(&cout) || d[1..].iter().product::<usize>() != kk {
-@@ -1151,17 +1151,28 @@ pub struct Hyp {
-     pending: bool, // TDT beam: the last token is not yet in `dec` (advanced only if the hypothesis survives pruning)
- }
- 
+@@ -1153,0 +1154,9 @@
 +struct DecConv2 {
 +    k2: usize,
 +    dw_w: Vec<f32>, // dec_dim x k2
@@ -165,33 +71,19 @@ diff --git a/src/model.rs b/src/model.rs
 +    gate: f32,
 +}
 +
- pub struct Model {
-     head: Option<Head>,
+@@ -1156,1 +1165,1 @@
 -    embed: Embed,
 +    embed: Option<Embed>,
-     stacks: Vec<Stack>,
-     out_down: Vec<f32>,
+@@ -1158,0 +1168,1 @@
 +    zap: Option<crate::zapformer::ZapEncoder>,
-     lang_vec: Vec<Vec<f32>>,
-     /// tinyasr 4: per-language vector added to the decoder output (empty in older files), so the language code
-     /// reaches the joiner at every step and not only the encoder input
-     lang_dec: Vec<Vec<f32>>,
-     dec_emb: Emb,
+@@ -1164,1 +1174,2 @@
 -    dec_conv: Vec<f32>, // dim x 4 x context (groups of 4 channels)
 +    dec_conv: Vec<f32>, // dim x 4 x k1 (groups of 4 channels)
 +    dec_conv2: Option<DecConv2>,
-     dec_dim: usize,
-     context: usize,
-     joiner: Joiner,
-@@ -1301,13 +1312,19 @@ impl Model {
-     /// later.
-     pub fn from_bytes(b: &[u8]) -> Result<Model, &'static str> {
-         let mut w = Tensors::parse(b)?;
+@@ -1304,2 +1314,0 @@
 -        let ns = w.c("n_stacks", 1, 16)?;
 -        let pos_dim = w.c("pos_dim", 2, 1024)?;
-         let left = w.c("left_context", 0, 1024)?;
-         let chunk = w.c("chunk", 1, 512)?;
-         let context = w.c("context", 1, 16)?;
+@@ -1309,2 +1318,10 @@
 -        let mut stacks: Vec<Stack> = Vec::new();
 -        for s in 0..ns {
 +        let is_zap = w.text.get("arch").map(String::as_str) == Some("zapformer") || w.cfg.get("arch") == Some(&1);
@@ -204,13 +96,7 @@ diff --git a/src/model.rs b/src/model.rs
 +            let pos_dim = w.c("pos_dim", 2, 1024)?;
 +            let mut stacks: Vec<Stack> = Vec::new();
 +            for s in 0..ns {
-             let g = |w: &Tensors, k: &str, lo, hi| w.c(&format!("{k}.{s}"), lo, hi);
-             let dim = g(&w, "encoder_dim", 4, 4096)?;
-             let nl = g(&w, "num_encoder_layers", 1, 64)?;
-@@ -1412,16 +1429,18 @@ impl Model {
-             }
-         };
-         let pw1 = w.linear("encoder_embed.convnext.pointwise_conv1", true, None, C3)?;
+@@ -1415,10 +1432,12 @@
 -        let embed = Embed {
 -            c0: w.conv_linear("encoder_embed.conv.0", 8, 1)?,
 -            c1: w.conv_linear("encoder_embed.conv.4", 32, 8)?,
@@ -233,13 +119,7 @@ diff --git a/src/model.rs b/src/model.rs
 +                norm: BiasNorm::load(&mut w, "encoder_embed.out_norm", d0)?,
 +            };
 +            (Some(embed), stacks, out_down, None, d0, enc_dim, pos_dim)
-         };
-         // the languages: the file's own codes and rules (TZF3), or those of the version 2 codes
-         let n = w.c("n_langs", 1, 256)?;
-@@ -1445,7 +1464,30 @@ impl Model {
-             },
-             data => Emb::F32(data.f32(&dd), dec_dim),
-         };
+@@ -1448,1 +1467,24 @@
 -        let dec_conv = w.vec("decoder.conv.weight", dec_dim * 4 * context)?;
 +        let dec_conv2_k = if w.cfg.contains_key("dec_conv2_k") { w.c("dec_conv2_k", 0, 16)? } else { 0 };
 +        let k1 = if dec_conv2_k > 1 {
@@ -265,51 +145,28 @@ diff --git a/src/model.rs b/src/model.rs
 +        } else {
 +            None
 +        };
-         let lang_dec: Vec<Vec<f32>> = if w.has("lang_dec.weight") {
-             let ld = w.get("lang_dec.weight")?.1;
-             if ld.len() < n * dec_dim {
-@@ -1534,10 +1576,12 @@ impl Model {
-             embed,
-             stacks,
-             out_down,
+@@ -1536,0 +1579,1 @@
 +            zap,
-             lang_vec,
-             lang_dec,
-             dec_emb,
-             dec_conv,
+@@ -1540,0 +1584,1 @@
 +            dec_conv2,
-             dec_dim,
-             context,
-             joiner,
-@@ -1603,13 +1647,19 @@ impl Model {
- 
-     /// Full-context encoder output (frames at 25 Hz x 512) for fbank features (t x 80).
-     pub fn encode_full(&self, feats: &[f32], t: usize, lang: usize) -> (Vec<f32>, usize) {
+@@ -1605,0 +1650,6 @@
 +        if let Some(z) = &self.zap {
 +            return z.encode(feats, t, &self.lang_vec[lang], 0, 0);
 +        }
 +        let Some(emb) = &self.embed else {
 +            return (Vec::new(), 0);
 +        };
-         // the front end's buffers (each t x 19 x 128) go as soon as they are used, before the encoder runs
-         let (mut e, tc) = {
-             // with ConvNeXt's 3 rows of zero context on each side
+@@ -1609,2 +1659,2 @@
 -            let (rows, tc) = self.embed.convs(feats, t, 3);
 -            let x = self.embed.convnext(&rows, tc + 6);
 +            let (rows, tc) = emb.convs(feats, t, 3);
 +            let x = emb.convnext(&rows, tc + 6);
-             drop(rows);
+@@ -1612,1 +1662,1 @@
 -            (self.embed.finish(&x, tc), tc)
 +            (emb.finish(&x, tc), tc)
-         };
-         let lv = &self.lang_vec[lang];
-         e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
-@@ -1739,8 +1789,48 @@ impl Model {
-     fn decoder_y(&self, ctx: &[u32]) -> Vec<f32> {
-         let d = self.dec_dim;
-         let c = self.context;
+@@ -1742,1 +1791,0 @@
 -        let mut y = vec![0.0; d];
-         let rows: Vec<Vec<f32>> = ctx[ctx.len() - c..].iter().map(|&tok| self.dec_emb.row(tok)).collect();
+@@ -1743,0 +1793,41 @@
 +        if let Some(c2) = &self.dec_conv2 {
 +            let k2 = c2.k2;
 +            let k1 = c + 1 - k2;
@@ -351,41 +208,17 @@ diff --git a/src/model.rs b/src/model.rs
 +            return y;
 +        }
 +        let mut y = vec![0.0; d];
-         for o in 0..d {
-             let g = o / 4;
-             let mut a = 0.0;
-@@ -2030,7 +2120,10 @@ impl Model {
-         if te == 0 {
-             return (Vec::new(), None);
-         }
+@@ -2033,1 +2123,4 @@
 -        let d = self.stacks.iter().map(|s| s.dim).max().unwrap_or(0);
 +        let d = self.zap.as_ref().map_or_else(|| self.stacks.iter().map(|s| s.dim).max().unwrap_or(0), |z| z.enc_dim);
 +        if d == 0 || enc.len() < te * d {
 +            return (Vec::new(), None);
 +        }
-         let enc = &enc[..te * d];
-         let mut dec = Decoding::new(self, lang);
-         let toks = self.greedy(enc, te, lang, &mut dec, 0);
-@@ -2112,6 +2205,7 @@ pub struct Stream<'m> {
-     /// Encoder output of every chunk so far (frames x 512), kept when `keep_enc` is set (tests).
-     pub keep_enc: bool,
-     pub enc: Vec<f32>,
+@@ -2114,0 +2208,1 @@
 +    zap_feats: Vec<f32>, // sliding fbank window for Zapformer live streaming
- }
- 
- impl<'m> Stream<'m> {
-@@ -2151,6 +2245,7 @@ impl<'m> Stream<'m> {
-             finished: false,
-             keep_enc: false,
-             enc: Vec::new(),
+@@ -2153,0 +2248,1 @@
 +            zap_feats: Vec::new(),
-         }
-     }
- 
-@@ -2202,15 +2297,47 @@ impl<'m> Stream<'m> {
-     fn chunk(&mut self, feats: &[f32]) -> Vec<Token> {
-         let m = self.m;
-         let win = self.window();
+@@ -2205,1 +2300,33 @@
 -        let (x, tc) = m.embed.convs(feats, win, 0);
 +        if let Some(z) = &m.zap {
 +            // Sliding causal chunked window for Zapformer live streaming (memory-bounded to ~left_context + chunk)
@@ -420,23 +253,13 @@ diff --git a/src/model.rs b/src/model.rs
 +            return Vec::new();
 +        };
 +        let (x, tc) = emb.convs(feats, win, 0);
-         let row = FW * C3;
-         let mut rows = core::mem::take(&mut self.embed_cache);
-         rows.extend_from_slice(&x);
-         let t = tc - 3; // = chunk
-         // cache (3 rows) + 35 new rows: the 7x7 time context comes from the window itself (13 frames overlap)
+@@ -2211,1 +2338,1 @@
 -        let y = m.embed.convnext(&rows, tc + 3);
 +        let y = emb.convnext(&rows, tc + 3);
-         self.embed_cache = rows[t * row..(t + 3) * row].to_vec();
+@@ -2213,1 +2340,1 @@
 -        let mut e = m.embed.finish(&y, t);
 +        let mut e = emb.finish(&y, t);
-         let lv = &m.lang_vec[self.lang];
-         e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
-         let left = m.left;
-@@ -2264,4 +2391,35 @@ mod tests {
-         assert!(vad_thresholds(&map(&[("vad_on", "nan")])).is_err());
-         assert!(vad_thresholds(&map(&[("vad_off", "bad")])).is_err());
-     }
+@@ -2266,0 +2394,31 @@
 +
 +    #[test]
 +    fn zapformer_rejects_corrupt_files() {
@@ -468,7 +291,6 @@ diff --git a/src/model.rs b/src/model.rs
 +        bad.extend_from_slice(&0u32.to_le_bytes()); // pieces
 +        assert!(Model::from_bytes(&bad).is_err());
 +    }
- }
 diff --git a/src/zapformer.rs b/src/zapformer.rs
 @@ -0,0 +1,829 @@
 +//! Zapformer (`zapformer_v10`, causal) encoder for tinyasr.

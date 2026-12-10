@@ -1,43 +1,22 @@
 diff --git a/core/src/backend.h b/core/src/backend.h
-@@ -36,6 +36,11 @@ inline bool set_em_box(FontMetrics& m, float ascent, float descent, float size)
-     return true;
- }
- 
+@@ -38,0 +39,5 @@
 +struct TextInFont {
 +    int font = 0;
 +    std::string text;
 +};
 +
- class Backend {
- public:
-     virtual ~Backend() = default;
-@@ -52,6 +57,12 @@ class Backend {
-     virtual void delete_font(int font) = 0;
-     /// Advance width of `text` (UTF-8) in CSS px.
-     virtual float text_width(int font, const std::string& text) = 0;
+@@ -54,0 +60,6 @@
 +    virtual std::vector<float> text_widths(const std::vector<TextInFont>& texts) {
 +        std::vector<float> widths;
 +        widths.reserve(texts.size());
 +        for (const TextInFont& t : texts) widths.push_back(text_width(t.font, t.text));
 +        return widths;
 +    }
-     /// Decodes a `data:` image (anything else is refused by the container before this) and keeps it
-     /// under `id` for the painter; `w`/`h` get the intrinsic size in CSS px. False when undecodable.
-     virtual bool load_image(int id, const std::string& url, float& w, float& h) = 0;
 diff --git a/core/src/platform_end.cpp b/core/src/platform_end.cpp
-@@ -28,7 +28,7 @@ template <class M> bool PlatformEnd::send(const M& message, const Expected* expe
-     if (refused_) return false;
-     std::string bytes;
-     if (!encode(message, caps_, bytes)) return refuse("an input did not encode within the caps");
+@@ -31,1 +31,1 @@
 -    if (expected) expected_.push_back(*expected);
 +    if (expected) expected_->push_back(*expected);
-     channel_.send(std::move(bytes));
-     return true;
- }
-@@ -46,22 +46,32 @@ template <class M> bool PlatformEnd::respond(const M& message, std::string& repl
- }
- 
- bool PlatformEnd::solicited(Kind kind, uint64_t seq) {
+@@ -49,3 +49,9 @@
 -    if (expected_.empty()) return refuse("an unsolicited message of " + named(kind));
 -    const Expected& front = expected_.front();
 -    if (front.kind != kind) return refuse("a message of " + named(kind) + " where " + named(front.kind) + " was due");
@@ -50,33 +29,20 @@ diff --git a/core/src/platform_end.cpp b/core/src/platform_end.cpp
 +    if (expected_->empty()) return refuse("an unsolicited message of " + named(kind));
 +    const Expected& front = expected_->front();
 +    if (front.kind != answers) return refuse("a message of " + named(kind) + " where " + named(front.kind) + " was due");
-     if (front.seq != seq) return refuse("a message of " + named(kind) + " for request " + std::to_string(seq) + " where " + std::to_string(front.seq) + " was due");
+@@ -53,1 +58,0 @@
 -    expected_.pop_front();
-     return true;
- }
- 
- bool PlatformEnd::refuse(const std::string& reason) {
-     if (refused_) return false;
+@@ -59,2 +64,1 @@
 -    refused_ = true;
 -    expected_.clear();
 +    close();
-     host_.refused(reason);
-     return false;
- }
- 
+@@ -64,0 +69,6 @@
 +void PlatformEnd::close() noexcept {
 +    refused_ = true;
 +    expected_.reset();
 +    base_.reset();
 +}
 +
- uint64_t PlatformEnd::request_frame(bool tick, Paint paint) {
-     const Expected next{Kind::Frame, frames_ + 1};
-     if (!send(FrameRequest{next.seq, tick, paint}, &next)) return 0;
-@@ -109,11 +119,18 @@ bool PlatformEnd::receive(std::string_view message) {
-     switch (*kind) {
-     case Kind::Frame: {
-         Frame frame;
+@@ -112,3 +122,7 @@
 -        if (!take(message, *kind, frame) || !solicited(*kind, frame.seq)) return false;
 -        state_ = frame.state;
 -        host_.frame(std::move(frame));
@@ -87,26 +53,13 @@ diff --git a/core/src/platform_end.cpp b/core/src/platform_end.cpp
 +        if (frame.painted && list.size() <= caps_.delta_base) kept.emplace(list);
 +        expected_->pop_front();
 +        framed(std::move(frame), std::move(kept));
-         break;
-     }
+@@ -116,0 +131,3 @@
 +    case Kind::FrameDelta:
 +        if (!take_delta(message)) return false;
 +        break;
-     case Kind::State: {
-         State state;
-         if (!take(message, *kind, state)) return false;
-@@ -164,13 +181,38 @@ bool PlatformEnd::receive(std::string_view message) {
-     case Kind::WidthRequest:
-     case Kind::ImageRequest:
-     case Kind::PixelsRequest:
+@@ -166,0 +184,1 @@
 +    case Kind::WidthsRequest:
-         return refuse("a request of " + named(*kind) + " where a one-way message belongs");
-     default:
-         return refuse("a message of " + named(*kind) + ", which only the platform end sends");
-     }
-     return !refused_;
- }
- 
+@@ -173,0 +192,24 @@
 +bool PlatformEnd::take_delta(std::string_view message) {
 +    uint64_t seq = 0, base = 0;
 +    if (!delta_ids(message, seq, base)) return refuse("a message of " + named(Kind::FrameDelta) + " did not decode");
@@ -131,13 +84,7 @@ diff --git a/core/src/platform_end.cpp b/core/src/platform_end.cpp
 +    host_.frame(std::move(frame));
 +}
 +
- bool PlatformEnd::take_messages(std::string_view message) {
-     Messages batch;
-     if (!take(message, Kind::Messages, batch)) return false;
-@@ -212,6 +254,13 @@ bool PlatformEnd::answer(std::string_view request, std::string& reply) {
-     }
-     case Kind::PixelsRequest:
-         return answer_pixels(request, reply);
+@@ -214,0 +257,7 @@
 +    case Kind::WidthsRequest: {
 +        WidthsRequest m;
 +        if (!take(request, *kind, m)) return false;
@@ -145,66 +92,28 @@ diff --git a/core/src/platform_end.cpp b/core/src/platform_end.cpp
 +        if (widths.size() != m.texts.size()) return refuse("the Backend gave " + std::to_string(widths.size()) + " widths for " + std::to_string(m.texts.size()) + " texts");
 +        return respond(WidthsAnswer{std::move(widths)}, reply);
 +    }
-     case Kind::Frame:
-     case Kind::State:
-     case Kind::Messages:
-@@ -221,6 +270,7 @@ bool PlatformEnd::answer(std::string_view request, std::string& reply) {
-     case Kind::FontRelease:
-     case Kind::CanvasRun:
-     case Kind::CanvasRelease:
+@@ -223,0 +273,1 @@
 +    case Kind::FrameDelta:
-         return refuse("a one-way message of " + named(*kind) + " where a request belongs");
-     default:
-         return refuse("a message of " + named(*kind) + ", which only the platform end sends");
 diff --git a/core/src/platform_end.h b/core/src/platform_end.h
-@@ -6,6 +6,7 @@
- 
- #include <cstdint>
- #include <deque>
+@@ -8,0 +9,1 @@
 +#include <optional>
- #include <string>
- #include <string_view>
- #include <vector>
-@@ -43,6 +44,8 @@ class PlatformEnd {
- 
-     bool receive(std::string_view message);
-     bool answer(std::string_view request, std::string& reply);
+@@ -45,0 +47,2 @@
 +    /// Stops the end for good without a word to the host, as when the embedder ends the route itself: no reply is due any more and no painted list is kept. It allocates nothing.
 +    void close() noexcept;
- 
-     const State& state() const { return state_; }
-     bool refusing() const { return refused_; }
-@@ -57,6 +60,9 @@ class PlatformEnd {
-     template <class M> bool take(std::string_view message, Kind kind, M& out);
-     template <class M> bool respond(const M& message, std::string& reply);
-     bool solicited(Kind kind, uint64_t seq);
+@@ -59,0 +63,3 @@
 +    bool due(Kind kind, Kind answers, uint64_t seq);
 +    bool take_delta(std::string_view message);
 +    void framed(Frame&& frame, std::optional<std::string> list);
-     bool refuse(const std::string& reason);
-     bool take_messages(std::string_view message);
-     bool answer_pixels(std::string_view request, std::string& reply);
-@@ -66,10 +72,14 @@ class PlatformEnd {
-     Channel& channel_;
-     Caps caps_;
-     State state_;
+@@ -69,1 +75,2 @@
 -    std::deque<Expected> expected_;
 +    /// Dropped whole on close: an empty deque may allocate (libstdc++ does), and close() must not.
 +    std::optional<std::deque<Expected>> expected_{std::in_place};
-     uint64_t frames_ = 0;
-     uint64_t claims_ = 0;
-     bool refused_ = false;
+@@ -72,0 +80,3 @@
 +    /// The list of the last painted Frame while it is within `delta_base`, for a FrameDelta to copy from.
 +    std::optional<std::string> base_;
 +    uint64_t base_seq_ = 0;
- };
- 
- } // namespace twlite::remote
 diff --git a/core/src/remote.cpp b/core/src/remote.cpp
-@@ -17,6 +17,14 @@ static_assert(std::numeric_limits<float>::is_iec559 && std::numeric_limits<doubl
- 
- /// The fewest bytes a str takes: its length.
- constexpr size_t STR_BYTES = 4;
+@@ -19,0 +20,8 @@
 +/// A WidthsRequest's header and count, and the fewest bytes one of its texts takes: its font and its length.
 +constexpr size_t WIDTHS_HEAD = 2 + 4, WIDTHS_ITEM_BYTES = 4 + STR_BYTES;
 +
@@ -213,22 +122,10 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +/// A FrameDelta run's tag, and the fewest bytes a run takes: a literal of one byte.
 +constexpr uint8_t COPY_RUN = 0, LITERAL_RUN = 1;
 +constexpr size_t RUN_BYTES = 1 + 4 + 1;
- 
- constexpr std::string_view PLATFORM_TYPES[] = {"size", "gesture", "limit", "violation", "bubble"};
- 
-@@ -32,14 +40,32 @@ int32_t to_int(uint32_t u) {
- }
- 
- bool known(uint8_t kind) {
+@@ -35,1 +43,1 @@
 -    return (kind >= 1 && kind <= 8) || (kind >= 32 && kind <= 35) || (kind >= 64 && kind <= 72) || (kind >= 96 && kind <= 99);
 +    return (kind >= 1 && kind <= 8) || (kind >= 32 && kind <= 36) || (kind >= 64 && kind <= 73) || (kind >= 96 && kind <= 100);
- }
- 
- std::optional<uint32_t> pixel_bytes(int32_t w, int32_t h) {
-     if (w < 0 || h < 0 || w > Canvas::MAX_SIDE || h > Canvas::MAX_SIDE || int64_t(w) * h > Canvas::MAX_PIXELS) return std::nullopt;
-     return uint32_t(uint64_t(w) * uint64_t(h) * 4);
- }
- 
+@@ -42,0 +51,18 @@
 +/// How many of `texts`, from `from` on, keep within the widths caps in order: their count, each text and all of them, and, when `sized`, the message cap as a WidthsRequest's, which bounds its WidthsAnswer too.
 +size_t widths_within(const std::vector<TextInFont>& texts, size_t from, const Caps& caps, bool sized) {
 +    const size_t most = std::min<size_t>(caps.widths, UINT32_MAX), longest = std::min<size_t>(caps.text, UINT32_MAX);
@@ -247,38 +144,20 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +    return widths_within(request.texts, 0, caps, false) == request.texts.size();
 +}
 +
- class Writer {
- public:
-     Writer(std::string& out, size_t limit) : out_(out), start_(out.size()), limit_(limit) {}
-@@ -74,6 +100,11 @@ class Writer {
-         if (!v.empty()) out_.append(reinterpret_cast<const char*>(v.data()), v.size());
-         return true;
-     }
+@@ -76,0 +103,5 @@
 +    bool floats(const std::vector<float>& v, size_t cap) {
 +        if (v.size() > SIZE_MAX / sizeof(float) || !room(v.size() * sizeof(float)) || !count(v.size(), cap)) return false;
 +        for (const float& f : v) f32(f);
 +        return true;
 +    }
-     template <class Write> bool value(Write write) {
-         const size_t at = out_.size();
-         u32(0);
-@@ -156,6 +187,12 @@ class Reader {
-         }
-         return true;
-     }
+@@ -158,0 +190,6 @@
 +    bool view(std::string_view& v, size_t n) {
 +        if (n > rest_.size()) return false;
 +        v = rest_.substr(0, n);
 +        rest_.remove_prefix(n);
 +        return true;
 +    }
-     template <class Read> bool value(Read read) {
-         uint32_t n = 0;
-         if (!u32(n) || n > rest_.size() || !read(rest_.substr(0, n))) return false;
-@@ -203,6 +240,14 @@ void commit(Frame& out, Frame& value) {
-     out.damage = std::move(value.damage);
- }
- 
+@@ -205,0 +243,8 @@
 +void commit(FrameDelta& out, FrameDelta& value) {
 +    out.seq = value.seq;
 +    commit(out.state, value.state);
@@ -287,13 +166,7 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +    out.damage = std::move(value.damage);
 +}
 +
- /// Replaces `out` with what `read` takes from all of `message` after its header, once the last byte has passed.
- template <class T, class Read> bool taken(std::string_view message, const Caps& caps, Kind kind, T& out, Read read) {
-     if (message.size() > caps.message) return false;
-@@ -247,6 +292,84 @@ template <class T> bool take_id(std::string_view message, const Caps& caps, Kind
-     return taken(message, caps, kind, out, [&](Reader& r, T& m) { return r.i32(m.*id); });
- }
- 
+@@ -249,0 +295,78 @@
 +/// Whether the painted Frame of a list and a damage of these lengths keeps within the frame and the message caps.
 +bool fits_frame(const Caps& caps, uint64_t list, uint64_t damage) {
 +    const uint64_t bytes = FRAME_HEAD + 4 + list + 4 + damage;
@@ -372,13 +245,7 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +    return read_runs(r, h.runs, h.length, base, [](uint32_t, uint32_t, std::string_view) {}) && r.value(seen) && r.done() && fits_frame(caps, h.length, damage.size());
 +}
 +
- } // namespace
- 
- std::optional<Kind> kind_of(std::string_view message) {
-@@ -424,26 +547,143 @@ bool decode(std::string_view message, const Caps& caps, const PixelsRequest& ask
-     });
- }
- 
+@@ -427,8 +550,13 @@
 -bool encode(const Frame& message, const Caps& caps, std::string& out) {
 -    return appended(out, caps, Kind::Frame, [&](Writer& w) {
 -        w.u64(message.seq);
@@ -400,9 +267,7 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +        for (float& width : m.widths)
 +            if (!r.f32(width)) return false;
 +        return true;
-     });
- }
- 
+@@ -437,0 +566,11 @@
 +bool encode(const Frame& message, const Caps& caps, std::string& out) {
 +    return appended(out, caps, Kind::Frame, [&](Writer& w) { return put_frame(w, message, caps, 0, nullptr); });
 +}
@@ -414,7 +279,7 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +    return true;
 +}
 +
- bool decode(std::string_view message, const Caps& caps, Frame& out) {
+@@ -439,1 +578,7 @@
 -    return taken(message, caps, Kind::Frame, out, [&](Reader& r, Frame& m) {
 +    std::string_view list;
 +    return decode(message, caps, out, list);
@@ -423,8 +288,7 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +bool decode(std::string_view message, const Caps& caps, Frame& out, std::string_view& list) {
 +    std::string_view painted;
 +    const bool taken_whole = message.size() <= caps.frame && taken(message, caps, Kind::Frame, out, [&](Reader& r, Frame& m) {
-         if (!r.u64(m.seq) || !read_state(r, m.state) || !r.flag(m.painted)) return false;
-         if (!m.painted) return true;
+@@ -442,2 +587,63 @@
 -        return r.value([&](std::string_view bytes) { return wire::decode(bytes, caps.values, m.list); })
 -            && r.value([&](std::string_view bytes) { return wire::decode(bytes, caps.values, m.damage); });
 +        return r.value([&](std::string_view bytes) {
@@ -490,9 +354,7 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +            }
 +        });
 +        return wire::decode(damage, caps.values, m.damage);
-     });
- }
- 
+@@ -446,0 +653,34 @@
 +bool delta_ids(std::string_view message, uint64_t& seq, uint64_t& base) {
 +    Reader r(message);
 +    uint64_t s = 0, b = 0;
@@ -527,13 +389,7 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +    return true;
 +}
 +
- bool encode(const State& message, const Caps& caps, std::string& out) {
-     return appended(out, caps, Kind::State, [&](Writer& w) {
-         put_state(w, message);
-@@ -605,4 +845,34 @@ bool decode(std::string_view message, const Caps& caps, PixelsRequest& out) {
-     });
- }
- 
+@@ -607,0 +848,30 @@
 +size_t widths_in_request(const std::vector<TextInFont>& texts, size_t from, const Caps& caps) {
 +    return widths_within(texts, from, caps, true);
 +}
@@ -564,49 +420,27 @@ diff --git a/core/src/remote.cpp b/core/src/remote.cpp
 +    });
 +}
 +
- } // namespace twlite::remote
 diff --git a/core/src/remote.h b/core/src/remote.h
-@@ -19,9 +19,9 @@ constexpr uint8_t VERSION = 1;
- /// Kinds from 1 go from the platform to the renderer and kinds from 64 back; those from 32 answer the requests from 96.
- enum class Kind : uint8_t {
-     FrameRequest = 1, SetWidth = 2, SetMaxHeight = 3, SetTheme = 4, Touch = 5, Hover = 6, ClearSelection = 7, ClaimQuery = 8,
+@@ -22,3 +22,3 @@
 -    FontAnswer = 32, WidthAnswer = 33, ImageAnswer = 34, PixelsAnswer = 35,
 -    Frame = 64, State = 65, Messages = 66, Pointer = 67, Selection = 68, ClaimAnswer = 69, FontRelease = 70, CanvasRun = 71, CanvasRelease = 72,
 -    FontRequest = 96, WidthRequest = 97, ImageRequest = 98, PixelsRequest = 99,
 +    FontAnswer = 32, WidthAnswer = 33, ImageAnswer = 34, PixelsAnswer = 35, WidthsAnswer = 36,
 +    Frame = 64, State = 65, Messages = 66, Pointer = 67, Selection = 68, ClaimAnswer = 69, FontRelease = 70, CanvasRun = 71, CanvasRelease = 72, FrameDelta = 73,
 +    FontRequest = 96, WidthRequest = 97, ImageRequest = 98, PixelsRequest = 99, WidthsRequest = 100,
- };
- 
- struct Caps {
-@@ -31,6 +31,12 @@ struct Caps {
-     size_t text = size_t(4) << 20;
-     size_t url = size_t(8) << 20;
-     size_t messages = 1024;
+@@ -33,0 +34,6 @@
 +    size_t widths = 256;
 +    size_t widths_text = size_t(16) << 10;
 +    /// Bytes of one Frame, and of the Frame a FrameDelta stands for once rebuilt; SIZE_MAX leaves Frames to `message` alone.
 +    size_t frame = SIZE_MAX;
 +    /// Bytes of the painted list each end keeps for a FrameDelta to copy from, and of a list a FrameDelta rebuilds; both ends take the same, and 0 sends every painted Frame whole.
 +    size_t delta_base = size_t(256) << 10;
- };
- 
- enum class Paint : uint8_t { Skip = 0, IfDirty = 1, Force = 2 };
-@@ -93,6 +99,10 @@ struct PixelsAnswer {
-     std::vector<uint8_t> rgba;
- };
- 
+@@ -95,0 +102,4 @@
 +struct WidthsAnswer {
 +    std::vector<float> widths;
 +};
 +
- struct State {
-     double width = 0;
-     int32_t height = 0;
-@@ -109,6 +119,27 @@ struct Frame {
-     wire::Damage damage;
- };
- 
+@@ -111,0 +122,21 @@
 +/// Where encode(Frame) wrote a painted Frame's list: `size` bytes from byte `at` of its output, and, while the list kept within the bytes it was given, where each command starts and, last, where the list ends, counted from the list's first byte; no starts for a longer list or an unpainted Frame.
 +struct WrittenList {
 +    size_t at = 0, size = 0;
@@ -628,54 +462,24 @@ diff --git a/core/src/remote.h b/core/src/remote.h
 +    wire::Damage damage;
 +};
 +
- struct Messages {
-     std::vector<std::string> texts;
- };
-@@ -163,6 +194,10 @@ struct PixelsRequest {
-     int32_t id = 0, x = 0, y = 0, w = 0, h = 0;
- };
- 
+@@ -165,0 +197,4 @@
 +struct WidthsRequest {
 +    std::vector<TextInFont> texts;
 +};
 +
- std::optional<Kind> kind_of(std::string_view message);
- bool is_platform_message(std::string_view type);
- 
-@@ -178,6 +213,7 @@ bool encode(const FontAnswer& message, const Caps& caps, std::string& out);
- bool encode(const WidthAnswer& message, const Caps& caps, std::string& out);
- bool encode(const ImageAnswer& message, const Caps& caps, std::string& out);
- bool encode(const PixelsAnswer& message, const Caps& caps, std::string& out);
+@@ -180,0 +216,1 @@
 +bool encode(const WidthsAnswer& message, const Caps& caps, std::string& out);
- bool encode(const Frame& message, const Caps& caps, std::string& out);
- bool encode(const State& message, const Caps& caps, std::string& out);
- bool encode(const Messages& message, const Caps& caps, std::string& out);
-@@ -191,7 +227,13 @@ bool encode(const FontRequest& message, const Caps& caps, std::string& out);
- bool encode(const WidthRequest& message, const Caps& caps, std::string& out);
- bool encode(const ImageRequest& message, const Caps& caps, std::string& out);
- bool encode(const PixelsRequest& message, const Caps& caps, std::string& out);
+@@ -193,0 +230,1 @@
 +bool encode(const WidthsRequest& message, const Caps& caps, std::string& out);
- bool encode_canvas_run(int32_t id, int32_t w, int32_t h, const std::vector<CanvasOp>& ops, const Caps& caps, std::string& out);
+@@ -194,0 +232,5 @@
 +bool encode(const FrameDelta& message, const Caps& caps, std::string& out);
 +/// As encode(message, caps, out), and `list` where it wrote the list, its starts noted while the list keeps within `most` bytes; `list` untouched on false.
 +bool encode(const Frame& message, const Caps& caps, std::string& out, size_t most, WrittenList& list);
 +/// How many of `texts`, from `from` on, one WidthsRequest holds within `caps`, together with its WidthsAnswer: as many as encode() takes in order, 0 when even the first is past them.
 +size_t widths_in_request(const std::vector<TextInFont>& texts, size_t from, const Caps& caps);
- 
- bool decode(std::string_view message, const Caps& caps, FrameRequest& out);
- bool decode(std::string_view message, const Caps& caps, SetWidth& out);
-@@ -205,6 +247,7 @@ bool decode(std::string_view message, const Caps& caps, FontAnswer& out);
- bool decode(std::string_view message, const Caps& caps, WidthAnswer& out);
- bool decode(std::string_view message, const Caps& caps, ImageAnswer& out);
- bool decode(std::string_view message, const Caps& caps, const PixelsRequest& asked, PixelsAnswer& out);
+@@ -207,0 +250,1 @@
 +bool decode(std::string_view message, const Caps& caps, const WidthsRequest& asked, WidthsAnswer& out);
- bool decode(std::string_view message, const Caps& caps, Frame& out);
- bool decode(std::string_view message, const Caps& caps, State& out);
- bool decode(std::string_view message, const Caps& caps, Messages& out);
-@@ -218,6 +261,14 @@ bool decode(std::string_view message, const Caps& caps, FontRequest& out);
- bool decode(std::string_view message, const Caps& caps, WidthRequest& out);
- bool decode(std::string_view message, const Caps& caps, ImageRequest& out);
- bool decode(std::string_view message, const Caps& caps, PixelsRequest& out);
+@@ -220,0 +264,8 @@
 +bool decode(std::string_view message, const Caps& caps, WidthsRequest& out);
 +bool decode(std::string_view message, const Caps& caps, FrameDelta& out);
 +/// As decode(message, caps, out), and `list` views the bytes of a painted Frame's list in `message`, empty for an unpainted one; both untouched on false.
@@ -684,42 +488,19 @@ diff --git a/core/src/remote.h b/core/src/remote.h
 +bool delta_ids(std::string_view message, uint64_t& seq, uint64_t& base);
 +/// The painted Frame a FrameDelta stands for, rebuilt on `base`, the list of painted Frame `base_seq`, with the rebuilt list's bytes in `list`; both untouched on false.
 +bool rebuild(std::string_view message, const Caps& caps, uint64_t base_seq, std::string_view base, Frame& out, std::string& list);
- 
- class Channel {
- public:
 diff --git a/core/src/renderer.cpp b/core/src/renderer.cpp
-@@ -2,6 +2,7 @@
- 
- #include "computed_style.h"
- #include "css.h"
+@@ -4,0 +5,1 @@
 +#include "text_widths.h"
- #include "tw_ua_stylesheet.h"
- 
- #include <litehtml.h>
-@@ -554,11 +555,6 @@ constexpr size_t MAX_CACHED_PAINTS = 128;
- constexpr size_t MAX_CACHED_COMMANDS = 50000;
- /// A repeated background is recorded tile by tile while the display list is shorter than this; then once per layer.
- constexpr size_t MAX_TILED_COMMANDS = 65536;
+@@ -557,5 +557,0 @@
 -/// Measured widths, keyed by their text: longer text is measured each time, and every face's keys
 -/// together stay within the byte bound.
 -constexpr size_t MAX_WIDTH_ENTRIES = 4096;
 -constexpr size_t MAX_WIDTH_KEY = 256;
 -constexpr size_t MAX_WIDTH_BYTES = 1 << 20;
- /// Past this a selectable run's carets are spread evenly over its width rather than measured: a press
- /// or a move must not shape a long unbroken run once per probe.
- constexpr size_t MAX_MEASURED_RUN = 4096;
-@@ -634,19 +630,23 @@ struct Renderer::Node {
- };
- 
- #ifdef TW_LITEHTML_TWIDGET
+@@ -636,0 +633,2 @@
 +class Container;
 +
- /// Where overflow-wrap may break a word that does not fit: between user-perceived characters, measured
- /// through the container like any other text. Clusters are approximated from code points (combining
- /// marks, variation selectors, skin tones, tags and ZWJ sequences stay together; regional indicators
- /// pair up), which is all the fork asks of a platform without a grapheme API.
- class TextBreaker final : public litehtml::text_breaker {
- public:
+@@ -643,3 +641,5 @@
 -    TextBreaker(litehtml::document_container& measure, const std::string& text, litehtml::uint_ptr font)
 -        : measure_(measure), text_(text), font_(font) {
 -        boundaries_.push_back(0);
@@ -728,92 +509,47 @@ diff --git a/core/src/renderer.cpp b/core/src/renderer.cpp
 +
 +    static std::vector<size_t> points(const std::string& text) {
 +        std::vector<size_t> boundaries{0};
-         bool ascii = std::all_of(text.begin(), text.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
-         if (ascii) {
+@@ -648,2 +648,2 @@
 -            for (size_t i = 1; i <= text.size(); i++) boundaries_.push_back(i);
 -            return;
 +            for (size_t i = 1; i <= text.size(); i++) boundaries.push_back(i);
 +            return boundaries;
-         }
-         auto decode = [&](size_t at, uint32_t& cp) {
-             unsigned char c = (unsigned char)text[at];
-@@ -670,31 +670,32 @@ class TextBreaker final : public litehtml::text_breaker {
-             size_t n = decode(at, cp);
-             bool joined = at > 0 && (extends(cp) || previous == 0x200d || (regional(cp) && regionals % 2 == 1));
-             regionals = regional(cp) ? regionals + 1 : 0;
+@@ -673,1 +673,1 @@
 -            if (at > 0 && !joined) boundaries_.push_back(at);
 +            if (at > 0 && !joined) boundaries.push_back(at);
-             previous = cp;
-             at += n;
-         }
+@@ -677,1 +677,2 @@
 -        boundaries_.push_back(text.size());
 +        boundaries.push_back(text.size());
 +        return boundaries;
-     }
- 
-     size_t fit(size_t start, litehtml::pixel_t width) override {
-         auto first = std::lower_bound(boundaries_.begin(), boundaries_.end(), start);
-         if (first == boundaries_.end() || first + 1 == boundaries_.end()) return start;
-         // At least one character goes on the line, however narrow it is.
-         size_t lo = size_t(first - boundaries_.begin()) + 1, hi = boundaries_.size() - 1;
+@@ -685,1 +686,1 @@
 -        if (float(width) <= 0 || measure(start, boundaries_[lo]) > float(width)) return boundaries_[lo];
 +        if (float(width) <= 0 || measure(start, boundaries_[lo], *first == start) > float(width)) return boundaries_[lo];
-         // The end of the line is near its start: halving the whole rest of the text measures it for every line.
-         for (size_t step = 1; lo < hi; step *= 2) {
-             size_t probe = std::min(hi, lo + step);
+@@ -689,1 +690,1 @@
 -            if (measure(start, boundaries_[probe]) > float(width)) {
 +            if (measure(start, boundaries_[probe], false) > float(width)) {
-                 hi = probe - 1;
-                 break;
-             }
-             lo = probe;
-         }
-         while (lo < hi) {
-             size_t mid = (lo + hi + 1) / 2;
+@@ -697,1 +698,1 @@
 -            if (measure(start, boundaries_[mid]) <= float(width)) lo = mid;
 +            if (measure(start, boundaries_[mid], false) <= float(width)) lo = mid;
-             else hi = mid - 1;
-         }
-         return boundaries_[lo];
-@@ -703,17 +704,16 @@ class TextBreaker final : public litehtml::text_breaker {
-     litehtml::pixel_t minimum_width() override {
-         if (minimum_ < 0) {
-             minimum_ = 0;
+@@ -706,1 +707,1 @@
 -            for (size_t i = 1; i < boundaries_.size(); i++) minimum_ = std::max(minimum_, measure(boundaries_[i - 1], boundaries_[i]));
 +            for (size_t i = 1; i < boundaries_.size(); i++) minimum_ = std::max(minimum_, measure(boundaries_[i - 1], boundaries_[i], true));
-         }
-         return litehtml::pixel_t(minimum_);
-     }
- 
- private:
+@@ -712,3 +713,2 @@
 -    float measure(size_t from, size_t to) {
 -        return float(measure_.text_width(text_.substr(from, to - from).c_str(), font_));
 -    }
 +    /// The width of [from, to), one character when `character`.
 +    float measure(size_t from, size_t to, bool character);
- 
+@@ -716,1 +716,1 @@
 -    litehtml::document_container& measure_;
 +    Container& measure_;
-     std::string text_;
-     litehtml::uint_ptr font_;
-     std::vector<size_t> boundaries_;
-@@ -723,7 +723,11 @@ class TextBreaker final : public litehtml::text_breaker {
- 
- // ───────────────────────── litehtml container ─────────────────────────
- 
+@@ -726,1 +726,5 @@
 -class Container : public litehtml::document_container {
 +class Container : public litehtml::document_container
 +#ifdef TW_LITEHTML_TWIDGET
 +    , private LayoutWidths::Fonts
 +#endif
 +{
- public:
-     Container(Renderer& r, Backend& backend) : r_(r), backend_(backend) {}
-     ~Container() override {
-@@ -748,18 +752,43 @@ class Container : public litehtml::document_container {
-     /// nothing again, and the renderer stops (Renderer::stop_layout).
-     void layout(float width) {
-         uint64_t elements = 0;
+@@ -751,2 +755,5 @@
 -        std::vector<const litehtml::element*> pending;
 -        if (auto root = doc_->root()) pending.push_back(root.get());
 +        std::vector<std::pair<litehtml::element*, bool>> pending;
@@ -821,11 +557,10 @@ diff --git a/core/src/renderer.cpp b/core/src/renderer.cpp
 +        std::vector<litehtml::el_text*> owed, shown;
 +#endif
 +        if (auto root = doc_->root()) pending.emplace_back(root.get(), false);
-         while (!pending.empty()) {
+@@ -754,1 +761,1 @@
 -            const litehtml::element* el = pending.back();
 +            auto [el, hidden] = pending.back();
-             pending.pop_back();
-             elements++;
+@@ -757,1 +764,10 @@
 -            for (const auto& child : el->children()) pending.push_back(child.get());
 +            hidden = hidden || el->css().get_display() == litehtml::display_none;
 +#ifdef TW_LITEHTML_TWIDGET
@@ -837,17 +572,15 @@ diff --git a/core/src/renderer.cpp b/core/src/renderer.cpp
 +#endif
 +            const auto& children = el->children();
 +            for (auto it = children.rbegin(); it != children.rend(); ++it) pending.emplace_back(it->get(), hidden);
-         }
+@@ -758,0 +775,3 @@
 +#ifdef TW_LITEHTML_TWIDGET
 +        widths_.before(owed, shown);
 +#endif
-         doc_->set_layout_budget(kLayoutBudgetBase + kLayoutBudgetPerElement * elements);
-         doc_->render(litehtml::pixel_t(width));
+@@ -760,0 +780,3 @@
 +#ifdef TW_LITEHTML_TWIDGET
 +        widths_.after();
 +#endif
-         if (doc_->layout_exhausted()) r_.stop_layout(doc_->layout_spent());
-     }
+@@ -762,0 +785,7 @@
 +#ifdef TW_LITEHTML_TWIDGET
 +    /// A character's width where a text breaks, as text_width gives it.
 +    litehtml::pixel_t break_width(const char* text, litehtml::uint_ptr h) {
@@ -855,27 +588,13 @@ diff --git a/core/src/renderer.cpp b/core/src/renderer.cpp
 +        return text_width(text, h);
 +    }
 +#endif
- 
-     /// The last layout ran past the budget: the document is laid out no more.
-     bool exhausted() const { return doc_ && doc_->layout_exhausted(); }
-@@ -1381,6 +1410,7 @@ class Container : public litehtml::document_container {
-     std::shared_ptr<litehtml::text_breaker> create_text_breaker(const std::string& text, litehtml::uint_ptr font) override {
-         return fonts_.count(font) ? std::make_shared<TextBreaker>(*this, text, font) : nullptr;
-     }
+@@ -1383,0 +1413,1 @@
 +    bool measures_text_later() const override { return true; }
- #endif
-     litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr h) override {
-         auto it = fonts_.find(h);
-@@ -2338,39 +2368,10 @@ class Container : public litehtml::document_container {
- private:
-     /// A backend font for one description, shared by every document and font handle asking for it,
-     /// with the widths measured in it.
+@@ -2341,2 +2371,1 @@
 -    struct Face {
 -        int handle = 0;
 +    struct Face : FaceWidths {
-         FontMetrics metrics;
-         int uses = 0;  // litehtml font handles on it
-         uint64_t used = 0;
+@@ -2346,28 +2374,0 @@
 -        struct Hash {
 -            using is_transparent = void;
 -            size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
@@ -904,13 +623,7 @@ diff --git a/core/src/renderer.cpp b/core/src/renderer.cpp
 -            if (pool) *pool += text.size();
 -            return w;
 -        }
-     };
-     using FaceKey = std::tuple<std::string, float, int, bool, std::string>;
-     Face* face_for(const std::string& family, float size, int weight, bool italic, const std::string& features = {}) {
-@@ -2417,6 +2418,23 @@ class Container : public litehtml::document_container {
-             return w;
-         }
-     };
+@@ -2419,0 +2421,17 @@
 +#ifdef TW_LITEHTML_TWIDGET
 +    const Font* font_of(litehtml::uint_ptr h) const {
 +        const auto it = fonts_.find(h);
@@ -928,23 +641,11 @@ diff --git a/core/src/renderer.cpp b/core/src/renderer.cpp
 +    }
 +    std::vector<size_t> break_points(const std::string& text) const override { return TextBreaker::points(text); }
 +#endif
-     struct Image {
-         int id = 0;
-         int canvas = 0;
-@@ -2522,6 +2540,9 @@ class Container : public litehtml::document_container {
-     std::map<FaceKey, std::unique_ptr<Face>> faces_;
-     uint64_t face_clock_ = 0;
-     std::unordered_map<litehtml::uint_ptr, Font> fonts_;
+@@ -2524,0 +2543,3 @@
 +#ifdef TW_LITEHTML_TWIDGET
 +    LayoutWidths widths_{backend_, *this, width_bytes_};
 +#endif
-     size_t built_fonts_ = 0;
-     litehtml::uint_ptr next_font_ = 0;
-     std::unordered_map<std::string, Image> images_;
-@@ -2557,6 +2578,13 @@ class Container : public litehtml::document_container {
-     }
- };
- 
+@@ -2559,0 +2581,7 @@
 +#ifdef TW_LITEHTML_TWIDGET
 +float TextBreaker::measure(size_t from, size_t to, bool character) {
 +    const std::string piece = text_.substr(from, to - from);
@@ -952,25 +653,12 @@ diff --git a/core/src/renderer.cpp b/core/src/renderer.cpp
 +}
 +#endif
 +
- // ───────────────────────── Renderer ─────────────────────────
- 
- Renderer::Renderer(double width, double dpr, bool dark, Backend& backend, Clock* clock)
 diff --git a/core/src/renderer_end.cpp b/core/src/renderer_end.cpp
-@@ -1,8 +1,10 @@
- // RendererEnd: each Backend call of the renderer becomes a message or a request that waits, each call ends with the reports in a fixed order, and the first failure stops the end for good.
- #include "renderer_end.h"
- 
+@@ -3,0 +4,1 @@
 +#include <algorithm>
- #include <cstdint>
- #include <cstring>
+@@ -5,0 +7,1 @@
 +#include <functional>
- #include <utility>
- 
- namespace twlite::remote {
-@@ -25,8 +27,34 @@ bool same(const State& a, const State& b) {
-         && bits_of(a.next_tick_in) == bits_of(b.next_tick_in) && a.frame_asked == b.frame_asked;
- }
- 
+@@ -27,0 +30,15 @@
 +/// What a FrameDelta run costs before its bytes: a copy's tag, offset and length, a literal's tag and length.
 +constexpr size_t COPY_RUN_BYTES = 1 + 4 + 4, LITERAL_RUN_BYTES = 1 + 4;
 +/// How many commands of the base with a command's hash are compared with it when it does not continue the last copy.
@@ -986,8 +674,7 @@ diff --git a/core/src/renderer_end.cpp b/core/src/renderer_end.cpp
 +    return a.hash < b.hash || (a.hash == b.hash && a.unit < b.unit);
 +}
 +
- } // namespace
- 
+@@ -29,0 +47,11 @@
 +/// A painted list as encoded once: unit 0 is its head, unit k from 1 its command k - 1, each bytes [bounds[k], bounds[k + 1]); its commands by hash for the next list to find.
 +struct RendererEnd::Painted {
 +    uint64_t seq = 0;
@@ -999,13 +686,7 @@ diff --git a/core/src/renderer_end.cpp b/core/src/renderer_end.cpp
 +    std::string_view unit(size_t u) const { return std::string_view(bytes).substr(bounds[u], bounds[u + 1] - bounds[u]); }
 +};
 +
- template <class Encode> bool RendererEnd::post(Encode encode_message) {
-     if (stopped()) return false;
-     std::string bytes;
-@@ -73,6 +101,24 @@ class RendererEnd::Proxy final : public Backend {
-         return answered(WidthRequest{font, text}, answer) ? answer.width : 0;
-     }
- 
+@@ -75,0 +104,18 @@
 +    std::vector<float> text_widths(const std::vector<TextInFont>& texts) override {
 +        std::vector<float> widths(texts.size(), 0.f);
 +        for (size_t i = 0; i < texts.size() && !end_.stopped();) {
@@ -1024,30 +705,12 @@ diff --git a/core/src/renderer_end.cpp b/core/src/renderer_end.cpp
 +        return widths;
 +    }
 +
-     bool load_image(int id, const std::string& url, float& w, float& h) override {
-         if (url.size() > end_.caps_.url) return false;
-         ImageAnswer answer;
-@@ -122,6 +168,7 @@ RendererEnd::~RendererEnd() = default;
- 
- bool RendererEnd::stop(const std::string& reason) {
-     if (reason_.empty()) reason_ = reason;
+@@ -124,0 +171,1 @@
 +    base_.reset();
-     return false;
- }
- 
-@@ -255,14 +302,112 @@ void RendererEnd::finish(const std::vector<twidget::Json>& messages, const Point
-     const State state = current_state();
-     if (frame) {
-         frame->state = state;
+@@ -258,1 +305,1 @@
 -        if (send(*frame)) sent_state_ = state;
 +        if (send_frame(*frame)) sent_state_ = state;
-         return;
-     }
-     if (claim && !send(*claim)) return;
-     if (sent_state_ && same(*sent_state_, state)) return;
-     if (send(state)) sent_state_ = state;
- }
- 
+@@ -265,0 +313,98 @@
 +bool RendererEnd::send_frame(const Frame& frame) {
 +    if (stopped()) return false;
 +    if (!frame.painted) return send(frame);
@@ -1146,37 +809,16 @@ diff --git a/core/src/renderer_end.cpp b/core/src/renderer_end.cpp
 +    return runs;
 +}
 +
- State RendererEnd::current_state() const {
-     return State{renderer_->width(), renderer_->viewport_height(), renderer_->dirty(), renderer_->wants_tick(), renderer_->next_tick_in(), frame_asked_};
- }
 diff --git a/core/src/renderer_end.h b/core/src/renderer_end.h
-@@ -38,6 +38,7 @@ class RendererEnd {
- 
- private:
-     class Proxy;
+@@ -40,0 +41,1 @@
 +    struct Painted;
- 
-     template <class Encode> bool post(Encode encode_message);
-     template <class M> bool send(const M& message);
-@@ -48,6 +49,9 @@ class RendererEnd {
-     void run_frame(const FrameRequest& request, Output& out);
-     void pointed(const std::vector<twidget::Json>& messages);
-     void finish(const std::vector<twidget::Json>& messages, const Pointer* pointer = nullptr, Frame* frame = nullptr, const ClaimAnswer* claim = nullptr);
+@@ -50,0 +52,3 @@
 +    bool send_frame(const Frame& frame);
 +    /// Copies of what `list`, whose units hash to `hashes`, shares byte for byte with `base`, no more than the base holds in all, and literals for the rest, in as few bytes as such runs take; none when nothing is worth copying.
 +    static std::vector<DeltaRun> runs_for(const Painted& base, const Painted& list, const std::vector<size_t>& hashes);
-     State current_state() const;
- 
-     RendererChannel& channel_;
-@@ -56,6 +60,8 @@ class RendererEnd {
-     std::optional<State> sent_state_;
-     std::string sent_selection_;
-     bool frame_asked_ = false;
+@@ -58,0 +63,2 @@
 +    /// The list of the last painted Frame sent while it is within `delta_base`, for the next one to copy from; made before the renderer, whose construction may stop the end.
 +    std::unique_ptr<Painted> base_;
-     std::unique_ptr<Proxy> proxy_;
-     std::unique_ptr<Renderer> renderer_;
- };
 diff --git a/core/src/text_widths.cpp b/core/src/text_widths.cpp
 @@ -0,0 +1,87 @@
 +// LayoutWidths: a layout's unknown widths asked for in one Backend::text_widths call each, in the order the layout meets them, within what the face caches keep.
@@ -1368,19 +1010,10 @@ diff --git a/core/src/text_widths.h b/core/src/text_widths.h
 +
 +} // namespace twlite
 diff --git a/core/src/wire.cpp b/core/src/wire.cpp
-@@ -40,6 +40,8 @@ static_assert(CANVAS_OP_BITS == 38 && PAINT_BITS == 3);
- /// The fewest bytes one item of a counted list takes.
- constexpr size_t STOP_BYTES = 8, FLOAT_BYTES = 4, OP_BYTES = 1, FILTER_BYTES = 17, COMMAND_BYTES = 5, CANVAS_OP_BYTES = 9, CLIP_BYTES = 9,
-     RECT_BYTES = 16;
+@@ -42,0 +43,2 @@
 +/// A list's form, version and command count.
 +constexpr size_t LIST_HEAD_BYTES = 2 + 4;
- 
- using Clips = std::vector<CanvasClip>;
- using Pixels = std::vector<uint8_t>;
-@@ -736,18 +738,44 @@ bool read_op(Reader& r, const Caps& caps, ReadPayloads<Clips>& clips, ReadPayloa
-     return true;
- }
- 
+@@ -738,0 +741,25 @@
 +/// Writes a list, noting in `starts`, when given, where each command starts and where the list ends, from the list's first byte, until one of them passes `most`: then `starts` is left empty, its room given back.
 +bool write_list(Writer& w, const Caps& caps, const DisplayList& list, std::vector<size_t>* starts, size_t most) {
 +    const size_t origin = w.size();
@@ -1406,9 +1039,7 @@ diff --git a/core/src/wire.cpp b/core/src/wire.cpp
 +    return true;
 +}
 +
- } // namespace
- 
- bool encode(const DisplayList& list, const Caps& caps, std::string& out) {
+@@ -742,9 +769,10 @@
 -    return appended(out, [&](Writer& w) {
 -        w.head(Form::List);
 -        if (!w.count(list.size(), caps.commands)) return false;
@@ -1428,62 +1059,30 @@ diff --git a/core/src/wire.cpp b/core/src/wire.cpp
 +    if (!appended(out, [&](Writer& w) { return write_list(w, caps, list, may_fit ? &at : nullptr, most); })) return false;
 +    starts = std::move(at);
 +    return true;
- }
- 
- bool decode(std::string_view bytes, const Caps& caps, DisplayList& out) {
 diff --git a/core/src/wire.h b/core/src/wire.h
-@@ -46,6 +46,8 @@ using Damage = std::optional<std::vector<Rect>>;
- 
- /// Appends `list` to `out` without the members equal to their version-1 defaults. False, `out` cut back to its size on entry, for what the decoder would refuse under `caps`: a count or a length past its cap or UINT32_MAX, or an enum value version 1 does not know, in a member its kind paints or not.
- bool encode(const DisplayList& list, const Caps& caps, std::string& out);
+@@ -48,0 +49,2 @@
 +/// As encode(list, caps, out), and replaces `starts` with where each command starts and, last, where the list ends, counted from the list's first byte whatever `out` held before, while the list keeps within `most` bytes: for a longer one `starts` is left empty. `starts` untouched on false.
 +bool encode(const DisplayList& list, const Caps& caps, std::string& out, std::vector<size_t>& starts, size_t most = SIZE_MAX);
- /// Appends `damage` to `out`; false, `out` as on entry, for more rectangles than `caps.rects` or UINT32_MAX.
- bool encode(const Damage& damage, const Caps& caps, std::string& out);
- /// Appends `ops` to `out`; false, `out` as on entry, for what the decoder would refuse, as for a list.
 diff --git a/litehtml/include/litehtml/document_container.h b/litehtml/include/litehtml/document_container.h
-@@ -47,6 +47,8 @@ namespace litehtml
-         virtual void               delete_font(litehtml::uint_ptr hFont)                                            = 0;
-         virtual pixel_t            text_width(const char* text, litehtml::uint_ptr hFont)                           = 0;
-         virtual std::shared_ptr<text_breaker> create_text_breaker(const std::string&, uint_ptr) { return nullptr; }
+@@ -49,0 +50,2 @@
 +        // el_text may owe its width until it is read, so that a container measures many at once.
 +        virtual bool               measures_text_later() const { return false; }
-         virtual void               draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont,
-                                              litehtml::web_color color, const litehtml::position& pos)              = 0;
-         virtual pixel_t            pt_to_px(float pt) const                                                         = 0;
 diff --git a/litehtml/include/litehtml/el_text.h b/litehtml/include/litehtml/el_text.h
-@@ -17,6 +17,7 @@ namespace litehtml
-         bool        m_draw_spaces;
-         uint_ptr    m_measured_font = 0;
-         int         m_measured_transform = -1;
+@@ -19,0 +20,1 @@
 +        bool        m_width_owed = false;
-         std::shared_ptr<text_breaker> m_breaker;
-         mutable int8_t m_strong_direction = 2;  // 2: not looked at yet
- 
-@@ -27,7 +28,14 @@ namespace litehtml
-         void set_text(const std::string& text);
-         void compute_styles(bool recursive) override;
-         const std::string& display_text() const { return m_use_transformed ? m_transformed_text : m_text; }
+@@ -29,0 +31,3 @@
 +        bool width_owed() const { return m_width_owed; }
 +        uint_ptr measured_font() const { return m_measured_font; }
 +        void measure_width();
-         std::shared_ptr<text_breaker> breaker();
+@@ -30,0 +35,4 @@
 +        /// Whether inline layout may cut the text between its characters where a line ends.
 +        bool breaks_in_line() const;
 +        /// Whether the narrowest a box sized to its content can be takes the text's widest character.
 +        bool breaks_at_narrowest() const;
-         /// The direction of the text's first strong character: 1 right to left, -1 left to right, 0 none
-         /// (digits, punctuation, spaces, symbols).
-         int strong_direction() const;
 diff --git a/litehtml/src/el_text.cpp b/litehtml/src/el_text.cpp
-@@ -18,9 +18,18 @@ litehtml::el_text::el_text(const char* text, const document::ptr& doc) :
- 
- void litehtml::el_text::get_content_size(size& sz, pixel_t /*max_width*/)
- {
+@@ -20,0 +21,1 @@
 +    measure_width();
-     sz = m_size;
- }
- 
+@@ -23,0 +25,8 @@
 +void litehtml::el_text::measure_width()
 +{
 +    if(!m_width_owed)
@@ -1492,43 +1091,18 @@ diff --git a/litehtml/src/el_text.cpp b/litehtml/src/el_text.cpp
 +    m_size.width = get_document()->container()->text_width(display_text().c_str(), m_measured_font);
 +}
 +
- void litehtml::el_text::get_text(std::string& text) const
- {
-     text += m_text;
-@@ -76,6 +85,7 @@ void litehtml::el_text::set_text(const std::string& text)
-     m_draw_spaces     = true;
-     m_size            = size();
-     m_measured_font   = 0;
+@@ -78,0 +88,1 @@
 +    m_width_owed      = false;
-     m_breaker.reset();
-     mark_layout_dirty();
-     css_w()           = css_properties();
-@@ -155,17 +165,19 @@ void litehtml::el_text::compute_styles(bool /*recursive*/)
-         m_size.height      = 0;
-         m_size.width       = 0;
-         m_measured_font    = 0;
+@@ -157,0 +168,1 @@
 +        m_width_owed       = false;
-     } else
-     {
-         m_size.height = fm.height;
-         const int transform = m_use_transformed ? (is_white_space() ? -2 : int(m_css.get_text_transform())) : -3;
-         if(m_measured_font != font || m_measured_transform != transform)
-         {
-             m_breaker.reset();
+@@ -165,2 +175,0 @@
 -            m_size.width = get_document()->container()->text_width(
 -                m_use_transformed ? m_transformed_text.c_str() : m_text.c_str(), font);
-             m_measured_font      = font;
-             m_measured_transform = transform;
+@@ -168,0 +178,3 @@
 +            m_width_owed         = true;
 +            if(!get_document()->container()->measures_text_later())
 +                measure_width();
-         }
-     }
-     m_draw_spaces = fm.draw_spaces;
-@@ -178,6 +190,18 @@ std::shared_ptr<litehtml::text_breaker> litehtml::el_text::breaker()
-     return m_breaker;
- }
- 
+@@ -180,0 +193,12 @@
 +bool litehtml::el_text::breaks_in_line() const
 +{
 +    return !is_space() && !is_break() && css().get_wrapping() != overflow_wrap_normal &&
@@ -1541,26 +1115,11 @@ diff --git a/litehtml/src/el_text.cpp b/litehtml/src/el_text.cpp
 +           !is_white_space();
 +}
 +
- void litehtml::el_text::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
-                              const std::shared_ptr<render_item>& ri)
- {
 diff --git a/litehtml/src/render_inline_context.cpp b/litehtml/src/render_inline_context.cpp
-@@ -46,7 +46,7 @@ litehtml::rendered_width litehtml::render_item_inline_context::measure(pixel_t x
-                     supported = false;
-                     break;
-                 }
+@@ -49,1 +49,1 @@
 -                if(text->is_white_space())
 +                if(!text->breaks_at_narrowest())
-                     continue;
-                 auto breaker = text->breaker();
-                 if(!breaker)
-@@ -526,8 +526,7 @@ void litehtml::render_item_inline_context::place_inline(std::unique_ptr<line_box
-                 auto text = std::dynamic_pointer_cast<el_text>(item->get_el()->src_el());
-                 const auto wrapping = text_item->css().get_wrapping();
-                 const auto whitespace = text_item->css().get_white_space();
+@@ -529,2 +529,1 @@
 -                if(text && !text->is_space() && !text->is_break() && wrapping != overflow_wrap_normal &&
 -                   whitespace != white_space_nowrap && whitespace != white_space_pre)
 +                if(text && text->breaks_in_line())
-                 {
-                     pixel_t line_left = 0_px;
-                     pixel_t line_right = self_size.render_width;

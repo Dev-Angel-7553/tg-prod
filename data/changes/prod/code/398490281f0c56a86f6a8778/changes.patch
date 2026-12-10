@@ -1,24 +1,15 @@
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-@@ -2430,7 +2430,15 @@ public void updateEmojiStatus(TLRPC.EmojiStatus newStatus, TL_stars.StarGift gif
-     }
- 
-     public void updateEmojiStatus(long dialogId, TLRPC.EmojiStatus newStatus, TL_stars.StarGift gift) {
+@@ -2432,0 +2433,5 @@
 +        updateEmojiStatus(dialogId, newStatus, gift, null);
 +    }
 +
 +    /** @param onDone on the UI thread once the server answered the request, whatever the answer */
 +    public void updateEmojiStatus(long dialogId, TLRPC.EmojiStatus newStatus, TL_stars.StarGift gift, Runnable onDone) {
-         final boolean myself = dialogId == 0 || dialogId == getUserConfig().getClientUserId();
+@@ -2433,0 +2439,3 @@
 +        if (myself) {
 +            beginSelfEdit();
 +        }
-         TLRPC.EmojiStatus new_emoji_status = newStatus;
-         if (new_emoji_status instanceof TLRPC.TL_inputEmojiStatusCollectible && gift instanceof TL_stars.TL_starGiftUnique) {
-             new_emoji_status = emojiStatusCollectibleFromGift((TL_stars.TL_starGiftUnique) gift);
-@@ -2462,7 +2470,58 @@ public void updateEmojiStatus(long dialogId, TLRPC.EmojiStatus newStatus, TL_sta
-         }
-         getMessagesController().updateEmojiStatusUntilUpdate(dialogId, new_emoji_status);
-         getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_EMOJI_STATUS);
+@@ -2465,1 +2473,52 @@
 -        getConnectionsManager().sendRequest(r, null);
 +        getConnectionsManager().sendRequest(r, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
 +            if (myself) {
@@ -72,24 +63,12 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControll
 +            }
 +        }
 +        putUsers(users, fromCache);
-     }
- 
-     public void removeFilter(DialogFilter filter) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationGlow.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationGlow.java
-@@ -19,6 +19,7 @@
- import android.os.Build;
- import android.os.SystemClock;
- 
+@@ -21,0 +22,1 @@
 +import org.intellij.lang.annotations.Language;
- import org.telegram.messenger.AndroidUtilities;
- 
- import java.util.Random;
-@@ -96,182 +97,185 @@ public static int nightTint(int color) {
-         return Color.HSVToColor(Color.alpha(color), hsv);
-     }
- 
+@@ -98,0 +100,1 @@
 +    @Language("AGSL")
-     private static final String SHADER =
+@@ -100,39 +102,40 @@
 -        "uniform float2 uSize;\n" +
 -        "uniform float2 uOrigin;\n" +
 -        "uniform float uRadius;\n" +
@@ -169,7 +148,7 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationGlow
 +            float2 q = abs(p) - b + r;
 +            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 +        }
-         // [DICT-NIGHT-SEAM] the rim hot spots / hue at an angle (the same formulas as below, reusable for blending)
+@@ -140,135 +143,136 @@
 -        "float hotAt(float a, float t) {\n" +
 -        "  float h = 0.5 + 0.5 * sin(a * 2.0 + t * 1.15) * sin(a * 3.0 - t * 0.73 + 1.7);\n" +
 -        "  h = smoothstep(0.15, 1.0, h);\n" +
@@ -441,39 +420,15 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationGlow
 +            return half4(half3(outc * a), half(a));
 +        }
 +        """;
- 
-     private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-     private Object shader; // RuntimeShader
-@@ -433,7 +437,7 @@ public void draw(Canvas canvas, RectF bubble, float radius, float intensity, flo
-         // wave speed (Day constructor) scales the shader clock; Dark keeps 1×
-         final float time = ((SystemClock.uptimeMillis() - t0) % 3_600_000L) / 1000f * (dark ? 1f : DictationGlowConfig.get(DictationGlowConfig.SPEED));
-         final float halo = dp(26) + (dark ? dp(4) : dp(10)) * Math.max(0f, Math.min(1f, level)); // louder voice → the glow reaches further (Day: more, [DICT-DAY-VOICE])
+@@ -436,1 +440,1 @@
 -        if (shader != null && Build.VERSION.SDK_INT >= 33) {
 +        if (shader != null && Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated()) { // software canvases (blur snapshots) throw on RuntimeShader
-             final RuntimeShader s = (RuntimeShader) shader;
-             s.setFloatUniform("uSize", bubble.width(), bubble.height());
-             s.setFloatUniform("uOrigin", bubble.left, bubble.top);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsContainer.java
-@@ -12,6 +12,7 @@
- 
- import android.app.Activity;
- import android.content.Context;
+@@ -14,0 +15,1 @@
 +import org.telegram.ui.Components.AlertsCreator;
- import org.telegram.ui.Components.blur3.utils.Blur3Utils;
- import org.telegram.utils.glass.GlassEngine;
- import android.graphics.RectF;
-@@ -104,6 +105,7 @@
- import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
- import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
- import org.telegram.ui.Components.blur3.drawable.color.BlurredBackgroundColorProviderThemed;
+@@ -106,0 +108,1 @@
 +import org.telegram.ui.Components.blur3.drawable.color.BlurredBackgroundProvider;
- import org.telegram.ui.LaunchActivity;
- import org.telegram.ui.PeerColorActivity;
- import org.telegram.ui.ProfileActivity;
-@@ -134,6 +136,18 @@ public class ProfileGiftsContainer extends FrameLayout implements NotificationCe
-     private final FrameLayout buttonContainer;
-     private final CharSequence sendGiftsToFriendsText, addGiftsText;
-     private final ButtonWithCounterView button;
+@@ -136,0 +139,12 @@
 +    private ProfileActivity.Button2 button2;
 +
 +    /** The send button on another glass, e.g. the one of the media's tabs: the pill around the button. */
@@ -486,90 +441,34 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsConta
 +        drawable.setRadius(dp(22));
 +        button2.setBackground(drawable);
 +    }
-     private int buttonContainerHeightDp;
- 
-     private final LinearLayout checkboxLayout;
-@@ -757,7 +771,7 @@ public void onItemClick(UItem item, View view, int position, float x, float y) {
-                         listView.scrollToPosition(0);
-                     }
-                 } else {
+@@ -760,1 +774,1 @@
 -                    new StarGiftSheet(getContext(), currentAccount, parent.dialogId, resourcesProvider)
 +                    new StarGiftSheet(getContext(), currentAccount, parent.dialogId, Theme.getWindowsProvider(resourcesProvider))
-                         .setOnGiftUpdatedListener(() -> {
-                             update(false);
-                         })
-@@ -911,7 +925,7 @@ public int getIntrinsicWidth() {
- 
-                             final boolean newPinned = !savedStarGift.pinned_to_top;
-                             if (list.togglePinned(savedStarGift, newPinned, false)) {
+@@ -914,1 +928,1 @@
 -                                new UnpinSheet(getContext(), parent.dialogId, savedStarGift, resourcesProvider, () -> {
 +                                new UnpinSheet(getContext(), parent.dialogId, savedStarGift, Theme.getWindowsProvider(resourcesProvider), () -> {
-                                     ((GiftSheet.GiftCell) view).setPinned(newPinned, true);
-                                     listView.scrollToPosition(0);
-                                     return BulletinFactory.of(parent.fragment);
-@@ -948,7 +962,7 @@ public int getIntrinsicWidth() {
-                     if (isMineWithActions(currentAccount, DialogObject.getPeerDialogId(gift.owner_id))) {
-                         final boolean worn = StarGiftSheet.isWorn(currentAccount, gift);
-                         o.add(worn ? R.drawable.menu_takeoff : R.drawable.menu_wear, getString(worn ? R.string.Gift2Unwear : R.string.Gift2Wear), () -> {
+@@ -951,1 +965,1 @@
 -                            new StarGiftSheet(getContext(), currentAccount, parent.dialogId, resourcesProvider) {
 +                            new StarGiftSheet(getContext(), currentAccount, parent.dialogId, Theme.getWindowsProvider(resourcesProvider)) {
-                                 @Override
-                                 public BulletinFactory getBulletinFactory() {
-                                     return BulletinFactory.of(parent.fragment);
-@@ -965,7 +979,7 @@ public BulletinFactory getBulletinFactory() {
-                             .show();
-                     });
-                     o.addIf(link != null, R.drawable.msg_share, getString(R.string.ShareFile), () -> {
+@@ -968,1 +982,1 @@
 -                        new StarGiftSheet(getContext(), currentAccount, parent.dialogId, resourcesProvider) {
 +                        new StarGiftSheet(getContext(), currentAccount, parent.dialogId, Theme.getWindowsProvider(resourcesProvider)) {
-                             @Override
-                             public BulletinFactory getBulletinFactory() {
-                                 return BulletinFactory.of(parent.fragment);
-@@ -1001,7 +1015,7 @@ public BulletinFactory getBulletinFactory() {
-                     final long selfId = UserConfig.getInstance(currentAccount).getClientUserId();
-                     final boolean canTransfer = DialogObject.getPeerDialogId(gift.owner_id) == selfId;
-                     o.addIf(canTransfer, R.drawable.menu_transfer, getString(R.string.Gift2TransferOption), () -> {
+@@ -1004,1 +1018,1 @@
 -                        new StarGiftSheet(getContext(), currentAccount, parent.dialogId, resourcesProvider) {
 +                        new StarGiftSheet(getContext(), currentAccount, parent.dialogId, Theme.getWindowsProvider(resourcesProvider)) {
-                             @Override
-                             public BulletinFactory getBulletinFactory() {
-                                 return BulletinFactory.of(parent.fragment);
-@@ -1099,7 +1113,7 @@ public ProfileGiftsContainer(
-         this.list.load();
-         this.resourcesProvider = resourcesProvider;
- 
+@@ -1102,1 +1116,1 @@
 -        viewPager = new ViewPagerFixed(context) {
 +        viewPager = new ViewPagerFixed(context, resourcesProvider) {
-             @Override
-             public void onTabAnimationUpdate(boolean manual) {
-                 super.onTabAnimationUpdate(manual);
-@@ -1243,10 +1257,12 @@ public void applyReorder(ArrayList<Integer> itemIds) {
-         addView(viewPager, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
- 
-         tabsView = viewPager.createTabsView(true, 10);
+@@ -1245,0 +1260,2 @@
 +        // the content's keys, not the glass tabs' ones: these tabs are right on the profile's background (light over its
 +        // colours); the chip is a tint of the selected text
-         tabsView.setColors(
-             Theme.key_profile_tabSelectedLine,
-             Theme.key_windowBackgroundWhiteBlackText,
+@@ -1249,1 +1265,1 @@
 -            Theme.key_profile_tabText,
 +            Theme.key_windowBackgroundWhiteGrayText2,
-             Theme.key_profile_tabSelector,
-             Theme.key_actionBarDefault
-         );
-@@ -1360,7 +1376,7 @@ protected void onSend(LongSparseArray<TLRPC.Dialog> dids, int count, TLRPC.TL_fo
- //        tabsView.setBackgroundColor(backgroundColor);
-         addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 42, Gravity.TOP));
- 
+@@ -1363,1 +1379,1 @@
 -        ProfileActivity.Button2 button2 = new ProfileActivity.Button2(context);
 +        final ProfileActivity.Button2 button2 = this.button2 = new ProfileActivity.Button2(context);
-         BlurredBackgroundDrawable drawable = buttonGlassFactory.create(button2, new BlurredBackgroundColorProviderThemed(resourcesProvider, Theme.key_windowBackgroundWhite));
-         drawable.setPadding(dp(8));
-         drawable.setRadius(dp(22));
-@@ -2066,164 +2082,15 @@ public Integer getSelectorColor(int position) {
-     }
- 
-     private void openEnterNameAlert(String editing, Utilities.Callback<String> whenDone) {
+@@ -2069,139 +2084,0 @@
 -        final Context context = getContext();
 -
 -        Activity activity = AndroidUtilities.findActivity(context);
@@ -709,9 +608,7 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsConta
 -            dialogInterface.dismiss();
 -        });
 -        dialog[0] = builder.create();
-         if (currentMenu != null && currentMenu.actionBarPopupWindow != null) {
-             currentMenu.actionBarPopupWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
-         }
+@@ -2211,16 +2088,6 @@
 -        AndroidUtilities.requestAdjustNothing(activity, fragment.getClassGuid());
 -        dialog[0].setOnDismissListener(d -> {
 -            AndroidUtilities.hideKeyboard(editText);
@@ -734,9 +631,6 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsConta
 +            editing != null ? null : getString(R.string.Gift2NewCollectionText),
 +            getString(R.string.Gift2NewCollectionHint), editing, 12,
 +            getString(editing != null ? R.string.Edit : R.string.Create), resourcesProvider, whenDone::run);
-     }
- 
-     public void createCollection() {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/GiftBubbleShader.java b/TMessagesProj/src/main/java/org/telegram/ui/Stars/GiftBubbleShader.java
 @@ -0,0 +1,46 @@
 +package org.telegram.ui.Stars;
@@ -786,42 +680,25 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/GiftBubbleShader.
 +    }
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.java b/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.java
-@@ -13,14 +13,19 @@
- import android.graphics.RadialGradient;
- import android.graphics.RectF;
- import android.graphics.Shader;
+@@ -15,0 +16,1 @@
 +import android.os.Build;
- import android.view.MotionEvent;
+@@ -16,0 +18,1 @@
 +import android.view.VelocityTracker;
- import android.view.View;
+@@ -17,0 +20,2 @@
 +import android.view.ViewConfiguration;
 +import android.view.animation.AnimationUtils;
- import android.view.animation.DecelerateInterpolator;
- import android.view.animation.LinearInterpolator;
- 
- import androidx.annotation.NonNull;
- 
- import org.telegram.messenger.AndroidUtilities;
+@@ -23,0 +28,1 @@
 +import org.telegram.messenger.LiteMode;
- import org.telegram.messenger.MessagesController;
- import org.telegram.messenger.NotificationCenter;
- import org.telegram.messenger.Utilities;
-@@ -36,11 +41,41 @@
- import org.telegram.ui.ProfileActivity;
- 
- import java.util.ArrayList;
+@@ -38,0 +44,1 @@
 +import java.util.Collections;
- import java.util.HashSet;
- import java.util.List;
- 
+@@ -41,0 +48,6 @@
 +/**
 + * The pinned gifts around the profile's avatar. On Android 13+ they are bubbles (an AGSL sphere each) going round the
 + * avatar as round a sphere: each on its own tilted orbit, larger and over the avatar in front of it, smaller and under it
 + * behind it (the front ones are drawn by {@link #getFrontLayer()}, above the avatar). Before that, flat gifts in fixed
 + * places around it.
 + */
- public class ProfileGiftsView extends View implements NotificationCenter.NotificationCenterDelegate {
- 
+@@ -43,0 +56,23 @@
 +    private static final boolean BUBBLES_SUPPORTED = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
 +    /** Bubbles or flat gifts, see {@link #setBubbles}. */
 +    private boolean bubbles = BUBBLES_SUPPORTED;
@@ -845,13 +722,7 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.
 +     */
 +    private static final float ROLL_BY_SPEED = 0.35f, ROLL_EASE = 220;
 +
-     private final int currentAccount;
-     private final long dialogId;
-     private final View avatarContainer;
-@@ -64,6 +99,58 @@ public ProfileGiftsView(Context context, int currentAccount, long dialogId, @Non
-         this.resourcesProvider = resourcesProvider;
-     }
- 
+@@ -66,0 +102,52 @@
 +    private View frontLayer;
 +
 +    /** Flat gifts in fixed places instead of the bubbles (they need Android 13+ anyway); before the gifts are loaded. */
@@ -904,55 +775,19 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.
 +        }
 +    }
 +
-     public float expandProgress, collapseProgress;
-     public boolean isOpening;
- 
-@@ -165,7 +252,7 @@ public final class Gift {
-         public final long id;
-         public final TLRPC.Document document;
-         public final long documentId;
+@@ -168,1 +255,1 @@
 -        public final int color;
 +        public final int color, edgeColor;
-         public final String slug;
-         private StarsReactionsSheet.Particles particles;
- 
-@@ -177,6 +264,7 @@ public Gift(TL_stars.TL_starGiftUnique gift) {
-             documentId = document == null ? 0 : document.id;
-             final TL_stars.starGiftAttributeBackdrop backdrop = findAttribute(gift.attributes, TL_stars.starGiftAttributeBackdrop.class);
-             color = backdrop.center_color | 0xFF000000;
+@@ -179,0 +267,1 @@
 +            edgeColor = backdrop.edge_color | 0xFF000000;
-             slug = gift.slug;
-             initParticles();
-         }
-@@ -186,6 +274,7 @@ public Gift(TLRPC.TL_emojiStatusCollectible status) {
-             document = null;
-             documentId = status.document_id;
-             color = status.center_color | 0xFF000000;
+@@ -188,0 +277,1 @@
 +            edgeColor = status.edge_color | 0xFF000000;
-             slug = status.slug;
-             initParticles();
-         }
-@@ -203,6 +292,8 @@ public boolean equals(Gift b) {
-         public RadialGradient gradient;
-         public final Matrix gradientMatrix = new Matrix();
-         public Paint gradientPaint;
+@@ -205,0 +295,2 @@
 +        /** The bubble's shader, Android 13+. */
 +        public Paint bubblePaint;
-         public AnimatedEmojiDrawable emojiDrawable;
-         public AnimatedFloat animatedFloat;
- 
-@@ -213,6 +304,7 @@ public void copy(Gift b) {
-             gradient = b.gradient;
-             emojiDrawable = b.emojiDrawable;
-             gradientPaint = b.gradientPaint;
+@@ -215,0 +307,1 @@
 +            bubblePaint = b.bubblePaint;
-             animatedFloat = b.animatedFloat;
-             particles = b.particles;
-             position = b.position;
-@@ -247,6 +339,35 @@ public void draw(
-             }
-             canvas.restore();
-         }
+@@ -249,0 +342,29 @@
 +
 +        /* Where the bubble is this frame, see layoutBubbles */
 +        float bubbleX, bubbleY, bubbleScale, bubbleDepth, bubbleAlpha;
@@ -982,23 +817,11 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.
 +            }
 +            canvas.restore();
 +        }
-     }
- 
-     private StarsController.GiftsList list;
-@@ -318,6 +439,9 @@ public void update() {
-                 g.gradient = new RadialGradient(0, 0, dp(22.5f), new int[]{g.color, Theme.multAlpha(g.color, 0.0f)}, new float[]{0, 1}, Shader.TileMode.CLAMP);
-                 g.gradientPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                 g.gradientPaint.setShader(g.gradient);
+@@ -320,0 +442,3 @@
 +                if (bubbles) {
 +                    g.bubblePaint = GiftBubbleShader.createPaint(g.color, g.edgeColor, dp(BUBBLE_RADIUS), dp(BUBBLE_GLOW));
 +                }
-                 if (g.document != null) {
-                     g.emojiDrawable = AnimatedEmojiDrawable.make(currentAccount, AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, g.document);
-                 } else {
-@@ -373,6 +497,14 @@ public void update() {
- 
-     @Override
-     protected void dispatchDraw(@NonNull Canvas canvas) {
+@@ -375,0 +500,8 @@
 +        if (bubbles) {
 +            layoutBubbles();
 +            drawBubbles(canvas, false);
@@ -1007,13 +830,7 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.
 +            }
 +            return;
 +        }
-         if (gifts.isEmpty() || expandProgress >= 1.0f || collapseProgress <= 0f) return;
- 
-         final float realX = avatarContainer.getX();
-@@ -467,14 +599,291 @@ protected void dispatchDraw(@NonNull Canvas canvas) {
-         canvas.restore();
-     }
- 
+@@ -469,0 +602,109 @@
 +    private final ArrayList<Gift> sortedGifts = new ArrayList<>();
 +    private float avatarCX, avatarCY, avatarR;
 +    private boolean bubblesVisible;
@@ -1123,7 +940,7 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.
 +        }
 +    }
 +
-     public Gift getGiftUnder(float x, float y) {
+@@ -470,0 +712,10 @@
 +        if (bubbles) {
 +            // the nearest first; the ones behind the avatar are hidden by it
 +            for (int i = sortedGifts.size() - 1; i >= 0; --i) {
@@ -1134,13 +951,7 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.
 +            }
 +            return null;
 +        }
-         for (int i = 0; i < gifts.size(); ++i) {
-             if (gifts.get(i).bounds.contains(x, y))
-                 return gifts.get(i);
-         }
-         return null;
-     }
- 
+@@ -477,0 +729,158 @@
 +    // the orbits' turn: the usual speed, plus what a swipe gave, fading back to it
 +    private double orbitTurn;
 +    private long orbitTime;
@@ -1299,6 +1110,3 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.
 +        return spinDragging;
 +    }
 +
-     private Gift pressedGift;
- 
-     @Override

@@ -1,28 +1,13 @@
 diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp
-@@ -42,6 +42,7 @@ For license and copyright information please follow this link:
- #include "ui/wrap/vertical_layout.h"
- #include "wallet/wallet_content.h"
- #include "wallet/wallet_key_protection.h"
+@@ -44,0 +45,1 @@
 +#include "wallet/wallet_move_to_gifts.h"
- #include "wallet/wallet_panel.h"
- #include "wallet/wallet_send_preparation.h"
- #include "wallet/wallet_session.h"
-@@ -65,6 +66,11 @@ constexpr auto kWalletWait = 15 * crl::time(1000);
- constexpr auto kFixedSaleGasAllowance = int64(100'000'000);
- constexpr auto kRepricedToastDuration = 4 * crl::time(1000);
- constexpr auto kTopupDoneToastDuration = 5 * crl::time(1000);
+@@ -67,0 +69,5 @@
 +constexpr auto kCraftMoveFee = int64(10'000'000);
 +constexpr auto kCraftMoveFeeLimit = int64(12'000'000);
 +constexpr auto kCraftDepositWait = 8 * 60 * crl::time(1000);
 +constexpr auto kCustodyInterval = 3 * crl::time(1000);
 +constexpr auto kCustodyWait = 60 * crl::time(1000);
- 
- enum class Stage : uchar {
- 	Waiting,
-@@ -87,11 +93,26 @@ enum class Readiness : uchar {
- 	Absent,
- };
- 
+@@ -89,0 +96,14 @@
 +enum class CraftStage : uchar {
 +	Buying,
 +	Listing,
@@ -37,38 +22,16 @@ diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram
 +	Gifts,
 +};
 +
- struct Completion {
- 	std::shared_ptr<ChatHelpers::Show> show;
- 	std::shared_ptr<Data::UniqueGift> gift;
- 	PeerId recipientId;
- 	Fn<void()> bought;
+@@ -94,0 +115,1 @@
 +	Fn<bool()> craft;
- 	base::weak_ptr<Main::Session> session;
- 	std::optional<Wallet::TransferWalletIdentity> identity;
- 	bool topup = false;
-@@ -107,7 +128,8 @@ class OnchainPurchase final : public base::has_weak_ptr {
- 		OnchainBuyKind kind,
- 		base::weak_ptr<OnchainBuyMemory> memory,
- 		ResaleGiftMessage message,
+@@ -110,1 +131,2 @@
 -		Fn<void()> bought);
 +		Fn<void()> bought,
 +		Fn<bool(std::shared_ptr<Data::UniqueGift>)> craft);
- 	~OnchainPurchase();
- 
- 	[[nodiscard]] rpl::producer<int64> priceValue() const;
-@@ -131,6 +153,8 @@ class OnchainPurchase final : public base::has_weak_ptr {
- 	[[nodiscard]] bool assessable() const;
- 	[[nodiscard]] bool offerable() const;
- 	[[nodiscard]] bool covers(int64 earnings) const;
+@@ -133,0 +156,2 @@
 +	[[nodiscard]] int64 reserve() const;
 +	[[nodiscard]] bool craftCurrent() const;
- 	[[nodiscard]] SendError walletRefusal() const;
- 	[[nodiscard]] bool walletUsable();
- 	[[nodiscard]] bool usable(OnchainSigningCheck check);
-@@ -182,6 +206,16 @@ class OnchainPurchase final : public base::has_weak_ptr {
- 	void refresh();
- 	void closing();
- 	void stopPolling();
+@@ -184,0 +209,10 @@
 +	[[nodiscard]] bool craftAccepted();
 +	void listed(bool arrived);
 +	void deposited(Wallet::MoveToGiftsOutcome outcome);
@@ -79,90 +42,41 @@ diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram
 +	void stopCraft(GiftLocation location);
 +	void finishCraft();
 +	void craftClosing();
- 
- 	const not_null<GenericBox*> _box;
- 	const std::shared_ptr<ChatHelpers::Show> _show;
-@@ -190,12 +224,16 @@ class OnchainPurchase final : public base::has_weak_ptr {
- 	const OnchainBuyKind _kind;
- 	const ResaleGiftMessage _message;
- 	const Fn<void()> _bought;
+@@ -192,0 +227,1 @@
 +	const Fn<bool(std::shared_ptr<Data::UniqueGift>)> _craft;
- 	const base::weak_ptr<OnchainBuyMemory> _memory;
- 	const not_null<Main::Session*> _session;
- 	const base::weak_ptr<Main::Session> _weakSession;
- 	const not_null<Wallet::Session*> _wallet;
- 	MTP::Sender _api;
- 	base::Timer _waitTimer;
+@@ -198,0 +234,3 @@
 +	base::Timer _craftTimer;
 +	crl::time _depositedAt = 0;
 +	uint64 _listingId = 0;
- 	QString _address;
- 	std::optional<Wallet::TransferWalletIdentity> _identity;
- 	std::optional<Wallet::ServedOperation> _quote;
-@@ -216,15 +254,18 @@ class OnchainPurchase final : public base::has_weak_ptr {
- 	rpl::variable<bool> _pressable = false;
- 	SendError _error = SendError::None;
- 	Stage _stage = Stage::Waiting;
+@@ -218,0 +257,1 @@
 +	CraftStage _craftStage = CraftStage::Buying;
- 	mtpRequestId _requestId = 0;
- 	mtpRequestId _earningsRequestId = 0;
+@@ -220,0 +260,1 @@
 +	mtpRequestId _custodyRequestId = 0;
- 	int _retries = 0;
- 	bool _waitArmed = false;
- 	bool _stale = false;
- 	bool _polling = false;
- 	bool _offer = false;
- 	bool _earningsDone = false;
- 	bool _funding = false;
+@@ -227,0 +268,1 @@
 +	bool _custody = false;
- 	rpl::lifetime _lifetime;
- 	OnchainSigning _signing;
- 
-@@ -248,27 +289,36 @@ class OnchainPurchase final : public base::has_weak_ptr {
- 		|| (error == SendError::InsufficientFees);
- }
- 
+@@ -251,1 +292,5 @@
 -[[nodiscard]] SendError FundsRefusal(int64 value, int64 fee, int64 balance) {
 +[[nodiscard]] SendError FundsRefusal(
 +		int64 value,
 +		int64 fee,
 +		int64 balance,
 +		int64 reserve) {
- 	return (value > balance)
- 		? SendError::InsufficientBalance
- 		: (fee > balance - value)
- 		? SendError::InsufficientFees
+@@ -255,0 +301,2 @@
 +		: (reserve > balance - value - fee)
 +		? SendError::InsufficientFees
- 		: SendError::None;
- }
- 
- [[nodiscard]] bool EarningsCoverShortfall(
- 		int64 value,
- 		int64 spend,
- 		int64 balance,
+@@ -263,1 +310,2 @@
 -		int64 earnings) {
 +		int64 earnings,
 +		int64 reserve) {
- 	if (spend <= 0
- 		|| balance < 0
- 		|| earnings <= 0
- 		|| earnings > std::numeric_limits<int64>::max() - balance
+@@ -268,1 +316,2 @@
 -		|| FundsRefusal(value, spend, balance) == SendError::None) {
 +		|| (FundsRefusal(value, spend, balance, reserve)
 +			== SendError::None)) {
- 		return false;
- 	}
+@@ -271,1 +320,2 @@
 -	return FundsRefusal(value, spend, balance + earnings) == SendError::None;
 +	const auto combined = balance + earnings;
 +	return FundsRefusal(value, spend, combined, reserve) == SendError::None;
- }
- 
- [[nodiscard]] int64 AvailableEarnings(
-@@ -322,6 +372,37 @@ void ShowBoughtGift(
- 	}
- }
- 
+@@ -324,0 +375,31 @@
 +void ShowGiftLocation(const Completion &completion, GiftLocation location) {
 +	const auto session = completion.session.get();
 +	const auto &show = completion.show;
@@ -194,23 +108,11 @@ diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram
 +		});
 +}
 +
- void CompletePurchase(Completion completion) {
- 	const auto session = completion.session.get();
- 	if (!session) {
-@@ -339,6 +420,9 @@ void CompletePurchase(Completion completion) {
- 	if (completion.bought) {
- 		completion.bought();
- 	}
+@@ -341,0 +423,3 @@
 +	if (completion.craft && completion.craft()) {
 +		return;
 +	}
- 	const auto &show = completion.show;
- 	if (!completion.session
- 		|| !show->valid()
-@@ -374,17 +458,7 @@ void CompletePurchase(Completion completion) {
- 			tr::marked));
- 		return;
- 	}
+@@ -377,11 +461,1 @@
 -	ShowGiftMovedToast(
 -		show,
 -		gift->model.document,
@@ -223,71 +125,30 @@ diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram
 -			ShowBoughtGift(weak, identity);
 -		});
 +	ShowGiftLocation(completion, GiftLocation::Wallet);
- }
- 
- OnchainPurchase::OnchainPurchase(
-@@ -395,20 +469,23 @@ OnchainPurchase::OnchainPurchase(
- 	OnchainBuyKind kind,
- 	base::weak_ptr<OnchainBuyMemory> memory,
- 	ResaleGiftMessage message,
+@@ -398,1 +472,2 @@
 -	Fn<void()> bought)
 +	Fn<void()> bought,
 +	Fn<bool(std::shared_ptr<Data::UniqueGift>)> craft)
- : _box(box)
- , _show(std::move(show))
- , _gift(std::move(gift))
- , _to(to)
- , _kind(kind)
- , _message(std::move(message))
- , _bought(std::move(bought))
+@@ -405,0 +481,1 @@
 +, _craft(std::move(craft))
- , _memory(std::move(memory))
- , _session(&_show->session())
- , _weakSession(base::make_weak(_session))
- , _wallet(&_session->wallet())
- , _api(&_session->mtp())
- , _waitTimer([=] { waited(); })
+@@ -411,0 +488,1 @@
 +, _craftTimer([=] { craftWaited(); })
- , _address(_gift->giftAddress)
- , _price((kind == OnchainBuyKind::Lot)
- 	? _gift->nanoTonForResale
-@@ -421,6 +498,7 @@ OnchainPurchase::OnchainPurchase(
- 	.order = OnchainSigningOrder::SamePress,
- 	.route = OnchainSigningRoute::Money,
- 	.wait = OnchainSigningWait::Attempt,
+@@ -423,0 +501,1 @@
 +	.keepOpen = (_craft != nullptr),
- 	.current = [=] { return current(); },
- 	.usable = [=](OnchainSigningCheck check) { return usable(check); },
- 	.estimated = [=](const Wallet::FeeResult &result) {
-@@ -434,7 +512,11 @@ OnchainPurchase::OnchainPurchase(
- 	.dismissed = [=] { dismissed(); },
- 	.duplicate = [=] { duplicate(); },
- 	.completion = [=]() -> Fn<void()> {
+@@ -437,1 +515,5 @@
 -		return [data = completion()] {
 +		auto data = completion();
 +		if (_craft) {
 +			data.craft = crl::guard(this, [=] { return craftAccepted(); });
 +		}
 +		return [data = std::move(data)] {
- 			CompletePurchase(data);
- 		};
- 	},
-@@ -487,6 +569,11 @@ void OnchainPurchase::start() {
- 	_polling = true;
- 	_wallet->startPolling();
- 	subscribe();
+@@ -489,0 +572,5 @@
 +	if (_craft) {
 +		_box->boxClosing() | rpl::on_next([=] {
 +			craftClosing();
 +		}, _lifetime);
 +	}
- 	walletChanged();
- }
- 
-@@ -557,7 +644,23 @@ bool OnchainPurchase::covers(int64 earnings) const {
- 			_total.current(),
- 			*_spend,
- 			_wallet->balanceNano(),
+@@ -560,1 +647,17 @@
 -			earnings);
 +			earnings,
 +			reserve());
@@ -306,23 +167,11 @@ diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram
 +	}
 +	const auto identity = _wallet->transferWalletIdentity();
 +	return identity && Wallet::SameTransferSigner(*identity, *_identity);
- }
- 
- SendError OnchainPurchase::walletRefusal() const {
-@@ -617,7 +720,8 @@ SendError OnchainPurchase::estimated(const Wallet::FeeResult &result) {
- 	const auto funds = FundsRefusal(
- 		_served->messages.front().value,
- 		result.feeNano,
+@@ -620,1 +723,2 @@
 -		_wallet->balanceNano());
 +		_wallet->balanceNano(),
 +		reserve());
- 	return (refusal != SendError::None) ? refusal : funds;
- }
- 
-@@ -764,10 +868,19 @@ void OnchainPurchase::preflighted(Wallet::FeeResult result) {
- 		const auto fee = (error == SendError::None)
- 			? std::make_optional(result.feeNano)
- 			: std::nullopt;
+@@ -766,0 +871,7 @@
 +		const auto funds = (fee && _craft)
 +			? FundsRefusal(
 +				_total.current(),
@@ -330,30 +179,17 @@ diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram
 +				_wallet->balanceNano(),
 +				reserve())
 +			: error;
- 		const auto spend = Insufficient(error)
- 			? result.shortfallFeeNano
+@@ -768,0 +880,2 @@
 +			: Insufficient(funds)
 +			? fee
- 			: std::nullopt;
+@@ -770,1 +883,1 @@
 -		settle(error, fee, spend);
 +		settle(funds, fee, spend);
- 	}
- }
- 
-@@ -996,7 +1109,8 @@ void OnchainPurchase::buy() {
- 	const auto funds = FundsRefusal(
- 		_total.current(),
- 		*fee,
+@@ -999,1 +1112,2 @@
 -		_wallet->balanceNano());
 +		_wallet->balanceNano(),
 +		reserve());
- 	if (funds != SendError::None) {
- 		abandon(funds);
- 	} else if (_served) {
-@@ -1329,6 +1443,195 @@ void OnchainPurchase::stopPolling() {
- 	}
- }
- 
+@@ -1331,0 +1446,189 @@
 +bool OnchainPurchase::craftAccepted() {
 +	if (_craftStage == CraftStage::Buying && craftCurrent()) {
 +		const auto gift = _gift;
@@ -543,13 +379,7 @@ diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram
 +	}
 +}
 +
- void AddPurchaseTerms(
- 		not_null<GenericBox*> box,
- 		not_null<OnchainPurchase*> purchase) {
-@@ -1386,6 +1689,49 @@ void AddPurchaseTerms(
- 	terms->finishAnimating();
- }
- 
+@@ -1388,0 +1692,43 @@
 +void AddCraftFees(
 +		not_null<GenericBox*> box,
 +		not_null<OnchainPurchase*> purchase,
@@ -593,78 +423,36 @@ diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram
 +	total->finishAnimating();
 +}
 +
- void AddTopupTerms(
- 		not_null<GenericBox*> box,
- 		not_null<OnchainPurchase*> purchase) {
-@@ -1463,7 +1809,9 @@ void OnchainBuyBox(
- 		OnchainBuyKind kind,
- 		base::weak_ptr<OnchainBuyMemory> memory,
- 		ResaleGiftMessage message,
+@@ -1466,1 +1812,3 @@
 -		Fn<void()> bought) {
 +		Fn<void()> bought,
 +		Fn<bool(std::shared_ptr<Data::UniqueGift>)> craft) {
 +	const auto crafting = (craft != nullptr);
- 	const auto purchase = box->lifetime().make_state<OnchainPurchase>(
- 		box,
- 		show,
-@@ -1472,7 +1820,8 @@ void OnchainBuyBox(
- 		kind,
- 		std::move(memory),
- 		std::move(message),
+@@ -1475,1 +1823,2 @@
 -		std::move(bought));
 +		std::move(bought),
 +		std::move(craft));
- 	const auto topup = (kind == OnchainBuyKind::StarsTopup);
- 	const auto &padding = st::boxPadding;
- 	const auto margins = QMargins(padding.left(), 0, padding.right(), 0);
-@@ -1527,8 +1876,10 @@ void OnchainBuyBox(
- 		auto feeAmount = purchase->feeValue(
- 		) | rpl::filter([](std::optional<int64> fee) {
- 			return fee.has_value();
+@@ -1530,2 +1879,4 @@
 -		}) | rpl::map([](std::optional<int64> fee) {
 -			return Data::FormatGiftGramAmount(*fee);
 +		}) | rpl::map([=](std::optional<int64> fee) {
 +			return crafting
 +				? FormatTonAmount(*fee).full
 +				: Data::FormatGiftGramAmount(*fee);
- 		});
- 		const auto fee = box->addRow(
- 			object_ptr<SlideWrap<FlatLabel>>(
-@@ -1546,6 +1897,9 @@ void OnchainBuyBox(
- 			return fee.has_value();
- 		}));
- 		fee->finishAnimating();
+@@ -1548,0 +1900,3 @@
 +		if (crafting) {
 +			AddCraftFees(box, purchase, margins);
 +		}
- 	}
- 
- 	const auto shortage = box->addRow(
-@@ -1740,7 +2094,8 @@ void ShowBuyOnchainGiftBox(
- 		not_null<PeerData*> to,
- 		base::weak_ptr<OnchainBuyMemory> memory,
- 		Fn<void()> bought,
+@@ -1743,1 +2097,2 @@
 -		OnchainBuyKind kind) {
 +		OnchainBuyKind kind,
 +		Fn<bool(std::shared_ptr<Data::UniqueGift>)> craft) {
- 	if (!ReadyToOpenPurchase(show, gift, to, kind)) {
- 		return;
- 	}
-@@ -1778,7 +2133,8 @@ void ShowBuyOnchainGiftBox(
- 				kind,
- 				memory,
- 				std::move(message),
+@@ -1781,1 +2136,2 @@
 -				done));
 +				done,
 +				craft));
- 		});
- }
- 
 diff --git a/Telegram/SourceFiles/boxes/transfer_gift_box.cpp b/Telegram/SourceFiles/boxes/transfer_gift_box.cpp
-@@ -502,15 +502,6 @@ void ExportOnBlockchain(
- 	});
- }
- 
+@@ -505,9 +504,0 @@
 -[[nodiscard]] bool ListedGift(
 -		const Gram::NftItem &item,
 -		const std::shared_ptr<Data::UniqueGift> &gift) {
@@ -674,13 +462,7 @@ diff --git a/Telegram/SourceFiles/boxes/transfer_gift_box.cpp b/Telegram/SourceF
 -			&& !item.key.compare(gift->slug, Qt::CaseInsensitive));
 -}
 -
- [[nodiscard]] rpl::producer<TextWithEntities> CollectiblesPathText() {
- 	return rpl::single(
- 		rpl::empty
-@@ -1543,6 +1534,15 @@ TextWithEntities WalletCollectiblesPath() {
- 		tr::marked);
- }
- 
+@@ -1545,0 +1537,9 @@
 +bool ListedGift(
 +		const Gram::NftItem &item,
 +		const std::shared_ptr<Data::UniqueGift> &gift) {
@@ -690,68 +472,32 @@ diff --git a/Telegram/SourceFiles/boxes/transfer_gift_box.cpp b/Telegram/SourceF
 +			&& !item.key.compare(gift->slug, Qt::CaseInsensitive));
 +}
 +
- void RequestWithGiftPassword(
- 		not_null<Window::SessionController*> window,
- 		not_null<Ui::BoxContent*> confirmation,
 diff --git a/Telegram/SourceFiles/wallet/wallet_move_to_gifts.cpp b/Telegram/SourceFiles/wallet/wallet_move_to_gifts.cpp
-@@ -116,12 +116,20 @@ class AccountCard final : public Ui::RpWidget {
- 
- };
- 
+@@ -118,0 +119,6 @@
 +struct MoveToGiftsReport {
 +	Fn<void(MoveToGiftsOutcome)> done;
 +	bool awaiting = false;
 +	bool pending = false;
 +};
 +
- class MoveToGiftsFlow final : public base::has_weak_ptr {
- public:
- 	MoveToGiftsFlow(
- 		not_null<Ui::GenericBox*> box,
- 		std::shared_ptr<Main::SessionShow> show,
+@@ -124,1 +130,3 @@
 -		std::shared_ptr<const CollectibleTransfer> collectible);
 +		std::shared_ptr<const CollectibleTransfer> collectible,
 +		int64 maxFee = 0,
 +		Fn<void(MoveToGiftsOutcome)> done = nullptr);
- 
- 	[[nodiscard]] rpl::producer<std::optional<int64>> feeValue() const;
- 	[[nodiscard]] rpl::producer<QString> refusalValue() const;
-@@ -138,9 +146,12 @@ class MoveToGiftsFlow final : public base::has_weak_ptr {
- 	[[nodiscard]] bool shortfall() const;
- 	[[nodiscard]] bool blocked() const;
- 	[[nodiscard]] QString refusalText() const;
+@@ -140,0 +149,1 @@
 +	[[nodiscard]] Fn<SendCallbacks(SendCallbacks)> attempts();
- 	void refresh();
- 	void subscribe();
- 	void requested(GiftDeposit deposit);
+@@ -143,0 +153,2 @@
 +	void automate();
 +	void report(MoveToGiftsOutcome outcome);
- 	void started(const SendStarted &value);
- 	void sent(SendError error);
- 	void keyChanged();
-@@ -158,6 +169,8 @@ class MoveToGiftsFlow final : public base::has_weak_ptr {
- 	const base::weak_ptr<Main::Session> _weakSession;
- 	const not_null<Session*> _wallet;
- 	const std::optional<TransferWalletIdentity> _identity;
+@@ -160,0 +172,2 @@
 +	const std::shared_ptr<MoveToGiftsReport> _report;
 +	const int64 _maxFee = 0;
- 	GiftMovePreview _preview;
- 	std::optional<GiftDeposit> _answer;
- 	rpl::variable<QString> _refusal;
-@@ -169,6 +182,9 @@ class MoveToGiftsFlow final : public base::has_weak_ptr {
- 	bool _uncertain = false;
- 	bool _finished = false;
- 	bool _closing = false;
+@@ -171,0 +185,3 @@
 +	bool _estimating = false;
 +	bool _automateQueued = false;
 +	bool _pressed = false;
- 	rpl::lifetime _watch;
- 	rpl::lifetime _lifetime;
- 	SendPreparation _preparation;
-@@ -327,17 +343,60 @@ void AccountCard::paintEvent(QPaintEvent *e) {
- 		: failed;
- }
- 
+@@ -329,0 +346,35 @@
 +[[nodiscard]] bool WaitsForWallet(SendError error) {
 +	return (error == SendError::PreviousUnresolved)
 +		|| (error == SendError::AlreadySending);
@@ -787,79 +533,39 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_move_to_gifts.cpp b/Telegram/Sou
 +	});
 +}
 +
- MoveToGiftsFlow::MoveToGiftsFlow(
- 	not_null<Ui::GenericBox*> box,
- 	std::shared_ptr<Main::SessionShow> show,
+@@ -333,1 +384,3 @@
 -	std::shared_ptr<const CollectibleTransfer> collectible)
 +	std::shared_ptr<const CollectibleTransfer> collectible,
 +	int64 maxFee,
 +	Fn<void(MoveToGiftsOutcome)> done)
- : _box(box)
- , _show(std::move(show))
- , _collectible(std::move(collectible))
- , _session(&_show->session())
- , _weakSession(base::make_weak(_session))
- , _wallet(&_session->wallet())
- , _identity(_wallet->transferWalletIdentity())
+@@ -340,0 +394,6 @@
 +, _report(done
 +	? std::make_shared<MoveToGiftsReport>(MoveToGiftsReport{
 +		.done = std::move(done),
 +	})
 +	: nullptr)
 +, _maxFee(maxFee)
- , _preview(_session)
- , _preparation({
- 	.show = _show,
-@@ -347,7 +406,7 @@ MoveToGiftsFlow::MoveToGiftsFlow(
- 	.invalidated = _wallet->collectiblesUpdates(),
- 	.started = crl::guard(this, [=](SendStarted value) { started(value); }),
- 	.sent = crl::guard(this, [=](SendError error) { sent(error); }),
+@@ -350,1 +409,1 @@
 -	.attempt = _preview.attempts(),
 +	.attempt = attempts(),
- }) {
- 	Expects(_collectible->unique != nullptr);
- }
-@@ -370,7 +429,11 @@ rpl::producer<bool> MoveToGiftsFlow::pressableValue() const {
- 
- void MoveToGiftsFlow::start() {
- 	if (!current()) {
+@@ -373,1 +432,5 @@
 -		_box->closeBox();
 +		if (_report) {
 +			report(MoveToGiftsOutcome::Refused);
 +		} else {
 +			_box->closeBox();
 +		}
- 		return;
- 	}
- 	_preparation.start();
-@@ -404,6 +467,9 @@ void MoveToGiftsFlow::subscribe() {
- 		_balance = balance;
- 		refresh();
- 	}, _lifetime);
+@@ -406,0 +470,3 @@
 +	_preparation.estimatingValue() | rpl::on_next([=](bool estimating) {
 +		_estimating = estimating;
 +	}, _lifetime);
- 	rpl::merge(
- 		Lang::Updated(),
- 		_preparation.feeValue() | rpl::to_empty,
-@@ -456,10 +522,12 @@ bool MoveToGiftsFlow::shortfall() const {
- }
- 
- bool MoveToGiftsFlow::blocked() const {
+@@ -458,0 +525,1 @@
 +	const auto fee = _preparation.fee();
- 	return !_answer
- 		|| (_answer->error != GiftDepositError::None)
- 		|| !QuietError(_preparation.error())
+@@ -462,1 +529,2 @@
 -		|| shortfall();
 +		|| shortfall()
 +		|| (_report && fee && (*fee > _maxFee));
- }
- 
- QString MoveToGiftsFlow::refusalText() const {
-@@ -484,9 +552,41 @@ QString MoveToGiftsFlow::refusalText() const {
- 		: MoveRefusalText(_preparation.error());
- }
- 
+@@ -486,0 +555,26 @@
 +Fn<SendCallbacks(SendCallbacks)> MoveToGiftsFlow::attempts() {
 +	auto preview = _preview.attempts();
 +	if (!_report) {
@@ -886,22 +592,14 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_move_to_gifts.cpp b/Telegram/Sou
 +	};
 +}
 +
- void MoveToGiftsFlow::refresh() {
- 	_refusal = refusalText();
- 	_pressable = _preparation.pressable();
+@@ -489,0 +584,6 @@
 +	if (_report && !_automateQueued) {
 +		_automateQueued = true;
 +		crl::on_main(this, [=] {
 +			automate();
 +		});
 +	}
- }
- 
- void MoveToGiftsFlow::requested(GiftDeposit deposit) {
-@@ -498,6 +598,38 @@ void MoveToGiftsFlow::requested(GiftDeposit deposit) {
- 	_preparation.estimate();
- }
- 
+@@ -500,0 +601,32 @@
 +void MoveToGiftsFlow::automate() {
 +	_automateQueued = false;
 +	if (_closing || !_report->done) {
@@ -934,20 +632,14 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_move_to_gifts.cpp b/Telegram/Sou
 +	}
 +}
 +
- void MoveToGiftsFlow::press() {
- 	_preparation.press();
- }
-@@ -597,24 +729,15 @@ void MoveToGiftsFlow::finish() {
- 	LOG(("Wallet Info: gift deposit accepted %1 ms after submission start."
- 		).arg(crl::now() - _submittedAt));
- 	_watch.destroy();
+@@ -599,0 +732,4 @@
 +	if (_report) {
 +		report(MoveToGiftsOutcome::Accepted);
 +		return;
 +	}
- 	const auto show = _show;
+@@ -601,1 +736,0 @@
 -	const auto weak = _weakSession;
- 	const auto sticker = _collectible->unique->model.document;
+@@ -603,8 +737,0 @@
 -	const auto view = [=] {
 -		const auto strong = weak.get();
 -		const auto window = strong ? strong->tryResolveWindow() : nullptr;
@@ -956,21 +648,14 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_move_to_gifts.cpp b/Telegram/Sou
 -			window->window().activate();
 -		}
 -	};
- 	show->hideLayer();
- 	if (show->valid()) {
+@@ -613,5 +740,1 @@
 -		ShowGiftMovedToast(
 -			show,
 -			sticker,
 -			tr::lng_gift_transfer_to_gifts_done(tr::now, tr::marked),
 -			view);
 +		ShowMovedToMyGiftsToast(show, sticker);
- 	}
- }
- 
-@@ -623,9 +746,16 @@ void MoveToGiftsFlow::closing() {
- 	_watch.destroy();
- 	const auto weak = base::make_weak(this);
- 	_preview.close();
+@@ -626,2 +749,8 @@
 -	if (weak) {
 -		_preparation.cancel();
 +	if (!weak) {
@@ -981,15 +666,9 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_move_to_gifts.cpp b/Telegram/Sou
 +		report(unresolved
 +			? MoveToGiftsOutcome::Pending
 +			: MoveToGiftsOutcome::Refused);
- 	}
+@@ -628,0 +758,1 @@
 +	_preparation.cancel();
- }
- 
- void MoveToMyGiftsBox(
-@@ -821,6 +951,38 @@ bool AddMoveToMyGiftsRow(
- 	return true;
- }
- 
+@@ -823,0 +954,32 @@
 +void StartMoveToMyGifts(
 +		not_null<Ui::GenericBox*> box,
 +		std::shared_ptr<Main::SessionShow> show,
@@ -1022,6 +701,3 @@ diff --git a/Telegram/SourceFiles/wallet/wallet_move_to_gifts.cpp b/Telegram/Sou
 +		});
 +}
 +
- void ShowAddressHeldGiftTransfer(
- 		std::shared_ptr<ChatHelpers::Show> show,
- 		std::shared_ptr<Data::UniqueGift> unique,

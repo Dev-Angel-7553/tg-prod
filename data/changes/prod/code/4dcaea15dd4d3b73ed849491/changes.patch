@@ -1,85 +1,35 @@
 diff --git a/Telegram/SourceFiles/chat_helpers/ttl_media_layer_widget.cpp b/Telegram/SourceFiles/chat_helpers/ttl_media_layer_widget.cpp
-@@ -22,6 +22,7 @@ For license and copyright information please follow this link:
- #include "mainwidget.h"
- #include "media/audio/media_audio.h"
- #include "media/player/media_player_instance.h"
+@@ -24,0 +25,1 @@
 +#include "platform/platform_specific.h"
- #include "ui/chat/chat_style.h"
- #include "ui/chat/chat_theme.h"
- #include "ui/effects/path_shift_gradient.h"
-@@ -105,9 +106,15 @@ class PreviewWrap final : public Ui::RpWidget {
- 
- private:
- 	void paintEvent(QPaintEvent *e) override;
+@@ -107,0 +109,1 @@
 +	void paintElement(Painter &p);
- 	void createView();
- 	[[nodiscard]] bool goodItem() const;
- 	void clear();
+@@ -110,0 +113,5 @@
 +	void repaintElement();
 +	void setupPresenter();
 +	void placePresenter();
 +	void paintPresenter();
 +	[[nodiscard]] QRect presenterCrop() const;
- 
- 	const not_null<HistoryItem*> _item;
- 	const std::unique_ptr<Ui::ChatStyle> _style;
-@@ -125,6 +132,9 @@ class PreviewWrap final : public Ui::RpWidget {
- 
- 	rpl::event_stream<> _closeRequests;
- 
+@@ -127,0 +135,3 @@
 +	bool _shown = false;
 +	base::unique_qptr<Ui::RpWidget> _presenter;
 +
- };
- 
- PreviewWrap::PreviewWrap(
-@@ -141,7 +151,7 @@ PreviewWrap::PreviewWrap(
- 	parent,
- 	_style.get(),
- 	std::move(chatWideValue),
+@@ -144,1 +154,1 @@
 -	[=] { update(_elementGeometry); }))
 +	[=] { repaintElement(); }))
- , _globalViewport(std::move(viewportValue)) {
- 	const auto closeCallback = [=] { _closeRequests.fire({}); };
- 	const auto isRound = _item
-@@ -154,7 +164,7 @@ PreviewWrap::PreviewWrap(
- 	) | rpl::on_next([=] {
- 		if (isRound && !_item->out()) {
- 			clear();
+@@ -157,1 +167,1 @@
 -		} else {
 +		} else if (!_presenter) {
- 			_lastFrameCache = Ui::GrabWidgetToImage(this, _elementGeometry);
- 		}
- 		closeCallback();
-@@ -171,12 +181,12 @@ PreviewWrap::PreviewWrap(
- 	session->data().viewRepaintRequest(
- 	) | rpl::on_next([=](Data::RequestViewRepaint data) {
- 		if (data.view == _element.get()) {
+@@ -174,1 +184,1 @@
 -			update(_elementGeometry);
 +			repaintElement();
- 		}
- 	}, lifetime());
- 	session->data().peerDecorationsUpdated(
- 	) | rpl::on_next([=] {
+@@ -179,1 +189,1 @@
 -		update(_elementGeometry);
 +		repaintElement();
- 	}, lifetime());
- 	session->data().itemViewRefreshRequest(
- 	) | rpl::on_next([=](not_null<const HistoryItem*> item) {
-@@ -226,6 +236,9 @@ PreviewWrap::PreviewWrap(
- 	}
- 
- 	QWidget::setAttribute(Qt::WA_OpaquePaintEvent, false);
+@@ -228,0 +239,3 @@
 +	if (isRound && Platform::ScreenshotProtectionSupported()) {
 +		setupPresenter();
 +	}
- 	createView();
- 
- 	{
-@@ -296,18 +309,22 @@ void PreviewWrap::createView() {
- 			? rect()
- 			: mapFromGlobal(globalViewport);
- 		if (_viewport.width() < st::msgMinWidth) {
+@@ -299,1 +312,11 @@
 -			return;
 +			_elementGeometry = QRect();
 +		} else {
@@ -92,7 +42,7 @@ diff --git a/Telegram/SourceFiles/chat_helpers/ttl_media_layer_widget.cpp b/Tele
 +			).translated(_viewport.topLeft());
 +			_elementInner = _element->innerGeometry().translated(
 +				_elementGeometry.topLeft());
- 		}
+@@ -301,9 +323,0 @@
 -		_element->resizeGetHeight(_viewport.width());
 -		_elementGeometry = QRect(
 -			(_viewport.width() - _element->width()) / 2,
@@ -102,17 +52,11 @@ diff --git a/Telegram/SourceFiles/chat_helpers/ttl_media_layer_widget.cpp b/Tele
 -		).translated(_viewport.topLeft());
 -		_elementInner = _element->innerGeometry().translated(
 -			_elementGeometry.topLeft());
- 		update();
+@@ -310,0 +325,3 @@
 +		if (_presenter) {
 +			placePresenter();
 +		}
- 	}, _elementLifetime);
- }
- 
-@@ -320,8 +337,134 @@ PreviewWrap::~PreviewWrap() {
- 	clear();
- }
- 
+@@ -322,0 +340,117 @@
 +void PreviewWrap::repaintElement() {
 +	if (_presenter) {
 +		_presenter->update();
@@ -230,7 +174,7 @@ diff --git a/Telegram/SourceFiles/chat_helpers/ttl_media_layer_widget.cpp b/Tele
 +	_element->draw(p, context);
 +}
 +
- void PreviewWrap::paintEvent(QPaintEvent *e) {
+@@ -324,1 +458,10 @@
 -	if (!_element || _elementGeometry.isEmpty()) {
 +	if (_presenter) {
 +		if (!sharedPainter()) {
@@ -242,13 +186,7 @@ diff --git a/Telegram/SourceFiles/chat_helpers/ttl_media_layer_widget.cpp b/Tele
 +		}
 +		return;
 +	} else if (!_element || _elementGeometry.isEmpty()) {
- 		return;
- 	}
- 
-@@ -330,22 +473,7 @@ void PreviewWrap::paintEvent(QPaintEvent *e) {
- 	if (!_lastFrameCache.isNull()) {
- 		p.drawImage(0, 0, _lastFrameCache);
- 	} else {
+@@ -333,16 +476,1 @@
 -		auto context = _theme->preparePaintContext(
 -			_style.get(),
 -			Rect(_element->currentSize()),
@@ -266,6 +204,3 @@ diff --git a/Telegram/SourceFiles/chat_helpers/ttl_media_layer_widget.cpp b/Tele
 -		}
 -		_element->draw(p, context);
 +		paintElement(p);
- 	}
- }
- 

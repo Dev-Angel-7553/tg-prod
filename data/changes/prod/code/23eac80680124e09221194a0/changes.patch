@@ -1,29 +1,13 @@
 diff --git a/src/file.rs b/src/file.rs
-@@ -11,7 +11,7 @@ use alloc::vec::Vec;
- 
- use crate::model::Token;
- 
+@@ -14,1 +14,1 @@
 -use crate::session::{CAP, FR, SR, compress, longest_pause};
 +use crate::session::{CAP, FR, PAD, SR, close, compress, longest_pause, open_end};
- use crate::text::{W, balance_quotes, cap, end_mark, is_end, show_quotes, spans, trim_trail, units, words};
- use crate::vad::{CHUNK, VadState};
- use crate::{Models, Word, allowed};
-@@ -114,9 +114,10 @@ impl Transcription<'_> {
-             }
-             let end = eou || quiet >= LONG; // the sentence is over: a dot if the model wrote none
-             let full = !end && b >= cap_end && b < n; // cut short: more speech may follow
+@@ -116,0 +117,1 @@
 +            let last = !end && b >= n; // the audio ends inside the sentence
-             let a = self.open0.saturating_sub(self.ctx);
-             let (x, map) = compress(&self.audio[a * FR as usize..b * FR as usize], &self.vf[a..b], a as i64);
+@@ -119,1 +120,1 @@
 -            let (tk, picked) = self.m.full(&x, &self.langs, self.beam);
 +            let (tk, picked) = self.m.full(&x, &self.langs, self.beam, false);
-             if let Some(l) = picked {
-                 self.lang = l;
-             }
-@@ -132,6 +133,16 @@ impl Transcription<'_> {
-                             last.w = format!("{}{}", trim_trail(&last.w), end_mark(&self.m.asr.langs[self.lang]));
-                         }
-                     }
+@@ -134,0 +136,10 @@
 +                } else if last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
 +                    // the audio ends inside the sentence, with no mark or a plain full stop: the end-of-turn head (as
 +                    // live, on the turn with at least 0.24 s of silence after it) gives a full stop if the speaker had
@@ -34,51 +18,27 @@ diff --git a/src/file.rs b/src/file.rs
 +                    if let (Some(p), Some(w)) = (self.m.eou(&turn, self.lang), ws.last_mut()) {
 +                        w.w = close(&w.w, p > 0.5, &self.m.asr.langs[self.lang]);
 +                    }
-                 }
-                 (ws.len(), b, 0)
-             } else if let Some(j) = (0..ws.len() - 1).rev().find(|&j| is_end(&ws[j].w)) {
 diff --git a/src/kernels.rs b/src/kernels.rs
-@@ -11,10 +11,13 @@ use crate::compat::F32Ext;
- // (4x16 = 16 accumulators); wasm SIMD / x86-64 SSE have 16 (2x16 = 8).
- const NR: usize = 16; // output columns per panel
- #[cfg(target_arch = "aarch64")]
+@@ -14,1 +14,1 @@
 -const MR: usize = 4; // output rows per micro-kernel call
 +const MR: usize = 6; // output rows per micro-kernel call
- #[cfg(not(target_arch = "aarch64"))]
+@@ -16,1 +16,1 @@
 -const MR: usize = 2;
 +const MR: usize = 6;
- const MB: usize = 64; // rows per cache block
+@@ -17,0 +18,3 @@
 +/// Rows up to which x86-64 multiplies integer weights widened in registers (more: widened once per cache block).
 +#[cfg(target_arch = "x86_64")]
 +const SMALL: usize = 16;
- 
- /// Right-hand matrix packed into panels of NR output columns, k-major inside a panel, so the
- /// micro-kernel reads NR contiguous weights per k step (outer-product form, no reductions).
-@@ -51,6 +54,12 @@ pub fn gemm(a: &[f32], m: usize, b: &Packed, bias: Option<&[f32]>) -> Vec<f32> {
-     out
- }
- 
+@@ -53,0 +57,6 @@
 +/// `gemm` into out (m x n, written whole).
 +pub fn gemm_into(a: &[f32], m: usize, b: &Packed, bias: Option<&[f32]>, out: &mut [f32]) {
 +    assert!(a.len() >= m * b.k && out.len() == m * b.n);
 +    gemm_rows(&a[..m * b.k], b, bias, out);
 +}
 +
- fn gemm_rows(a: &[f32], b: &Packed, bias: Option<&[f32]>, out: &mut [f32]) {
-     blocked(a, b, bias, out);
- }
-@@ -84,7 +93,6 @@ fn blocked(a: &[f32], b: &(impl Panels + Sync), bias: Option<&[f32]>, out: &mut
-     crate::par::chunks_mut(out, mb * n, m * n * k, |blk, out| {
-         let i0 = blk * mb;
-         let i1 = (i0 + mb).min(m);
+@@ -87,1 +95,0 @@
 -        let mut tile = [[0f32; NR]; MR];
-         let mut scratch = vec![0f32; k * NR];
-         for jp in 0..n.div_ceil(NR) {
-             let panel = b.panel(jp, &mut scratch);
-@@ -94,28 +102,46 @@ fn blocked(a: &[f32], b: &(impl Panels + Sync), bias: Option<&[f32]>, out: &mut
-             if let Some(bias) = bias {
-                 init[..cols].copy_from_slice(&bias[j0..j0 + cols]);
-             }
+@@ -97,17 +105,8 @@
 -            let mut i = i0;
 -            while i < i1 {
 -                let rows = MR.min(i1 - i);
@@ -104,13 +64,10 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                X86::Avx512 => unsafe { x86::rows_avx512(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols) },
 +                X86::Avx2 => unsafe { x86::rows_avx2(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols) },
 +                X86::Sse2 => rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols),
-             }
+@@ -114,0 +114,2 @@
 +            #[cfg(not(target_arch = "x86_64"))]
 +            rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols);
-         }
-     });
- }
- 
+@@ -118,0 +120,25 @@
 +/// Rows of `a` (k each) x one panel into the first `cols` columns of `out` (row r at r * stride), MR rows per
 +/// micro-kernel call.
 +#[inline(always)]
@@ -136,15 +93,9 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    }
 +}
 +
- /// out = init + rows(a) x panel, for R rows of `a` (each k long) and one panel of NR columns.
- #[cfg(not(target_arch = "aarch64"))]
- #[inline(always)]
-@@ -196,10 +222,20 @@ fn kernel<const R: usize>(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR],
- #[allow(clippy::approx_constant)] // polynomial coefficients, not ln 2
- pub fn exp(x: f32) -> f32 {
-     let t = (x * core::f32::consts::LOG2_E).clamp(-126.0, 126.0);
+@@ -198,0 +225,1 @@
 +    #[cfg(not(target_arch = "x86_64"))]
-     let i = t.floor();
+@@ -199,0 +227,7 @@
 +    // floor without SSE4.1 (a libm call): t rounded to an integer by adding and taking away 1.5 * 2^23 (exact for
 +    // |t| < 2^22), one less if that rounded up; the same bits (for t = -0, f below is the same 0)
 +    #[cfg(target_arch = "x86_64")]
@@ -152,19 +103,12 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +        let r = (t + 12_582_912.0) - 12_582_912.0;
 +        if r > t { r - 1.0 } else { r }
 +    };
-     let f = t - i;
-     let p = 1.0 + f * (0.693_147_2 + f * (0.240_226_5 + f * (0.055_504_11 + f * (0.009_618_129 + f * 0.001_333_355))));
+@@ -202,1 +236,3 @@
 -    f32::from_bits(((i as i32 + 127) as u32) << 23) * p
 +    // 2^i: the biased exponent i + 127 (an integer in 1..=253) read off the mantissa of i + 127 + 2^23, which is exact;
 +    // the same bits as `(i as i32 + 127) << 23`, but a saturating float -> int cast does not vectorize
 +    f32::from_bits(((i + 127.0 + 8_388_608.0).to_bits() - 0x4b00_0000) << 23) * p
- }
- 
- /// ln for x > 0 (normal): x = m 2^e with m in [sqrt(1/2), sqrt 2), ln m = 2 atanh(s), s = (m - 1) / (m + 1), as an odd
-@@ -261,6 +297,45 @@ pub fn swoosh4(x: &mut [f32], shift: f32, c: f32) {
-     }
- }
- 
+@@ -263,0 +300,39 @@
 +/// Runs `f` (inlined) with this CPU's vector extensions on, so the loops in it that LLVM vectorizes use them (x86-64:
 +/// AVX2 / AVX-512, detected at run time). The same operations per value: the same bits.
 +#[inline(always)]
@@ -204,37 +148,17 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    m + e.iter().sum::<f32>().ln()
 +}
 +
- #[inline(always)]
- pub fn sigmoid(x: f32) -> f32 {
-     1.0 / (1.0 + exp(-x))
-@@ -304,6 +379,8 @@ pub enum Path {
-     Mmla,
-     /// wasm SIMD128: widening multiplies (`i16x8.extmul_*_i8x16_s`).
-     Wasm,
+@@ -306,0 +382,2 @@
 +    /// x86-64 AVX2 (`vpmaddubsw`), AVX-VNNI or AVX-512 VNNI (`vpdpbusd`): `IntX86`.
 +    X86,
- }
- 
- /// Lanes of a 2 x 2 result block (row offset, output offset). Kernels hand back the `smmla` order; `Dot` accumulates in
-@@ -351,7 +428,7 @@ pub fn path() -> Path {
-         static P: AtomicU8 = AtomicU8::new(0);
-         let v = P.load(Ordering::Relaxed);
-         if v != 0 {
+@@ -354,1 +431,1 @@
 -            return [Path::F32, Path::Scalar, Path::Neon, Path::Dot, Path::Mmla, Path::Wasm][v as usize - 1];
 +            return [Path::F32, Path::Scalar, Path::Neon, Path::Dot, Path::Mmla, Path::Wasm, Path::X86][v as usize - 1];
-         }
-         let (mmla, dot) = cpu_features();
-         let p = if mmla && dot {
-@@ -366,14 +443,26 @@ pub fn path() -> Path {
-     }
-     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
-     {
+@@ -369,1 +446,2 @@
 -        // the same integer arithmetic, portable (to check accuracy off-device): TINYASR_INT8=1
 +        // the integer arithmetic of the ARM kernels: x86-64 with AVX2 by default (its own kernels, the same results),
 +        // TINYASR_INT8=scalar (portable); TINYASR_INT8=0 or no AVX2: f32
-         #[cfg(feature = "std")]
-         {
-             static P: std::sync::OnceLock<Path> = std::sync::OnceLock::new();
+@@ -373,1 +451,8 @@
 -            *P.get_or_init(|| if std::env::var("TINYASR_INT8").is_ok_and(|v| v == "1") { Path::Scalar } else { Path::F32 })
 +            *P.get_or_init(|| match std::env::var("TINYASR_INT8").as_deref() {
 +                Ok("0") => Path::F32,
@@ -244,20 +168,12 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                Ok("1") => Path::Scalar,
 +                _ => Path::F32,
 +            })
-         }
-         #[cfg(not(feature = "std"))]
-         {
+@@ -376,0 +462,4 @@
 +            #[cfg(target_arch = "x86_64")]
 +            if x86() >= X86::Avx2 {
 +                return Path::X86;
 +            }
-             Path::F32
-         }
-     }
-@@ -466,29 +555,26 @@ impl Quant {
-         self.k * if self.int4 { 4 } else { 8 }
-     }
- 
+@@ -469,13 +557,0 @@
 -    /// Weight (j, kk) as the kernels see it (int4: times 16) and its scale.
 -    fn at(&self, j: usize, kk: usize) -> (i8, f32) {
 -        let (jp, o) = (j / 8, j % 8);
@@ -271,33 +187,19 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 -        (v, self.s[(jp * (self.k / self.group) + kk / self.group) * 8 + o])
 -    }
 -
-     /// out (m x n) = a (m x k) * W^T (+ bias).
-     fn gemm(&self, a: &[f32], m: usize, bias: Option<&[f32]>) -> Vec<f32> {
-         assert!(a.len() >= m * self.k);
-         let a = &a[..m * self.k];
-         let path = path();
-         let mut out = vec![0.0; m * self.n];
-         if path == Path::F32 {
+@@ -488,0 +565,5 @@
 +            #[cfg(target_arch = "x86_64")]
 +            if m <= SMALL && x86() >= X86::Avx2 {
 +                self.gemm_small(a, m, bias, &mut out);
 +                return out;
 +            }
-             blocked(a, self, bias, &mut out);
-             return out;
-         }
+@@ -491,0 +573,5 @@
 +        #[cfg(target_arch = "x86_64")]
 +        if path == Path::X86 {
 +            self.gemm_x86(a, m, bias, &mut out);
 +            return out;
 +        }
-         let (n, k, g) = (self.n, self.k, self.group);
-         let dot = path == Path::Dot;
-         let pairs = m.div_ceil(2);
-@@ -531,6 +617,85 @@ impl Quant {
-         out
-     }
- 
+@@ -533,0 +620,79 @@
 +    /// The f32 product for few rows, the weights widened in registers (x86-64 AVX2 / AVX-512): groups of output panels,
 +    /// one task each, into their own columns. The same bits as `blocked`.
 +    #[cfg(target_arch = "x86_64")]
@@ -377,13 +279,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +        });
 +    }
 +
-     /// Row pairs p0..p1 x output panels jp0..jp1 into `out` (row r, column j at (r - r0) * stride + j - c0). `act`
-     /// holds the rows from pair p0 on; `m`: all rows of the product.
-     #[allow(clippy::too_many_arguments)]
-@@ -617,11 +782,20 @@ fn pack_act(a: &[f32], m: usize, k: usize, g: usize, dot: bool) -> Act {
- 
- #[inline(always)]
- fn absmax(x: &[f32]) -> f32 {
+@@ -620,3 +785,11 @@
 -    // 8 independent lanes so the reduction vectorizes (max is exact in any order)
 -    let mut m = [0f32; 8];
 -    for c in x.chunks_exact(8) {
@@ -398,17 +294,11 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +        }
 +    }
 +    for c in it.remainder().chunks_exact(8) {
-         for l in 0..8 {
+@@ -624,1 +797,2 @@
 -            m[l] = m[l].max(c[l].abs());
 +            let v = c[l].abs();
 +            m[l] = if v > m[l] { v } else { m[l] };
-         }
-     }
-     m.iter().fold(0f32, |a, &b| a.max(b))
-@@ -1014,6 +1188,37 @@ mod wasm {
-         i64x2_shuffle::<1, 0>(v, v)
-     }
- 
+@@ -1016,0 +1191,31 @@
 +    /// int4 on relaxed SIMD: `i32x4.relaxed_dot_i8x16_i7x16_add_s` (sdot / pmaddubsw-like). Its second operand is
 +    /// exact on every engine only with the top bit clear (0..=127), so the weights go in + 8 (0..=15) and 8 x the sum
 +    /// of the activations comes off (`sum`). d = [r0 o0, r0 o0, r1 o1, r1 o1] (a: [row 0 | row 1] x w: [output 0 |
@@ -440,13 +330,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +        }
 +    }
 +
-     /// wasm SIMD128 kernel: one row pair x two output pairs (8 accumulators: x86, which runs most wasm, has 16 vector
-     /// registers), 16 k per iteration.
-     pub unsafe fn tile<const RP: usize, const INT4: bool>(a: *const i8, sa: *const f32, w: *const u8, sw: *const f32, k: usize, g: usize, t: &mut [[[f32; 4]; 4]; super::RPMAX]) {
-@@ -1027,6 +1232,30 @@ mod wasm {
-                     let w = w.add(32 * half);
-                     let (mut f0, mut f1) = (f32x4_splat(0.0), f32x4_splat(0.0));
-                     for c in 0..ng {
+@@ -1029,0 +1235,24 @@
 +                        #[cfg(target_feature = "relaxed-simd")]
 +                        if INT4 {
 +                            let (mut d0, mut d1, mut asum) = (Dot::zero(), Dot::zero(), i32x4_splat(0));
@@ -471,13 +355,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                            f1 = f32x4_add(f1, f32x4_mul(f32x4_convert_i32x4(d1.sum(asum)), s1));
 +                            continue;
 +                        }
-                         let (mut b0, mut b1) = (Blk::zero(), Blk::zero());
-                         let mut kk = c * g;
-                         while kk < (c + 1) * g {
-@@ -1065,22 +1294,65 @@ impl Panels for Quant {
-         self.k
-     }
-     fn panel<'s>(&'s self, jp: usize, scratch: &'s mut [f32]) -> &'s [f32] {
+@@ -1068,10 +1297,9 @@
 -        let (n, k) = (self.n, self.k);
 -        let j0 = jp * NR;
 -        let cols = NR.min(n - j0);
@@ -497,13 +375,9 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +            if jq >= self.n.div_ceil(8) {
 +                scratch[..k * NR].chunks_exact_mut(NR).for_each(|r| r[8..].fill(0.0));
 +                continue;
-             }
+@@ -1078,0 +1307,1 @@
 +            widen8(self.int4, &self.w[jq * pb..(jq + 1) * pb], &self.s[jq * ng * 8..(jq + 1) * ng * 8], k, g, &mut scratch[..k * NR], 8 * h);
-         }
-         scratch
-     }
- }
- 
+@@ -1083,0 +1313,43 @@
 +/// One integer panel (8 outputs) widened to f32 (q * scale, as the integer kernels see them) into columns c0..c0 + 8
 +/// of a k x NR panel.
 +#[inline(always)]
@@ -547,13 +421,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    }
 +}
 +
- /// int8 weights with one scale per output row, multiplied in f32: a quarter of the memory of `Packed`. Many rows: each
- /// weight widened to q * scale (the dequantized f32 matrix, same results as `Packed`); few rows (decoding): the sums of
- /// a * q scaled once per output (equal up to float rounding). For layers where activation
-@@ -1119,33 +1391,26 @@ impl QuantF {
-                 let (jp0, jp1) = (grp * PG, (grp * PG + PG).min(np));
-                 let w = (jp1 - jp0) * NR;
-                 let mut o = vec![0f32; m * w];
+@@ -1122,6 +1394,5 @@
 -                for jp in jp0..jp1 {
 -                    let j0 = jp * NR;
 -                    let cols = NR.min(n - j0);
@@ -565,7 +433,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                    #[target_feature(enable = "avx2,fma")]
 +                    fn avx2(q: &QuantF, a: &[f32], m: usize, bias: Option<&[f32]>, jp0: usize, jp1: usize, o: &mut [f32]) {
 +                        q.panels_small(a, m, bias, jp0, jp1, o)
-                     }
+@@ -1129,18 +1400,10 @@
 -                    let panel = &self.q[jp * k * NR..(jp + 1) * k * NR];
 -                    let sc: &[f32; NR] = self.s[j0..j0 + NR].try_into().unwrap();
 -                    let mut i = 0;
@@ -594,17 +462,10 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                        X86::Avx512 => unsafe { avx512(self, a, m, bias, jp0, jp1, &mut o) },
 +                        X86::Avx2 => unsafe { avx2(self, a, m, bias, jp0, jp1, &mut o) },
 +                        X86::Sse2 => self.panels_small(a, m, bias, jp0, jp1, &mut o),
-                     }
-                 }
+@@ -1148,0 +1412,2 @@
 +                #[cfg(not(target_arch = "x86_64"))]
 +                self.panels_small(a, m, bias, jp0, jp1, &mut o);
-                 o
-             });
-             for (grp, o) in cols.iter().enumerate() {
-@@ -1228,6 +1493,76 @@ fn kernel_q8<const R: usize>(a: &[f32], k: usize, panel: &[i8], sc: &[f32; NR],
-     }
- }
- 
+@@ -1230,0 +1496,70 @@
 +impl QuantF {
 +    /// Panels jp0..jp1 of m (<= 8) rows into o (m x (jp1 - jp0) * NR), weights widened in registers.
 +    #[inline(always)]
@@ -675,13 +536,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    }
 +}
 +
- impl Panels for QuantF {
-     fn n(&self) -> usize {
-         self.n
-@@ -1279,6 +1614,925 @@ impl Linear {
-     }
- }
- 
+@@ -1281,0 +1617,919 @@
 +// ---------------------------------------------------------------------------------------------- x86-64
 +
 +/// SIMD level of an x86-64 CPU, detected at run time: SSE2 (every x86-64; what the plain Rust auto-vectorizes to),
@@ -1601,13 +1456,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    }
 +}
 +
- #[cfg(test)]
- mod tests {
-     use super::*;
-@@ -1377,6 +2631,129 @@ mod tests {
-         }
-     }
- 
+@@ -1379,0 +2634,123 @@
 +    /// The x86-64 integer kernels give the bits of the portable integer product (`tile_scalar`).
 +    #[cfg(all(target_arch = "x86_64", feature = "std"))]
 +    #[test]
@@ -1731,13 +1580,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +        }
 +    }
 +
-     #[cfg(target_arch = "aarch64")]
-     #[test]
-     fn swoosh_neon_matches_scalar() {
-@@ -1428,6 +2805,77 @@ mod tests {
-         d
-     }
- 
+@@ -1430,0 +2808,71 @@
 +    /// Every x86-64 level gives the bits of the plain Rust (float micro-kernels, integer panels widened).
 +    #[cfg(all(target_arch = "x86_64", feature = "std"))]
 +    #[test]
@@ -1809,61 +1652,29 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +        }
 +    }
 +
-     #[test]
-     fn quantf_matches_f32() {
-         let mut seed = 7;
 diff --git a/src/lib.rs b/src/lib.rs
-@@ -169,14 +169,14 @@ impl Models {
-     }
- 
-     /// The full-context pass in the one of `langs` the model is most sure of (mean token log-probability): (tokens,
+@@ -172,2 +172,2 @@
 -    /// that language; None if it wrote nothing).
 -    fn full(&self, x: &[f32], langs: &[usize], beam: usize) -> (Vec<crate::model::Token>, Option<usize>) {
 +    /// that language; None if it wrote nothing). `serial_dec`: as `model::Model::full`.
 +    fn full(&self, x: &[f32], langs: &[usize], beam: usize, serial_dec: bool) -> (Vec<crate::model::Token>, Option<usize>) {
-         if let [l] = langs {
+@@ -175,1 +175,1 @@
 -            return (self.asr.full(x, *l, beam), Some(*l));
 +            return (self.asr.full(x, *l, beam, serial_dec), Some(*l));
-         }
-         let mut best: Option<(f32, Vec<crate::model::Token>, usize)> = None;
-         for &l in langs {
+@@ -179,1 +179,1 @@
 -            let t = self.asr.full(x, l, beam);
 +            let t = self.asr.full(x, l, beam, serial_dec);
-             let sc = if t.is_empty() { -1e9 } else { t.iter().map(|k| k.logp).sum::<f32>() / t.len() as f32 };
-             if best.as_ref().is_none_or(|b| sc > b.0) {
-                 best = Some((sc, t, l));
 diff --git a/src/model.rs b/src/model.rs
-@@ -336,7 +336,7 @@ fn swoosh(x: &mut [f32], shift: f32, c: f32) {
-         crate::kernels::swoosh4(&mut x[..n], shift, c);
-         &mut x[n..]
-     };
+@@ -339,1 +339,1 @@
 -    x.iter_mut().for_each(|v| *v = softplus(*v - shift) - 0.08 * *v - c);
 +    crate::kernels::map(x, |v| softplus(v - shift) - 0.08 * v - c);
- }
- 
- /// BiasNorm: x * exp(log_scale) / rms(x - bias), per row.
-@@ -466,7 +466,8 @@ impl AttnWeights {
-             for j in 0..tk {
-                 kh[j * qd..(j + 1) * qd].copy_from_slice(&k[j * qdim + hh * qd..j * qdim + (hh + 1) * qd]);
-             }
+@@ -469,1 +469,2 @@
 -            let sc = gemm(&qh, t, &Packed::from_rows(&kh, tk, qd), None);
 +            // into this head's rows of the weights (no copy of its own)
 +            crate::kernels::gemm_into(&qh, t, &Packed::from_rows(&kh, tk, qd), None, out);
-             // position scores: query i, key j sees relative position row n = t - 1 - i + j; with P_h transposed
-             // (pd x np) each query adds pd contiguous runs
-             for n in 0..np {
-@@ -476,7 +477,6 @@ impl AttnWeights {
-             }
-             for i in 0..t {
-                 let row = &mut out[i * tk..(i + 1) * tk];
+@@ -479,1 +479,0 @@
 -                row.copy_from_slice(&sc[i * tk..(i + 1) * tk]);
-                 let n0 = t - 1 - i;
-                 for c in 0..pd {
-                     let pq = y[i * w + 2 * qdim + hh * pd + c];
-@@ -488,11 +488,8 @@ impl AttnWeights {
-                     }
-                 }
-                 let m = row.iter().cloned().fold(f32::MIN, f32::max);
+@@ -491,5 +491,2 @@
 -                let mut s = 0.0;
 -                row.iter_mut().for_each(|v| {
 -                    *v = exp(*v - m);
@@ -1871,18 +1682,11 @@ diff --git a/src/model.rs b/src/model.rs
 -                });
 +                crate::kernels::map(row, |v| exp(v - m));
 +                let s = row.iter().fold(0.0, |s, v| s + v);
-                 let inv = 1.0 / s;
-                 row.iter_mut().for_each(|v| *v *= inv);
-             }
-@@ -514,28 +511,39 @@ fn axpy(y: &mut [f32], w: &[f32], x: &[f32]) {
- const RB: usize = 64;
- 
- /// out[c] = init[c] + sum over taps of w_tap[c] * x_tap[c] (in tap order), for every channel; channels in blocks of
+@@ -517,1 +514,2 @@
 -/// 16 held in registers across all taps (the same sums, in the same order, as one axpy per tap).
 +/// 64 (then 16) held in registers across all taps (the same sums, in the same order, as one axpy per tap; several
 +/// blocks of 16 so the adds are not one dependent chain).
- #[inline(always)]
- fn taps<'a>(out: &mut [f32], init: &[f32], taps: impl Iterator<Item = (&'a [f32], &'a [f32])> + Clone) {
+@@ -520,7 +518,6 @@
 -    let d = out.len();
 -    let mut c0 = 0;
 -    while c0 + 16 <= d {
@@ -1896,13 +1700,11 @@ diff --git a/src/model.rs b/src/model.rs
 +        for (w, x) in taps {
 +            let (w, x): (&[f32; B], &[f32; B]) = (w[c0..c0 + B].try_into().unwrap(), x[c0..c0 + B].try_into().unwrap());
 +            for l in 0..B {
-                 acc[l] += w[l] * x[l];
-             }
-         }
+@@ -530,2 +527,1 @@
 -        out[c0..c0 + 16].copy_from_slice(&acc);
 -        c0 += 16;
 +        out[c0..c0 + B].copy_from_slice(&acc);
-     }
+@@ -533,4 +529,6 @@
 -    if c0 < d {
 -        out[c0..].copy_from_slice(&init[c0..]);
 -        for (w, x) in taps {
@@ -1913,7 +1715,7 @@ diff --git a/src/model.rs b/src/model.rs
 +        while c0 + 64 <= d {
 +            block::<64>(out, init, c0, taps.clone());
 +            c0 += 64;
-         }
+@@ -538,1 +536,11 @@
 -    }
 +        while c0 + 16 <= d {
 +            block::<16>(out, init, c0, taps.clone());
@@ -1926,13 +1728,7 @@ diff --git a/src/model.rs b/src/model.rs
 +            }
 +        }
 +    });
- }
- 
- /// (rows x cols) -> (cols x rows).
-@@ -602,12 +610,14 @@ impl NonlinAttn {
-         let z = self.inp.apply(x, t);
-         let mut xs = vec![0.0; t * hid];
-         crate::par::chunks_mut(&mut xs, 64 * hid, t * hid * 16, |b, o| {
+@@ -605,4 +613,6 @@
 -            for (i, row) in o.chunks_exact_mut(hid).enumerate() {
 -                let r = &z[(b * 64 + i) * 3 * hid..(b * 64 + i + 1) * 3 * hid];
 -                for c in 0..hid {
@@ -1943,16 +1739,10 @@ diff --git a/src/model.rs b/src/model.rs
 +                    for c in 0..hid {
 +                        row[c] = r[hid + c] * tanh(r[c]);
 +                    }
-                 }
+@@ -610,1 +620,1 @@
 -            }
 +            });
-         });
-         let xs = cat_cache(cache, xs);
-         let o = weighted(&wts[..t * tk], 1, t, tk, &xs, hid);
-@@ -646,11 +656,13 @@ impl Conv {
-         crate::par::chunks_mut(&mut g, rb * d, 2 * t * d * d, |b, o| {
-             let r = o.len() / d;
-             let z = self.inp.apply(&x[b * rb * d..(b * rb + r) * d], r);
+@@ -649,3 +659,5 @@
 -            for (row, z) in o.chunks_exact_mut(d).zip(z.chunks_exact(2 * d)) {
 -                for c in 0..d {
 -                    row[c] = z[c] * sigmoid(z[d + c]);
@@ -1961,55 +1751,35 @@ diff --git a/src/model.rs b/src/model.rs
 +                    for c in 0..d {
 +                        row[c] = z[c] * sigmoid(z[d + c]);
 +                    }
-                 }
+@@ -653,1 +665,1 @@
 -            }
 +            });
-         });
-         // causal part over (left pad or cache) + this input
-         let mut pad = match &cache {
-@@ -830,27 +842,30 @@ struct Embed {
- const FW: usize = 19; // frequency width after the convolutions
- const C3: usize = 128;
- 
+@@ -833,1 +845,2 @@
 -/// 3x3 convolution of a channels-last image (t x f x cin), no time padding, `pf` frequency padding.
 +/// 3x3 convolution of a channels-last image (t x f x cin), no time padding, `pf` frequency padding; the output has
 +/// `pad` rows of zeros before and after (what the next step wants around it, without a copy).
- /// The front end's 3 convolutions have 1, 8 and 32 input channels: a constant, so the copies of each tap unroll.
+@@ -835,1 +848,2 @@
 -fn conv3(x: &[f32], t: usize, f: usize, cin: usize, lin: &Linear, st: usize, sf: usize, pf: usize) -> (Vec<f32>, usize, usize) {
 +#[allow(clippy::too_many_arguments)]
 +fn conv3(x: &[f32], t: usize, f: usize, cin: usize, lin: &Linear, st: usize, sf: usize, pf: usize, pad: usize) -> (Vec<f32>, usize, usize) {
-     match cin {
+@@ -837,3 +851,3 @@
 -        1 => conv3c::<1>(x, t, f, lin, st, sf, pf),
 -        8 => conv3c::<8>(x, t, f, lin, st, sf, pf),
 -        32 => conv3c::<32>(x, t, f, lin, st, sf, pf),
 +        1 => conv3c::<1>(x, t, f, lin, st, sf, pf, pad),
 +        8 => conv3c::<8>(x, t, f, lin, st, sf, pf, pad),
 +        32 => conv3c::<32>(x, t, f, lin, st, sf, pf, pad),
-         _ => unreachable!("front-end convolution with {cin} input channels"),
-     }
- }
- 
+@@ -844,1 +858,2 @@
 -fn conv3c<const CIN: usize>(x: &[f32], t: usize, f: usize, lin: &Linear, st: usize, sf: usize, pf: usize) -> (Vec<f32>, usize, usize) {
 +#[allow(clippy::too_many_arguments)]
 +fn conv3c<const CIN: usize>(x: &[f32], t: usize, f: usize, lin: &Linear, st: usize, sf: usize, pf: usize, pad: usize) -> (Vec<f32>, usize, usize) {
-     let cin = CIN;
-     let to = (t - 3) / st + 1;
-     let fo = (f + 2 * pf - 3) / sf + 1;
-     // output time rows per block: about 256 Ki values of im2col at a time
-     let tb = ((1 << 18) / (fo * 9 * cin)).max(1);
-     let n = lin.n();
+@@ -851,1 +866,1 @@
 -    let mut y = vec![0.0; to * fo * n];
 +    let mut y = vec![0.0; (to + 2 * pad) * fo * n];
-     // blocks of tb output time rows: one task each
+@@ -853,1 +868,1 @@
 -    crate::par::chunks_mut(&mut y, tb * fo * n, to * fo * 9 * cin * n, |blk, yo| {
 +    crate::par::chunks_mut(&mut y[pad * fo * n..(pad + to) * fo * n], tb * fo * n, to * fo * 9 * cin * n, |blk, yo| {
-         let (i0, nb) = (blk * tb, yo.len() / (fo * n));
-         let mut col = vec![0.0; nb * fo * 9 * cin];
-         for i in i0..i0 + nb {
-@@ -880,10 +895,13 @@ fn conv3c<const CIN: usize>(x: &[f32], t: usize, f: usize, lin: &Linear, st: usi
- 
- impl Embed {
-     /// Convolutions up to (not including) ConvNeXt: features (t x 80) -> (t' x 19 x 128), t' = (t - 7) / 2 + 1.
+@@ -883,4 +898,7 @@
 -    fn convs(&self, feats: &[f32], t: usize) -> (Vec<f32>, usize) {
 -        let (x, t, f) = conv3(feats, t, 80, 1, &self.c0, 1, 1, 1);
 -        let (x, t, f) = conv3(&x, t, f, 8, &self.c1, 2, 2, 0);
@@ -2021,13 +1791,7 @@ diff --git a/src/model.rs b/src/model.rs
 +        let (x1, t, f) = conv3(&x0, t, f, 8, &self.c1, 2, 2, 0, 0);
 +        drop(x0);
 +        let (x, t, _) = conv3(&x1, t, f, 32, &self.c2, 1, 2, 0, pad);
-         (x, t)
-     }
- 
-@@ -1032,11 +1050,13 @@ impl Lstm {
-         let mut g = self.ih.apply(x, 1);
-         let r = self.hh.apply(h, 1);
-         g.iter_mut().zip(&r).for_each(|(a, b)| *a += b);
+@@ -1035,5 +1053,7 @@
 -        for j in 0..n {
 -            let (i, f, gg, o) = (sigmoid(g[j]), sigmoid(g[n + j]), tanh(g[2 * n + j]), sigmoid(g[3 * n + j]));
 -            c[j] = f * c[j] + i * gg;
@@ -2040,22 +1804,10 @@ diff --git a/src/model.rs b/src/model.rs
 +                h[j] = o * tanh(c[j]);
 +            }
 +        });
-     }
- }
- 
-@@ -1136,7 +1156,7 @@ pub struct LangInfo {
- }
- 
- impl LangInfo {
+@@ -1139,1 +1159,1 @@
 -    fn new(code: &str) -> LangInfo {
 +    pub(crate) fn new(code: &str) -> LangInfo {
-         LangInfo { code: code.into(), code0: format!("{code}\0"), full_stop: '.', quotes: None, own: String::new(), syllables: false }
-     }
- }
-@@ -1490,12 +1510,14 @@ impl Model {
- 
-     /// Full-context encoder output (frames at 25 Hz x 512) for fbank features (t x 80).
-     pub fn encode_full(&self, feats: &[f32], t: usize, lang: usize) -> (Vec<f32>, usize) {
+@@ -1493,6 +1513,8 @@
 -        let (x, tc) = self.embed.convs(feats, t);
 -        let row = FW * C3;
 -        let mut rows = vec![0.0; (tc + 6) * row];
@@ -2070,13 +1822,7 @@ diff --git a/src/model.rs b/src/model.rs
 +            drop(rows);
 +            (self.embed.finish(&x, tc), tc)
 +        };
-         let lv = &self.lang_vec[lang];
-         e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
-         self.encode(e, tc, None, &[])
-@@ -1558,11 +1580,14 @@ impl Model {
-             g.iter_mut().zip(&r).for_each(|(a, b)| *a += b);
-             for (b, dec) in decs.iter_mut().enumerate() {
-                 let g = &g[b * 4 * hn..(b + 1) * 4 * hn];
+@@ -1561,5 +1583,8 @@
 -                for j in 0..hn {
 -                    let (i, f, gg, o) = (sigmoid(g[j]), sigmoid(g[hn + j]), tanh(g[2 * hn + j]), sigmoid(g[3 * hn + j]));
 -                    dec.c[j] = f * dec.c[j] + i * gg;
@@ -2090,84 +1836,37 @@ diff --git a/src/model.rs b/src/model.rs
 +                        h[j] = o * tanh(c[j]);
 +                    }
 +                });
-             }
-             let mut hs = Vec::with_capacity(n * hn);
-             decs.iter().for_each(|dec| hs.extend_from_slice(&dec.h));
-@@ -1581,7 +1606,10 @@ impl Model {
-         let jd = self.joiner.enc.n();
-         let mut h = Vec::with_capacity(decs.len() * jd);
-         for dec in decs {
+@@ -1584,1 +1609,4 @@
 -            h.extend((0..jd).map(|k| tanh(ep[i * jd + k] + dec.out[k])));
 +            let at = h.len();
 +            h.resize(at + jd, 0.0);
 +            let (hr, e) = (&mut h[at..], &ep[i * jd..(i + 1) * jd]);
 +            crate::kernels::vector(#[inline(always)] || hr.iter_mut().zip(e).zip(&dec.out).for_each(|((v, e), o)| *v = tanh(e + o)));
-         }
-         h
-     }
-@@ -1628,16 +1656,15 @@ impl Model {
-         for i in 0..t {
-             // up to max_symbols() tokens per 40 ms frame (fast speech needs more than one)
-             for _ in 0..max_symbols() {
+@@ -1631,3 +1659,2 @@
 -                for (k, v) in h.iter_mut().enumerate() {
 -                    *v = tanh(ep[i * jd + k] + dec.out[k]);
 -                }
 +                let e = &ep[i * jd..(i + 1) * jd];
 +                crate::kernels::vector(#[inline(always)] || h.iter_mut().zip(e).zip(&dec.out).for_each(|((v, e), o)| *v = tanh(e + o)));
-                 let logit = out.apply(&h, 1);
-                 let (best, &m) = logit.iter().enumerate().fold((0, &f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
-                 let id = ids[best];
-                 if id == 0 {
-                     break;
-                 }
+@@ -1640,1 +1667,1 @@
 -                let lse = m + logit.iter().map(|v| exp(v - m)).sum::<f32>().ln();
 +                let lse = crate::kernels::log_sum_exp(&logit, m);
-                 toks.push(Token { id, frame: frame0 + i as u32, logp: m - lse });
-                 self.advance(dec, id);
-             }
-@@ -1661,7 +1688,7 @@ impl Model {
-             for (hi, hy) in hyps.iter().enumerate() {
-                 let logit = &lg[hi * vn..(hi + 1) * vn];
-                 let m = logit.iter().cloned().fold(f32::MIN, f32::max);
+@@ -1664,1 +1691,1 @@
 -                let lse = m + logit.iter().map(|v| exp(v - m)).sum::<f32>().ln();
 +                let lse = crate::kernels::log_sum_exp(logit, m);
-                 for (k, &v) in logit.iter().enumerate() {
-                     cand.push((hy.logp + v - lse, hi, k, v - lse));
-                 }
-@@ -1698,7 +1725,7 @@ impl Model {
-         let (out, ids) = &self.joiner.out[lang];
-         let lsm = |v: &[f32]| {
-             let m = v.iter().cloned().fold(f32::MIN, f32::max);
+@@ -1701,1 +1728,1 @@
 -            let lse = m + v.iter().map(|x| exp(x - m)).sum::<f32>().ln();
 +            let lse = crate::kernels::log_sum_exp(v, m);
-             v.iter().map(|x| x - lse).collect::<Vec<f32>>()
-         };
-         let same = |a: &Hyp, b: &Hyp| a.toks.len() == b.toks.len() && a.toks.iter().zip(&b.toks).all(|(x, y)| x.id == y.id);
-@@ -1805,9 +1832,8 @@ impl Model {
-         let argmax = |v: &[f32], from: usize| (from..v.len()).fold(from, |a, j| if v[j] > v[a] { j } else { a });
-         let mut i = dec.skip;
-         while i < t {
+@@ -1808,3 +1835,2 @@
 -            for (k, v) in h.iter_mut().enumerate() {
 -                *v = tanh(ep[i * jd + k] + dec.out[k]);
 -            }
 +            let e = &ep[i * jd..(i + 1) * jd];
 +            crate::kernels::vector(#[inline(always)] || h.iter_mut().zip(e).zip(&dec.out).for_each(|((v, e), o)| *v = tanh(e + o)));
-             let logit = out.apply(&h, 1);
-             let dl = dur.apply(&h, 1);
-             let best = argmax(&logit, 0);
-@@ -1819,7 +1845,7 @@ impl Model {
-             } else {
-                 d = argmax(&dl, 0);
-                 let m = logit[best];
+@@ -1822,1 +1848,1 @@
 -                let lse = m + logit.iter().map(|v| exp(v - m)).sum::<f32>().ln();
 +                let lse = crate::kernels::log_sum_exp(&logit, m);
-                 toks.push(Token { id, frame: frame0 + i as u32, logp: m - lse });
-                 self.advance(dec, id);
-                 dec.run = if d == 0 { dec.run + 1 } else { 0 };
-@@ -1836,25 +1862,31 @@ impl Model {
- 
- 
-     /// Second pass: full-context transcription of a finished segment (16 kHz); beam > 1: beam search of that width
+@@ -1839,2 +1865,5 @@
 -    /// (RNN-T: modified_beam_search; TDT: over tokens and durations), else greedy.
 -    pub fn full(&self, audio: &[f32], lang: usize, beam: usize) -> Vec<Token> {
 +    /// (RNN-T: modified_beam_search; TDT: over tokens and durations), else greedy. `serial_dec`: the search runs on
@@ -2175,13 +1874,7 @@ diff --git a/src/model.rs b/src/model.rs
 +    /// instead of spinning between them (live re-decodes on a phone: ~10% fewer cycles, words ~7 ms later). The same
 +    /// results either way.
 +    pub fn full(&self, audio: &[f32], lang: usize, beam: usize, serial_dec: bool) -> Vec<Token> {
-         let fb = Fbank::new();
-         let t = Fbank::num_frames(audio.len());
-         if t < 16 {
-             return Vec::new();
-         }
-         let feats = fb.frames(audio, 0, t);
-         let (enc, te) = self.encode_full(&feats, t, lang);
+@@ -1848,3 +1877,8 @@
 -        if beam > 1 {
 -            if let Some(dur) = &self.dur {
 -                return self.beam_tdt(dur, &enc, te, lang, beam);
@@ -2193,7 +1886,7 @@ diff --git a/src/model.rs b/src/model.rs
 +                let mut hyps = self.start_beam();
 +                self.beam_rnnt(&enc, te, lang, &mut hyps, 0, beam);
 +                return Model::best(&hyps);
-             }
+@@ -1852,6 +1886,4 @@
 -            let mut hyps = self.start_beam();
 -            self.beam_rnnt(&enc, te, lang, &mut hyps, 0, beam);
 -            return Model::best(&hyps);
@@ -2204,27 +1897,14 @@ diff --git a/src/model.rs b/src/model.rs
 +            self.greedy(&enc, te, lang, &mut dec, 0)
 +        };
 +        if serial_dec { crate::par::serial(search) } else { search() }
-     }
- 
-     /// Second pass + P(the speaker has finished) from the end-of-turn head (None if the file has no head): the last
-@@ -2037,7 +2069,7 @@ impl<'m> Stream<'m> {
-     fn chunk(&mut self, feats: &[f32]) -> Vec<Token> {
-         let m = self.m;
-         let win = self.window();
+@@ -2040,1 +2072,1 @@
 -        let (x, tc) = m.embed.convs(feats, win);
 +        let (x, tc) = m.embed.convs(feats, win, 0);
-         let row = FW * C3;
-         let mut rows = core::mem::take(&mut self.embed_cache);
-         rows.extend_from_slice(&x);
 diff --git a/src/par.rs b/src/par.rs
-@@ -26,23 +26,97 @@ pub fn block_rows(rows: usize, max: usize) -> usize {
- #[cfg(feature = "std")]
- mod imp {
-     use std::cell::RefCell;
+@@ -29,1 +29,1 @@
 -    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 +    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-     use std::sync::{Arc, Condvar, Mutex};
- 
+@@ -32,2 +32,15 @@
 -    /// Spins (~tens of us) before sleeping: the next parallel step usually comes sooner, and a sleeping thread takes
 -    /// 5-20 us to wake on a phone.
 +    /// A thread waiting for the next step (or for the others to finish one) spins a while, then sleeps.
@@ -2242,8 +1922,7 @@ diff --git a/src/par.rs b/src/par.rs
 +    /// 25-60 ms later; waiting in `wfe` instead of spinning made them later too, and used no less battery.
 +    /// The first estimate of the wake-up time (ns), before any is measured.
 +    const WAKE0: u64 = 20_000;
-     const SPIN: u32 = 20_000;
- 
+@@ -36,1 +49,16 @@
 -    fn spin_until(mut done: impl FnMut() -> bool) -> bool {
 +    /// Spins until done() (timed: for about ns, else `SPIN` checks); whether it is done.
 +    fn spin_for(ns: u64, timed: bool, mut done: impl FnMut() -> bool) -> bool {
@@ -2261,12 +1940,7 @@ diff --git a/src/par.rs b/src/par.rs
 +                }
 +            }
 +        }
-         for _ in 0..SPIN {
-             if done() {
-                 return true;
-             }
-             core::hint::spin_loop();
-         }
+@@ -42,0 +71,31 @@
 +        done()
 +    }
 +
@@ -2298,9 +1972,7 @@ diff --git a/src/par.rs b/src/par.rs
 +
 +    #[cfg(not(any(target_os = "linux", target_os = "android")))]
 +    fn one_clock() -> bool {
-         false
-     }
- 
+@@ -45,0 +105,15 @@
 +    /// A kernel CPU list ("0-5,7", or "6 7" as cpufreq writes it) -> its CPUs; None if malformed.
 +    #[cfg_attr(not(any(target_os = "linux", target_os = "android", test)), allow(dead_code))]
 +    fn cpu_list(s: &str) -> Option<Vec<usize>> {
@@ -2316,108 +1988,51 @@ diff --git a/src/par.rs b/src/par.rs
 +        Some(v)
 +    }
 +
-     /// A host's parallel-for: run task(i) for every i in 0..n, possibly at the same time, and return when all have
-     /// finished.
-     pub type ParallelFor = Box<dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Send + Sync>;
-@@ -87,6 +161,12 @@ mod imp {
-         body()
-     }
- 
+@@ -89,0 +164,6 @@
 +    /// Runs `body` on this thread alone (its steps are not split).
 +    pub fn serial<R>(body: impl FnOnce() -> R) -> R {
 +        let _r = Restore(swap(None));
 +        body()
 +    }
 +
-     /// Threads the current step may use.
-     pub fn threads() -> usize {
-         CUR.with(|c| c.borrow().as_ref().map_or(1, |e| e.threads()))
-@@ -147,6 +227,12 @@ mod imp {
-         // copies of `State::epoch` and `State::active` to spin on (the lock decides)
-         epoch: AtomicU64,
-         active: AtomicUsize,
+@@ -149,0 +230,6 @@
 +        // when the current job was handed out (ns since t0), and the mean time a sleeping worker took to start on one
 +        t0: std::time::Instant,
 +        posted: AtomicU64,
 +        wake_ns: AtomicU64,
 +        // waits spin for wake_ns (`timed_spin`, decided when the workers start)
 +        timed: AtomicBool,
-     }
- 
-     #[derive(Default)]
-@@ -180,6 +266,10 @@ mod imp {
-                     done: Condvar::new(),
-                     epoch: AtomicU64::new(0),
-                     active: AtomicUsize::new(0),
+@@ -182,0 +269,4 @@
 +                    t0: std::time::Instant::now(),
 +                    posted: AtomicU64::new(0),
 +                    wake_ns: AtomicU64::new(WAKE0),
 +                    timed: AtomicBool::new(cfg!(target_arch = "x86_64")),
-                 }),
-                 workers: Mutex::new(Vec::new()),
-                 busy: Mutex::new(()),
-@@ -206,6 +296,7 @@ mod imp {
-             {
-                 let mut st = self.lock();
-                 st.job = Some(Job { f, next: &next, n });
+@@ -208,0 +299,1 @@
 +                self.sh.posted.store(self.sh.t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                 st.epoch += 1;
-                 st.panicked = false;
-                 self.sh.epoch.store(st.epoch, Ordering::Release);
-@@ -218,7 +309,8 @@ mod imp {
-                     st.job = None;
-                     if st.active > 0 {
-                         drop(st);
+@@ -221,1 +312,2 @@
 -                        spin_until(|| self.0.sh.active.load(Ordering::Acquire) == 0);
 +                        let sh = &self.0.sh;
 +                        spin_for(sh.wake_ns.load(Ordering::Relaxed), sh.timed.load(Ordering::Relaxed), || sh.active.load(Ordering::Acquire) == 0);
-                         st = self.0.lock();
-                     }
-                     while st.active > 0 {
-@@ -243,6 +335,10 @@ mod imp {
-         /// The workers, spawned from the calling thread (they inherit its CPU affinity).
-         fn start(&self) {
-             let mut w = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+@@ -245,0 +338,4 @@
 +            if w.is_empty() && self.threads > 1 {
 +                // the workers inherit this thread's affinity: where they may run decides how they wait
 +                self.sh.timed.store(timed_spin(), Ordering::Relaxed);
 +            }
-             while w.len() + 1 < self.threads {
-                 let sh = self.sh.clone();
-                 match std::thread::Builder::new().name("tinyasr".into()).spawn(move || worker(&sh)) {
-@@ -257,9 +353,10 @@ mod imp {
-     fn worker(sh: &Shared) {
-         let mut seen = 0;
-         loop {
+@@ -260,1 +356,1 @@
 -            spin_until(|| sh.epoch.load(Ordering::Acquire) != seen);
 +            spin_for(sh.wake_ns.load(Ordering::Relaxed), sh.timed.load(Ordering::Relaxed), || sh.epoch.load(Ordering::Acquire) != seen);
-             let job = {
-                 let mut st = sh.st.lock().unwrap_or_else(|e| e.into_inner());
+@@ -262,0 +359,1 @@
 +                let mut slept = false;
-                 loop {
-                     if st.quit {
-                         return;
-@@ -268,9 +365,16 @@ mod imp {
-                         seen = st.epoch;
-                         st.active += 1;
-                         sh.active.store(st.active, Ordering::Release);
+@@ -270,0 +368,6 @@
 +                        if slept {
 +                            // how long this wake-up took (from the job's hand-out): the mean of the recent ones
 +                            let ns = (sh.t0.elapsed().as_nanos() as u64).saturating_sub(sh.posted.load(Ordering::Relaxed)).min(1_000_000);
 +                            let old = sh.wake_ns.load(Ordering::Relaxed);
 +                            sh.wake_ns.store((7 * old + ns) / 8, Ordering::Relaxed);
 +                        }
-                         break j;
-                     }
-                     st = sh.wake.wait(st).unwrap_or_else(|e| e.into_inner());
+@@ -273,0 +377,1 @@
 +                    slept = true;
-                 }
-             };
-             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-@@ -308,6 +412,18 @@ mod imp {
-     mod tests {
-         use super::*;
- 
+@@ -310,0 +415,12 @@
 +        #[test]
 +        fn cpu_lists() {
 +            assert_eq!(cpu_list("0-5,7\n"), Some(vec![0, 1, 2, 3, 4, 5, 7]));
@@ -2430,25 +2045,13 @@ diff --git a/src/par.rs b/src/par.rs
 +            let _ = timed_spin();
 +        }
 +
-         #[test]
-         fn pool_runs_every_task_once() {
-             let ex = Arc::new(Exec::Pool(Pool::new(3)));
-@@ -362,6 +478,10 @@ mod imp {
-         1
-     }
- 
+@@ -364,0 +481,4 @@
 +    pub fn serial<R>(body: impl FnOnce() -> R) -> R {
 +        body()
 +    }
 +
-     pub fn chunks_mut<T>(out: &mut [T], len: usize, _work: usize, f: impl Fn(usize, &mut [T])) {
-         out.chunks_mut(len.max(1)).enumerate().for_each(|(i, c)| f(i, c));
-     }
 diff --git a/src/session.rs b/src/session.rs
-@@ -1,12 +1,12 @@
- //! Live recognition: the logic of the web demo's worker (asr/tinyzipf/web/demo_template.html).
- //!
- //! One streaming pass (320 ms chunks) over all the audio gives the live text; the "open" region (after the last
+@@ -4,6 +4,6 @@
 -//! frozen sentence) is re-decoded with full context at every short pause and every few seconds of new audio, with
 -//! left context before it. Speech / silence: Silero VAD. A sentence ends when the model's end-of-turn head says the
 -//! speaker has finished (read at 0.24 s of silence, from a second pass over the turn; a "no" again at 0.48 s), after 3 s of
@@ -2461,13 +2064,7 @@ diff --git a/src/session.rs b/src/session.rs
 +//! again at 0.48 s), after 3 s of silence anyway, or when the re-decode writes . ? ! and the next sentence has already
 +//! started; `finish` freezes everything (the last sentence's end: see `close_last`). Language: one fixed, or with
 +//! several allowed each re-decode runs in each of them and keeps the one the model is surest of (the stream follows).
- 
- use alloc::format;
- use alloc::string::String;
-@@ -28,8 +28,14 @@ pub(crate) const FR: i64 = 640;
- const CTX: i64 = 4 * SR;
- /// Frames of quiet that count as a pause (0.32 s).
- const PAUSE: i64 = 8;
+@@ -31,2 +31,8 @@
 -/// Re-decode at least this often (2.5 s) while there is new audio.
 -const REFRESH: i64 = 40000;
 +/// Silence the end-of-turn head is asked after (0.24 s).
@@ -2478,106 +2075,46 @@ diff --git a/src/session.rs b/src/session.rs
 +const REFRESH: i64 = 5120;
 +/// Audio a re-decode must have heard after a sentence end it writes before that sentence is frozen (s).
 +const SURE: f64 = 1.5;
- /// Re-decoded length that forces a cut at the longest pause.
- pub(crate) const CAP: i64 = 20 * SR;
- /// Silence after the audio of a full pass (the model writes the last word only once it has heard some).
-@@ -70,6 +76,9 @@ pub struct Session<'m> {
-     last_shown: String,
-     finished: bool,
-     ev: Vec<Event>,
+@@ -72,0 +79,3 @@
 +    unfinished: bool, // in a pause the end-of-turn head says the speaker goes on after
 +    open_ends: Vec<(f64, String)>, // sentence ends the last re-decode wrote (end s, word)
 +    prev_ends: Vec<(f64, String)>, // and the one before it
- }
- 
- impl<'m> Session<'m> {
-@@ -113,6 +122,9 @@ impl<'m> Session<'m> {
-             last_shown: String::new(),
-             finished: false,
-             ev: Vec::new(),
+@@ -115,0 +125,3 @@
 +            unfinished: false,
 +            open_ends: Vec::new(),
 +            prev_ends: Vec::new(),
-         }
-     }
- 
-@@ -157,6 +169,7 @@ impl<'m> Session<'m> {
-         self.finished = true;
-         self.stream.finish();
-         self.redecode();
+@@ -159,0 +172,1 @@
 +        self.close_last();
-         self.commit(true);
-         self.stoks.clear();
-         self.display();
-@@ -260,14 +273,20 @@ impl<'m> Session<'m> {
-             tw.drain(..k);
-         }
-         // the tail's first letter is capitalized as one string (the first word with a letter)
+@@ -263,1 +276,1 @@
 -        let open = self.cap_first(&self.open);
 +        let mut open = self.cap_first(&self.open);
-         let from = open.last().map_or(self.last_end, |w| w.end as f64); // the tail goes on after the open words
-         let mut tail: Vec<Word> = self.out(&tw, tw.iter().map(|w| w.w.clone()), from);
-         if self.open.is_empty() && self.ended {
-             if let Some(w) = tail.iter_mut().find(|w| w.text.chars().any(|c| c.is_alphanumeric())) {
-                 w.text = cap(&w.text);
-             }
-         }
+@@ -270,0 +284,6 @@
 +        // a pause the end-of-turn head says the speaker goes on after: "..." on the last word shown (no mark or a
 +        // plain full stop) until speech comes back; shown only, never committed
 +        let lang = &self.m.asr.langs[self.lang];
 +        if let Some(w) = if tail.is_empty() { open.last_mut() } else { tail.last_mut() }.filter(|w| self.unfinished && open_end(&w.text, lang)) {
 +            w.text = close(&w.text, false, lang);
 +        }
-         let mut key = String::new();
-         for w in open.iter().chain([Word { text: "\0".into(), start: 0.0, end: 0.0, join: false }].iter()).chain(&tail) {
-             key.push_str(&w.text);
-@@ -297,7 +316,8 @@ impl<'m> Session<'m> {
-             return;
-         }
-         let t0 = self.now();
+@@ -300,1 +319,2 @@
 -        let (tk, picked) = self.m.full(&x, &self.langs, self.opt.beam);
 +        // the search on this thread: other threads sleep through its small steps (fewer cycles, a few ms later)
 +        let (tk, picked) = self.m.full(&x, &self.langs, self.opt.beam, true);
-         if let Some(l) = picked.filter(|&l| l != self.lang) {
-             // the model picked another language: the stream follows
-             self.lang = l;
-@@ -324,6 +344,8 @@ impl<'m> Session<'m> {
-             keep.extend(open);
-             open = keep;
-         }
+@@ -326,0 +347,2 @@
 +        let ends = open.iter().filter(|w| is_end(&w.w)).map(|w| (w.te, norm(&w.w))).collect();
 +        self.prev_ends = core::mem::replace(&mut self.open_ends, ends);
-         self.open = open;
-         self.full_at = b * FR;
-         self.full_dirty = false;
-@@ -361,8 +383,14 @@ impl<'m> Session<'m> {
-             return;
-         }
-         let at = |j: usize| ((ws[j].te + ws[j + 1].t) / 2.0 * SR as f64).round() as i64;
+@@ -364,1 +386,3 @@
 -        // a sentence end that the next sentence has already followed
 +        // a sentence end that the next sentence has already followed, once the re-decode heard SURE of audio after it
 +        // and the one before wrote it there too (one over a short stretch can end a sentence at a pause that more
 +        // audio shows to go on; the open text is on screen either way)
-         if let Some(j) = (0..ws.len().saturating_sub(1)).rev().find(|&j| is_end(&ws[j].w)) {
+@@ -365,0 +390,4 @@
 +            let heard = (self.full_at as f64 / SR as f64 - ws[j].te) >= SURE;
 +            if !heard || !self.prev_ends.iter().any(|(te, w)| (te - ws[j].te).abs() < 0.12 && *w == norm(&ws[j].w)) {
 +                return;
 +            }
-             let cut = at(j);
-             self.freeze(j + 1, cut, SR);
-             return;
-@@ -389,6 +417,7 @@ impl<'m> Session<'m> {
-         let extra: Vec<W> = self.stream_words().into_iter().filter(|w| w.t >= after && w.t >= o0 && w.t < lim).collect();
-         self.open.extend(extra);
-         self.spoke = false;
+@@ -391,0 +420,1 @@
 +        self.unfinished = false;
-         self.turn0 = self.pos;
-         let Some(last) = self.open.last_mut() else { return };
-         if !is_end(&last.w) {
-@@ -397,6 +426,25 @@ impl<'m> Session<'m> {
-         self.freeze(self.open.len(), self.pos - FR, 0);
-     }
- 
+@@ -399,0 +429,19 @@
 +    /// End of audio with the last sentence open: if it ends with no mark or a plain full stop, the end-of-turn head
 +    /// (on the turn with at least 0.24 s of silence after it, as it hears a pause) decides: the speaker had finished,
 +    /// a full stop (kept, or added); they were cut off mid-thought, "..." (the model writes a full stop on cut-off
@@ -2597,38 +2134,14 @@ diff --git a/src/session.rs b/src/session.rs
 +        }
 +    }
 +
-     /// One 40 ms frame (the last one of the audio may be shorter; it is zero padded).
-     fn frame(&mut self, fr: &[f32]) {
-         let mut f = vec![0.0; FR as usize];
-@@ -420,6 +468,7 @@ impl<'m> Session<'m> {
-         if voiced {
-             self.spoke = true;
-             self.eou = false;
+@@ -422,0 +471,1 @@
 +            self.unfinished = false;
-         } else if self.spoke {
-             let q = self.quiet + 1;
-             self.quiet = q; // end_sentence reads where the pause began
-@@ -430,6 +479,8 @@ impl<'m> Session<'m> {
-                     self.ev.push(Event::Eou { at: self.pos as f32 / SR as f32, p });
-                     if p > 0.5 {
-                         self.eou = true;
+@@ -432,0 +482,2 @@
 +                    } else {
 +                        self.unfinished = true;
-                     }
-                 }
-             } else if head && q == 12 {
-@@ -440,6 +491,7 @@ impl<'m> Session<'m> {
-                     if let Some(p) = self.m.eou(self.audio(from, self.pos), self.lang) {
-                         self.ev.push(Event::Eou { at: self.pos as f32 / SR as f32, p });
-                         end = p > 0.5;
+@@ -442,0 +494,1 @@
 +                        self.unfinished = !end;
-                     }
-                 }
-                 self.eou = false;
-@@ -519,3 +571,40 @@ pub(crate) fn longest_pause(ws: &[W]) -> Option<usize> {
-     }
-     best
- }
+@@ -521,0 +574,37 @@
 +
 +/// A last word the end-of-turn head may still close: no . ? ! or a plain full stop (not "..."). Not Khmer: its chat
 +/// style has no mark at the end of a message (and no "...").
@@ -2685,10 +2198,7 @@ diff --git a/web/sw.js b/web/sw.js
 +  }));
 +});
 diff --git a/web/wasm/src/lib.rs b/web/wasm/src/lib.rs
-@@ -35,3 +35,43 @@ extern "C" fn clock() -> f64 {
- pub extern "C" fn tinyasr_clock() -> extern "C" fn() -> f64 {
-     clock
- }
+@@ -37,0 +38,40 @@
 +
 +/// Threads (the build with atomics, `tinyasr-mt.wasm`): the page's Web Workers run the same module on the shared
 +/// memory, each with its own stack and thread-local storage; tinyasr's steps go to them through the host parallel-for

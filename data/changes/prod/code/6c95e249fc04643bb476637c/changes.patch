@@ -1,27 +1,12 @@
 diff --git a/src/file.rs b/src/file.rs
-@@ -33,7 +33,8 @@ pub struct Transcription<'m> {
-     ended: bool,
-     last_end: f64, // end of the last word given out (s)
-     para: crate::tinypar::ParaState,
+@@ -36,1 +36,2 @@
 -    pending: Option<(Vec<Word>, usize)>, // 1-piece lookahead when tinypar is bound
 +    pending: alloc::collections::VecDeque<(Vec<Word>, usize)>, // multi-piece lookahead (~4 pieces) when tinypar is bound
 +    eof: bool,
- }
- 
- impl<'m> Transcription<'m> {
-@@ -58,7 +59,7 @@ impl<'m> Transcription<'m> {
-         let langs = allowed(m, langs);
-         Transcription {
-             m, audio: a, vf, lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, ended: true, last_end: 0.0,
+@@ -61,1 +62,1 @@
 -            para: crate::tinypar::ParaState::new(), pending: None,
 +            para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(), eof: false,
-         }
-     }
- 
-@@ -95,23 +96,19 @@ impl Iterator for Transcription<'_> {
-     fn next(&mut self) -> Option<Vec<Word>> {
-         let m = self.m;
-         if let Some(ref para) = m.para {
+@@ -98,6 +99,5 @@
 -            // 1-piece lookahead so tinypar sees both past and upcoming sentence context + real pause_sec!
 -            let cur = match self.pending.take() {
 -                Some(p) => p,
@@ -33,7 +18,7 @@ diff --git a/src/file.rs b/src/file.rs
 +                match m.with_threads(|| self.next_here()) {
 +                    Some(w) => self.pending.push_back((w, self.lang)),
 +                    None => self.eof = true,
-                 }
+@@ -105,10 +105,7 @@
 -            };
 -            let nxt = m.with_threads(|| self.next_here()).map(|w| (w, self.lang));
 -            let lookahead_owned = nxt.as_ref().map(|(nw, _)| {
@@ -51,36 +36,18 @@ diff --git a/src/file.rs b/src/file.rs
 +                la_sents.extend(crate::tinypar::ParaState::split_texts(pw));
 +            }
 +            return Some(self.para.format_piece(para, cur_w, &la_sents, m.code(cur_lang)));
-         }
-         m.with_threads(|| self.next_here())
-     }
 diff --git a/src/session.rs b/src/session.rs
-@@ -187,7 +187,7 @@ impl<'m> Session<'m> {
-         self.display();
-         if let Some(ref para) = self.m.para {
-             let pieces = core::mem::take(&mut self.committed);
+@@ -190,1 +190,1 @@
 -            let total_chars: usize = pieces.iter().map(|ws| crate::tinypar::ParaState::join_text(ws).chars().count()).sum();
 +            let total_chars: usize = pieces.iter().map(|ws| crate::tinypar::ParaState::split_texts(ws).iter().map(|s| s.chars().count()).sum::<usize>()).sum();
-             if pieces.len() >= 2 && total_chars >= crate::tinypar::MIN_PARA_CHARS {
-                 let formatted = para.format_all(pieces, self.m.code(self.lang));
-                 self.ev.push(Event::Replace(formatted));
 diff --git a/src/tinypar.rs b/src/tinypar.rs
-@@ -23,6 +23,11 @@ const N_LAYERS: usize = 4;
- const MAX_POS: usize = 64;
- /// Minimum total transcript length (in Unicode chars) before inserting line / paragraph breaks.
- pub(crate) const MIN_PARA_CHARS: usize = 300;
+@@ -25,0 +26,5 @@
 +/// Minimum sentences and chars in the current paragraph before allowing a new \n\n break.
 +const MIN_BLOCK_SENTS: usize = 2;
 +const MIN_BLOCK_CHARS: usize = 180;
 +/// Precision-balanced \n\n threshold (avoids the 2x over-splitting of raw max-F1 tau=0.34).
 +const BALANCED_TAU_PP: f32 = 0.50;
- 
- struct Layer {
-     qkv_w: Packed,    // [480, 160]
-@@ -653,6 +658,35 @@ fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f32 {
-     inter as f32 / (a.len() + b.len() - inter) as f32
- }
- 
+@@ -655,0 +661,29 @@
 +/// Split a slice of `Word` into individual sentence slices (ending at sentence-terminal punctuation).
 +fn split_into_sentences(ws: Vec<Word>) -> Vec<Vec<Word>> {
 +    let mut out = Vec::new();
@@ -110,42 +77,21 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +    matches!(c, '.' | '!' | '?' | '。' | '？' | '！' | '؟' | '…' | '।' | '॥' | '។' | '៕' | '။' | '።' | '։' | '۔' | '།')
 +}
 +
- /// Join a slice of `Word` into plain sentence text for tinypar feature extraction.
- fn join_words(ws: &[Word]) -> String {
-     let mut out = String::new();
-@@ -671,8 +705,6 @@ fn join_words(ws: &[Word]) -> String {
- /// Streaming / sliding-window paragrapher shared by both `Session` (live) and `Transcription` (full file).
- pub(crate) struct ParaState {
-     hist_sents: Vec<String>,
+@@ -674,2 +707,0 @@
 -    hist_pauses: Vec<Option<f32>>,
 -    last_end: Option<f32>,
-     para_sents: usize,
-     para_chars: usize,
-     total_chars: usize,
-@@ -682,125 +714,128 @@ impl ParaState {
-     pub(crate) fn new() -> ParaState {
-         ParaState {
-             hist_sents: Vec::new(),
+@@ -685,2 +716,0 @@
 -            hist_pauses: Vec::new(),
 -            last_end: None,
-             para_sents: 0,
-             para_chars: 0,
-             total_chars: 0,
-         }
-     }
- 
+@@ -693,2 +723,2 @@
 -    /// Format a newly committed piece of words `ws` (which may contain 1 or more sentences) using `para`.
 -    /// Optional `lookahead` gives 1+ upcoming sentences (used in full-file mode for bidirectional context!).
 +    /// Format a piece of words `ws` using `para`, with multiple upcoming lookahead sentences (`lookahead_sents`)
 +    /// for full bidirectional context.
-     pub(crate) fn format_piece(
-         &mut self,
-         para: &TinyPar,
-         ws: Vec<Word>,
+@@ -699,1 +729,1 @@
 -        lookahead: Option<(&str, Option<f32>)>,
 +        lookahead_sents: &[String],
-         lang_code: &str,
-     ) -> Vec<Word> {
+@@ -702,6 +732,3 @@
 -        if ws.is_empty() {
 -            return ws;
 -        }
@@ -155,7 +101,7 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +        let sent_pieces = split_into_sentences(ws);
 +        if sent_pieces.is_empty() {
 +            return Vec::new();
-         }
+@@ -709,4 +736,3 @@
 -        let start = ws[0].start;
 -        let end = ws.last().map_or(start, |w| w.end);
 -        let pause = self.last_end.map(|pe| (start - pe).max(0.0));
@@ -163,7 +109,7 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +        let sent_texts: Vec<String> = sent_pieces.iter().map(|p| join_words(p)).collect();
 +        let tau_pp = para.tau_pp.max(BALANCED_TAU_PP);
 +        let mut out = Vec::new();
- 
+@@ -714,2 +740,17 @@
 -        let sent_chars = sent_text.chars().count();
 -        self.total_chars += sent_chars;
 +        for (si, sp) in sent_pieces.into_iter().enumerate() {
@@ -183,14 +129,14 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +                out.extend(sp);
 +                continue;
 +            }
- 
+@@ -717,2 +758,4 @@
 -        // First sentence of the entire recording: never insert a break before it.
 -        if self.hist_sents.is_empty() {
 +            while self.hist_sents.len() >= 44 {
 +                self.hist_sents.remove(0);
 +            }
 +            let cur_idx = self.hist_sents.len();
-             self.hist_sents.push(sent_text);
+@@ -720,28 +763,6 @@
 -            self.hist_pauses.push(None);
 -            self.para_sents = 1;
 -            self.para_chars = sent_chars;
@@ -225,9 +171,9 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +                self.para_chars += sent_chars;
 +                out.extend(sp);
 +                continue;
-             }
+@@ -749,1 +769,0 @@
 -        }
- 
+@@ -751,2 +771,12 @@
 -        let probs = para.predict_probs(&s_refs, &p_refs, lang_code);
 -        let [_, p1, p2] = probs[cur_idx];
 +            let mut s_refs: Vec<&str> = self.hist_sents.iter().map(String::as_str).collect();
@@ -242,7 +188,7 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +                }
 +            }
 +            let p_refs: Vec<Option<f32>> = vec![None; s_refs.len()];
- 
+@@ -754,7 +784,10 @@
 -        let mut brk = if p1 >= para.tau_nl && p1 >= p2 {
 -            1u8
 -        } else if p2 >= para.tau_pp {
@@ -260,7 +206,7 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +            } else {
 +                0u8
 +            };
- 
+@@ -762,27 +795,26 @@
 -        // Min-paragraph guard: avoid chopping short 1-sentence phrases into TOC lines unless very confident.
 -        if brk == 2 && self.para_sents == 1 && self.para_chars < 65 && p2 < 0.72 {
 -            brk = 0;
@@ -314,36 +260,24 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +                    }
 +                    out.push(w);
 +                }
-             }
+@@ -790,1 +821,0 @@
 -            out.push(w);
-         }
-         out
-     }
- 
+@@ -795,2 +826,2 @@
 -    pub(crate) fn join_text(ws: &[Word]) -> String {
 -        join_words(ws)
 +    pub(crate) fn split_texts(ws: &[Word]) -> Vec<String> {
 +        split_into_sentences(ws.to_vec()).into_iter().map(|p| join_words(&p)).filter(|s| !s.is_empty()).collect()
-     }
- }
- 
- impl TinyPar {
+@@ -801,1 +832,2 @@
 -    /// Format a full session's committed sentence pieces in one pass with full bidirectional context + real pauses.
 +    /// Format a full session's committed pieces in one pass with full bidirectional sentence context.
 +    /// Splits multi-sentence pieces into individual sentences and uses text-only mode (no synthetic-pause bias).
-     pub(crate) fn format_all(&self, pieces: Vec<Vec<Word>>, lang_code: &str) -> Vec<Word> {
+@@ -803,1 +835,4 @@
 -        let non_empty: Vec<Vec<Word>> = pieces.into_iter().filter(|ws| !ws.is_empty()).collect();
 +        let mut non_empty: Vec<Vec<Word>> = Vec::new();
 +        for p in pieces {
 +            non_empty.extend(split_into_sentences(p));
 +        }
-         let n = non_empty.len();
-         if n == 0 {
-             return Vec::new();
-@@ -813,13 +848,7 @@ impl TinyPar {
-         if total_chars < MIN_PARA_CHARS {
-             return non_empty.into_iter().flatten().collect();
-         }
+@@ -816,7 +851,1 @@
 -        let mut pauses: Vec<Option<f32>> = Vec::with_capacity(n);
 -        pauses.push(None);
 -        for i in 1..n {
@@ -352,52 +286,22 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 -            pauses.push(Some((cur_start - prev_end).max(0.0)));
 -        }
 +        let pauses: Vec<Option<f32>> = vec![None; n];
- 
-         // Run in windows of up to 60 sentences (MAX_POS = 64)
-         let mut all_probs: Vec<[f32; 3]> = vec![[1.0, 0.0, 0.0]; n];
-@@ -838,22 +867,23 @@ impl TinyPar {
-             start += 56;
-         }
- 
+@@ -841,1 +870,2 @@
 -        // Apply thresholds + min-paragraph guard + soft max-paragraph guard
 +        // Apply precision-balanced thresholds + min-paragraph guard + soft max-paragraph guard
 +        let tau_pp = self.tau_pp.max(BALANCED_TAU_PP);
-         let mut preds = vec![0u8; n];
-         for i in 1..n {
-             let [_, p1, p2] = all_probs[i];
-             if p1 >= self.tau_nl && p1 >= p2 {
-                 preds[i] = 1;
+@@ -847,1 +877,1 @@
 -            } else if p2 >= self.tau_pp {
 +            } else if p2 >= tau_pp {
-                 preds[i] = 2;
-             }
-         }
+@@ -851,1 +881,1 @@
 -        // Min-paragraph guard: avoid chopping short 1-sentence phrases into TOC lines
 +        // Min-paragraph guard: never create tiny 1-sentence or < 180-char stub paragraphs
-         let mut last_brk = 0usize;
-         for i in 1..n {
-             if preds[i] == 2 {
-                 let para_chars: usize = sents[last_brk..i].iter().map(|s| s.chars().count()).sum();
+@@ -856,1 +886,1 @@
 -                if i - last_brk == 1 && para_chars < 65 && all_probs[i][2] < 0.72 {
 +                if i - last_brk < MIN_BLOCK_SENTS || para_chars < MIN_BLOCK_CHARS {
-                     preds[i] = 0;
-                 } else {
-                     last_brk = i;
-@@ -862,7 +892,7 @@ impl TinyPar {
-                 last_brk = i;
-             }
-         }
+@@ -865,1 +895,1 @@
 -        // Soft max-paragraph guard: split dense 8+ sentence walls at peak p2 >= 0.12
 +        // Soft max-paragraph guard: split dense 8+ sentence walls at peak p2 >= 0.22
-         last_brk = 0;
-         let mut i = 1usize;
-         while i < n {
-@@ -880,7 +910,7 @@ impl TinyPar {
-                         best_j = j;
-                     }
-                 }
+@@ -883,1 +913,1 @@
 -                if all_probs[best_j][2] >= 0.12 {
 +                if all_probs[best_j][2] >= 0.22 {
-                     preds[best_j] = 2;
-                     last_brk = best_j;
-                     i = best_j + 1;

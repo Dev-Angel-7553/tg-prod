@@ -1,32 +1,11 @@
 diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp
-@@ -14,6 +14,7 @@ For license and copyright information please follow this link:
- #include "boxes/sticker_set_box.h"
- #include "boxes/stickers_box.h"
- #include "chat_helpers/emoji_keywords.h"
+@@ -16,0 +17,1 @@
 +#include "chat_helpers/emoji_list_widget_keyboard.h"
- #include "chat_helpers/stickers_list_footer.h"
- #include "chat_helpers/stickers_list_widget.h"
- #include "core/application.h"
-@@ -512,6 +513,7 @@ EmojiListWidget::EmojiListWidget(
- , _customTextColor(std::move(descriptor.customTextColor))
- , _overBg(st::emojiPanRadius, st().overBg)
- , _markedBg(st::emojiPanRadius, st().markedBg)
+@@ -514,0 +516,1 @@
 +, _keyboardBg(st::emojiPanRadius, st::emojiPanHover)
- , _premiumMark(std::make_unique<StickerPremiumMark>(
- 	&session(),
- 	st::emojiPremiumLock))
-@@ -603,6 +605,7 @@ EmojiListWidget::EmojiListWidget(
- 		if (have == want) {
- 			return;
- 		}
+@@ -605,0 +608,1 @@
 +		clearKeyboardSelection();
- 		_searchSets.clear();
- 		fillSelectedSearchShortcut();
- 		resizeToWidth(width());
-@@ -1819,6 +1822,24 @@ bool EmojiListWidget::enumerateSections(Callback callback) const {
- 	return true;
- }
- 
+@@ -1821,0 +1825,18 @@
 +auto EmojiListWidget::keyboardRows() const
 +-> std::vector<EmojiKeyboardRow> {
 +	auto rows = std::vector<EmojiKeyboardRow>();
@@ -45,13 +24,7 @@ diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp b/Telegram/
 +	return rows;
 +}
 +
- EmojiListWidget::SectionInfo EmojiListWidget::sectionInfo(int section) const {
- 	Expects(section >= 0 && section < sectionsCount());
- 
-@@ -2585,12 +2606,21 @@ void EmojiListWidget::paint(
- 							? 1.
- 							: ((expandProgress - started) / kAppearDuration);
- 					}
+@@ -2587,0 +2609,8 @@
 +					const auto keyboard = _keyboardSelection
 +						&& state == _selected
 +						&& !_grabbingChosen;
@@ -60,21 +33,11 @@ diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp b/Telegram/
 +							p,
 +							myrtlrect(QRect(w, st::emojiPanArea)));
 +					}
- 					if (info.collapsed
- 						&& index + 1 == _columnCount * kCollapsedRows) {
- 						drawCollapsedBadge(p, w - _areaPosition, info.count);
- 						continue;
- 					}
+@@ -2593,1 +2622,2 @@
 -					if (!_grabbingChosen
 +					if (!keyboard
 +						&& !_grabbingChosen
- 						&& (marked || (selected && st().overBg->c.alpha() > 0))) {
- 						auto tl = w;
- 						if (rtl()) {
-@@ -2950,6 +2980,27 @@ void EmojiListWidget::mousePressEvent(QMouseEvent *e) {
- 	}
- }
- 
+@@ -2952,0 +2983,21 @@
 +void EmojiListWidget::activateEmoji(OverEmoji over) {
 +	const auto section = over.section;
 +	const auto index = over.index;
@@ -96,13 +59,7 @@ diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp b/Telegram/
 +	}
 +}
 +
- void EmojiListWidget::mouseReleaseEvent(QMouseEvent *e) {
- 	_previewTimer.cancel();
- 
-@@ -2999,26 +3050,7 @@ void EmojiListWidget::mouseReleaseEvent(QMouseEvent *e) {
- 		toggleSearchShortcut(shortcut->index);
- 		return;
- 	} else if (const auto over = std::get_if<OverEmoji>(&_selected)) {
+@@ -3002,20 +3053,1 @@
 -		const auto section = over->section;
 -		const auto index = over->index;
 -		if (sectionInfo(section).collapsed
@@ -124,67 +81,32 @@ diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp b/Telegram/
 -			selectCustom(lookupChosen(custom, over));
 -		}
 +		activateEmoji(*over);
- 	} else if (const auto set = std::get_if<OverSet>(&pressed)) {
- 		const auto setId = (_searchMode && set->section > 0)
- 			? searchSetBySection(set->section).id
-@@ -3468,11 +3500,15 @@ void EmojiListWidget::mouseMoveEvent(QMouseEvent *e) {
- }
- 
- void EmojiListWidget::leaveEventHook(QEvent *e) {
+@@ -3471,1 +3503,3 @@
 -	clearSelection();
 +	if (!_keyboardSelection) {
 +		clearSelection();
 +	}
- }
- 
- void EmojiListWidget::leaveToChildEvent(QEvent *e, QWidget *child) {
+@@ -3475,1 +3509,3 @@
 -	clearSelection();
 +	if (!_keyboardSelection) {
 +		clearSelection();
 +	}
- }
- 
- void EmojiListWidget::enterFromChildEvent(QEvent *e, QWidget *child) {
-@@ -3481,6 +3517,7 @@ void EmojiListWidget::enterFromChildEvent(QEvent *e, QWidget *child) {
- }
- 
- void EmojiListWidget::clearSelection() {
+@@ -3483,0 +3520,1 @@
 +	_keyboardSelection = false;
- 	setPressed(v::null);
- 	setSelected(v::null);
- 	_lastMousePos = mapToGlobal(QPoint(-10, -10));
-@@ -3570,6 +3607,10 @@ void EmojiListWidget::refreshCustom() {
- 	if (_mode == Mode::RecentReactions || _mode == Mode::MessageEffects) {
- 		return;
- 	}
+@@ -3572,0 +3610,4 @@
 +	if (const auto selected = std::get_if<OverEmoji>(&_selected);
 +		selected && !_searchMode && selected->section >= _staticCount) {
 +		clearKeyboardSelection();
 +	}
- 	// Pin the section at the visible top across the rebuild.
- 	const auto wasTop = getVisibleTop();
- 	const auto wasActive = currentSet(wasTop);
-@@ -4046,6 +4087,9 @@ bool EmojiListWidget::eventHook(QEvent *e) {
- }
- 
- void EmojiListWidget::updateSelected() {
+@@ -4048,0 +4090,3 @@
 +	if (_keyboardSelection) {
 +		return;
 +	}
- 	if (!v::is_null(_pressed) || !v::is_null(_pickerSelected)) {
- 		if (!_previewShown) {
- 			return;
-@@ -4135,7 +4179,9 @@ void EmojiListWidget::setSelected(OverState newSelected) {
- 	updateSelected();
- 
- 	const auto hasSelection = !v::is_null(_selected);
+@@ -4138,1 +4182,3 @@
 -	if (hasSelection && Core::App().settings().suggestEmoji()) {
 +	if (hasSelection
 +		&& !_keyboardSelection
 +		&& Core::App().settings().suggestEmoji()) {
- 		Ui::Tooltip::Show(1000, this);
- 	}
- 
 diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget_keyboard.cpp b/Telegram/SourceFiles/chat_helpers/emoji_list_widget_keyboard.cpp
 @@ -0,0 +1,135 @@
 +/*
@@ -571,10 +493,7 @@ diff --git a/Telegram/SourceFiles/history/view/reactions/history_view_reactions_
 +
 +} // namespace HistoryView::Reactions
 diff --git a/Telegram/SourceFiles/info/profile/info_profile_widget.cpp b/Telegram/SourceFiles/info/profile/info_profile_widget.cpp
-@@ -143,24 +143,15 @@ Widget::Widget(
- 	not_null<Controller*> controller,
- 	Origin origin)
- : ContentWidget(parent, controller)
+@@ -146,6 +146,1 @@
 -, _inner(UseClassicProfileScroll()
 -	? setupFlexibleInnerWidget(
 -		object_ptr<InnerWidget>(this, controller, origin),
@@ -582,34 +501,16 @@ diff --git a/Telegram/SourceFiles/info/profile/info_profile_widget.cpp b/Telegra
 -	: setInnerWidget(
 -		object_ptr<InnerWidget>(this, controller, origin)))
 +, _inner(setInnerWidget(object_ptr<InnerWidget>(this, controller, origin)))
- , _pinnedToTop(_inner->createPinnedToTop(this))
- , _pinnedToBottom(_inner->createPinnedToBottom(this)) {
- 	controller->setSearchEnabledByContent(false);
- 
+@@ -156,1 +150,0 @@
 -	const auto classic = UseClassicProfileScroll();
- 	const auto tabs = (_inner->tabsHost() != nullptr);
- 	const auto flexible = _pinnedToTop
- 		&& _pinnedToTop->minimumHeight()
- 		&& _inner->hasFlexibleTopBar();
+@@ -161,3 +154,0 @@
 -	if (classic) {
 -		_inner->move(0, 0);
 -	}
- 
- 	_inner->scrollToRequests(
- 	) | rpl::on_next([this](Ui::ScrollToRequest request) {
-@@ -184,7 +175,7 @@ Widget::Widget(
- 		return swipeTabsFinishData(data);
- 	});
- 
+@@ -187,1 +178,1 @@
 -	if (!classic && flexible) {
 +	if (flexible) {
- 		setupFlexibleRegularScroll(_inner, _pinnedToTop.get(), tabs);
- 	} else if (_pinnedToTop) {
- 		_inner->widthValue(
-@@ -199,21 +190,6 @@ Widget::Widget(
- 		}, _pinnedToTop->lifetime());
- 	}
- 
+@@ -202,15 +192,0 @@
 -	if (classic && flexible) {
 -		_flexibleScrollHelper = std::make_unique<FlexibleScrollHelper>(
 -			scroll(),
@@ -625,14 +526,8 @@ diff --git a/Telegram/SourceFiles/info/profile/info_profile_widget.cpp b/Telegra
 -			tabs);
 -	}
 -
- 	if (_pinnedToBottom) {
- 		const auto processHeight = [=] {
- 			setScrollBottomSkip(_pinnedToBottom->height());
 diff --git a/Telegram/SourceFiles/info/stories/info_stories_widget.cpp b/Telegram/SourceFiles/info/stories/info_stories_widget.cpp
-@@ -97,30 +97,17 @@ Widget::Widget(
- 	bool myProfile)
- : ContentWidget(parent, controller)
- , _albumId(controller->key().storiesAlbumId())
+@@ -100,16 +100,7 @@
 -, _inner(UseClassicProfileScroll()
 -	? setupFlexibleInnerWidget(
 -		object_ptr<InnerWidget>(
@@ -656,30 +551,16 @@ diff --git a/Telegram/SourceFiles/info/stories/info_stories_widget.cpp b/Telegra
 +		_albumId.value(),
 +		controller->key().storiesAddToAlbumId(),
 +		myProfile)))
- , _pinnedToTop(_inner->createPinnedToTop(this)) {
+@@ -117,1 +107,0 @@
 -	const auto classic = UseClassicProfileScroll();
- 	const auto flexible = _pinnedToTop
- 		&& _pinnedToTop->minimumHeight()
- 		&& _inner->hasFlexibleTopBar();
+@@ -121,3 +110,0 @@
 -	if (classic) {
 -		_inner->move(0, 0);
 -	}
- 
- 	_emptyAlbumShown = _inner->albumEmptyValue();
- 	_inner->albumIdChanges() | rpl::on_next([=](int id) {
-@@ -143,7 +130,7 @@ Widget::Widget(
- 		}
- 	}, lifetime());
- 
+@@ -146,1 +133,1 @@
 -	if (!classic && flexible) {
 +	if (flexible) {
- 		setupFlexibleRegularScroll(_inner, _pinnedToTop.get());
- 	} else if (_pinnedToTop) {
- 		_inner->widthValue(
-@@ -158,20 +145,6 @@ Widget::Widget(
- 		}, _pinnedToTop->lifetime());
- 	}
- 
+@@ -161,14 +147,0 @@
 -	if (classic && flexible) {
 -		_flexibleScrollHelper = std::make_unique<FlexibleScrollHelper>(
 -			scroll(),
@@ -694,6 +575,3 @@ diff --git a/Telegram/SourceFiles/info/stories/info_stories_widget.cpp b/Telegra
 -			_flexibleScroll);
 -	}
 -
- 	rpl::combine(
- 		_albumId.value(),
- 		_emptyAlbumShown.value()

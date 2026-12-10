@@ -138,18 +138,9 @@ diff --git a/packages/desktop/harness/memory_stream.h b/packages/desktop/harness
 +
 +} // namespace twidget
 diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/sandbox/src/remote_stream.cpp
-@@ -5,6 +5,7 @@
- #include "twidget/json.h"
- 
- #include <algorithm>
+@@ -7,0 +8,1 @@
 +#include <atomic>
- #include <chrono>
- #include <cmath>
- #include <condition_variable>
-@@ -93,6 +94,110 @@ bool hostedReport(Kind kind) {
-     }
- }
- 
+@@ -95,0 +97,104 @@
 +/// One host's message its renderer has yet to answer (SandboxHostedAnswers): its key, whether its time counts, the moment its writer admitted it and the host's time owed to its route by then.
 +struct Awaited {
 +    /// Untimed or timed by its route's visibility when sent; unresolved when sent before that was known (no `Visible` and no `HostedStart` before it), until the `HostedStart` decides by its config.
@@ -254,13 +245,7 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +    bool start = false;
 +};
 +
- /// One runtime on the host's side, made with its channel: the connection's mutex guards every field but the answer thread's three, which `answering` guards.
- struct HostRoute {
-     /// New until `attach`, Live while its id is registered, Leaving while its client hears that the stream is lost, then Gone.
-@@ -107,6 +212,17 @@ struct HostRoute {
-     bool platformPending = false;
-     /// Its client kept the renderer alone (`SandboxHostedChannel::kept`): not one of the open runtimes `Events::runtimes` counts, its frames still taken by the stream's rules.
-     bool kept = false;
+@@ -109,0 +215,11 @@
 +    /// Made with its channel on a stream with the owner's SandboxHostedAnswers, none on any other, and never replaced: what its renderer has yet to answer.
 +    std::unique_ptr<HostAccount> account;
 +    /// Whether the stream's first end took part in its client's death (`SandboxHostedChannel::withdraw`; `decided` while Own, Frozen or Settled): Undecided until the end froze it, the owner withdrew the route first or its client or host claimed a death of the widget's own first (Own: nothing of the route is kept, timed or blamed again, and an end that finds it still open and neither kept nor halted settles it as that death); a frozen death settles once, at its client's first death or as cleanup takes the route from its client.
@@ -272,23 +257,15 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +    SandboxHostedChannel::Death death = SandboxHostedChannel::Death::Ordinary;
 +    /// The owner's withdrawal that found the death frozen, until it settles.
 +    std::function<void(SandboxHostedChannel::Death)> hears;
-     /// The last probe sequence sent; the one `probe` waits for (0: none) and its answer.
-     int64_t lastProbe = 0;
-     int64_t waiting = 0;
-@@ -160,13 +276,25 @@ class RefusingChannel final : public SandboxHostedChannel {
- struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRemoteHostEnd::Connection> {
-     class Channel;
- 
+@@ -163,2 +279,2 @@
 -    /// `hosting`: opened for hosted widgets (`startHosting`), every runtime of the stream a hosted one.
 -    Connection(std::shared_ptr<SandboxRemoteStream> stream, Events events, const Limits& limits, bool hosting)
 +    /// `hosting`: opened for hosted widgets (`startHosting`), every runtime of the stream a hosted one, with the owner's `answers` when it gave them.
 +    Connection(std::shared_ptr<SandboxRemoteStream> stream, Events events, const Limits& limits, bool hosting, SandboxHostedAnswers answers)
-         : stream_(*stream), events_(std::move(events)), probeWait_(durationOf(boundMs(limits.probeWaitMs, Limits{}.probeWaitMs))),
-           stallMs_(boundMs(limits.writeStallMs, Limits{}.writeStallMs)), stall_(durationOf(stallMs_)), queueBytes_(limits.queuedBytes ? limits.queuedBytes : Limits{}.queuedBytes),
+@@ -167,1 +283,1 @@
 -          hosting_(hosting), held_(std::move(stream)) {}
 +          hosting_(hosting), answers_(hosting ? std::move(answers) : SandboxHostedAnswers{}), held_(std::move(stream)) {}
- 
-     bool hosting() const { return hosting_; }
+@@ -169,0 +286,12 @@
 +    /// Keeps what each route's renderer has yet to answer: a hosting stream given the owner's SandboxHostedAnswers.
 +    bool accounting() const { return bool(answers_.read); }
 +
@@ -301,64 +278,29 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +            return {};
 +        }
 +    }
- 
-     /// `widget.reader`'s loop: each frame checked, then given to its runtime in order, until the stream ends; then every open runtime's client hears it.
-     void read() {
-@@ -182,16 +310,18 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-     /// `widget.writer`'s loop: the queue in order, each frame in writes of `kWriteChunk` bytes, counted until it is written; at the end what is queued is dropped.
-     void write() {
-         for (;;) {
+@@ -185,1 +313,1 @@
 -            std::string frame;
 +            Queued queued;
-             {
-                 std::unique_lock<std::mutex> l(mutex_);
-                 work_.wait(l, [&] { return ending_ || !queue_.empty(); });
-                 if (ending_) break;
+@@ -190,1 +318,1 @@
 -                frame = std::move(queue_.front());
 +                queued = std::move(queue_.front());
-                 queue_.pop_front();
-             }
+@@ -192,0 +321,1 @@
 +            const std::string& frame = queued.frame;
-             bool written = true;
+@@ -194,1 +323,2 @@
 -            for (size_t at = 0; written && at < frame.size(); at += kWriteChunk) {
 +            size_t at = 0;
 +            for (; written && at < frame.size(); at += kWriteChunk) {
-                 {
-                     std::lock_guard<std::mutex> l(mutex_);
-                     if (ending_) break;
-@@ -205,17 +335,18 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-                 if (!written) endLocked(kWriteFailed);
-             }
-             std::lock_guard<std::mutex> l(mutex_);
+@@ -207,0 +338,1 @@
 +            if (written && at >= frame.size()) handedLocked(queued);
-             queuedBytes_ -= frame.size();
-             queuedFrames_--;
-         }
+@@ -211,1 +342,1 @@
 -        std::deque<std::string> dropped;
 +        std::deque<Queued> dropped;
-         std::lock_guard<std::mutex> l(mutex_);
-         dropped.swap(queue_);
-         queuedBytes_ = 0;
-         queuedFrames_ = 0;
-     }
- 
+@@ -218,1 +349,1 @@
 -    /// `widget.monitor`'s loop: ends the stream when one write outlasts its bound, with no other call needed, and alone reports to the owner outside the lock: the open count (kept routes left out) as it changes, then the end once and last.
 +    /// `widget.monitor`'s loop: ends the stream when one write outlasts its bound, or on an accounting stream when a hosted renderer's timed message outlasts its answer time (`lookLocked`), with no other call needed, and alone reports to the owner outside the lock: the open count (kept routes left out) as it changes, then the end once and last. It sleeps until the earlier of the two (`wakeLocked`), woken only for an earlier one: no poll, no timer per route.
-     void watch() {
-         size_t reported = 0;
-         std::unique_lock<std::mutex> l(mutex_);
-@@ -224,6 +355,7 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-                 endLocked("a write to the stream blocked for more than " + Json::number(stallMs_) + " ms");
-                 continue;
-             }
+@@ -226,0 +358,1 @@
 +            if (!ending_ && accounting() && lookLocked()) continue;
-             if (const size_t live = liveLocked(); live != reported) {
-                 reported = live;
-                 l.unlock();
-@@ -237,8 +369,11 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-                 if (events_.ended) events_.ended(why);
-                 return;
-             }
+@@ -240,2 +372,5 @@
 -            timing_ = writing_ && !ending_;
 -            if (timing_) watched_.wait_until(l, writingSince_ + stall_);
 +            const std::optional<Clock::time_point> wake = wakeLocked();
@@ -366,51 +308,27 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +            // A write that starts from now on outlasts its bound after this wake at the earliest: the writer need not wake the monitor.
 +            timing_ = wake && *wake <= Clock::now() + stall_;
 +            if (wake) watched_.wait_until(l, *wake);
-             else watched_.wait(l);
-             timing_ = false;
-         }
-@@ -256,9 +391,10 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         else endLocked("an opening past the bound of " + std::to_string(SandboxRemoteWire::kMaxOpeningBytes) + " bytes");
-     }
- 
+@@ -259,1 +394,2 @@
 -    void end(const std::string& why) {
 +    /// The owner's stop (`SandboxRemoteHostEnd::stop`): the stream ends, deciding nothing of its routes' deaths.
 +    void stop() {
-         std::lock_guard<std::mutex> l(mutex_);
+@@ -261,1 +397,1 @@
 -        endLocked(why);
 +        endLocked(kHostStopped, End::Stopped);
-     }
- 
-     /// After the threads joined: the stream goes, outside the lock.
-@@ -268,7 +404,7 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         held = std::move(held_);
-     }
- 
+@@ -271,1 +407,1 @@
 -    /// `route`'s id and its `Open` in one step, so the engine's end sees the ids rise in the order they were given; without them (the stream ended, every id given) its client hears at once that the stream is lost.
 +    /// `route`'s id and its `Open` in one step, so the engine's end sees the ids rise in the order they were given; without them (the stream ended, every id given) its client hears at once that the stream is lost, a death an accounting stream that ended without the owner's stop spares (`blameLocked`).
-     void attach(const std::shared_ptr<HostRoute>& route, std::shared_ptr<SandboxRemoteSink> sink) {
-         if (!sink) return;
-         {
-@@ -286,6 +422,10 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-                 }
-             }
-             route->state = HostRoute::State::Gone;
+@@ -288,0 +425,4 @@
 +            if (ending_ && !stopped_ && accounting() && route->part == HostRoute::Part::Undecided) {
 +                route->death = SandboxHostedChannel::Death::Spared;
 +                route->part = HostRoute::Part::Frozen;
 +            }
-         }
-         sink->remoteDisconnected();
-     }
-@@ -297,34 +437,115 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         return route.id;
-     }
- 
+@@ -300,2 +440,2 @@
 -    /// A frame of `route`'s encoded outside the lock, queued only while the route and the stream still are: whether the writer took it (false for a route no longer live, a stream ending, or a queue past its bounds, which ends the stream).
 -    bool admit(HostRoute& route, std::string frame) {
 +    /// A frame of `route`'s encoded outside the lock, queued only while the route and the stream still are: whether the writer took it (false for a route no longer live, a stream ending, or a queue past its bounds, which ends the stream). On an accounted route what it changes (`sent`) holds from the moment the writer took it, in the order of the route's frames: a message that expects its answer is kept from then on a route that is neither kept nor halted, and one past `kRemoteQueuedCalls` kept ends the stream instead.
 +    bool admit(HostRoute& route, std::string frame, const Sent& sent = {}) {
-         std::lock_guard<std::mutex> l(mutex_);
+@@ -303,1 +443,14 @@
 -        return route.state == HostRoute::State::Live && queueLocked(std::move(frame));
 +        if (route.state != HostRoute::State::Live) return false;
 +        HostAccount* const account = route.account.get();
@@ -426,8 +344,7 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +        // The `HostedStart` may time messages sent before it.
 +        if (expects || (account && sent.start)) wakeForLocked(route);
 +        return true;
-     }
- 
+@@ -306,2 +459,26 @@
 -    /// The channel's `kept`: a live route counts no more among the open runtimes, and the monitor reports the new count.
 -    void keep(HostRoute& route) {
 +    /// The client's first death is the end: `route`'s frozen death settles as the end decided it (`SandboxHostedChannel::withdraw`); what that death is to the client (`SandboxHostedChannel::death`): the end's decision, or `Ordinary` for a route the end decided nothing of.
@@ -456,19 +373,18 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +
 +    /// The channel's `localStop` (SandboxHostedChannel::localStop), from any thread, in one step with the end: before the end decided the route's death the widget's own death is claimed as `claim` claims it, and none comes back; when the end froze the route first, its decision as frozen or settled now, which nothing here changes (no settlement, a waiting withdrawal kept); none when a death of the widget's own was claimed first or the owner withdrew the route first.
 +    std::optional<SandboxHostedChannel::Death> localStop(HostRoute& route) {
-         std::lock_guard<std::mutex> l(mutex_);
+@@ -309,2 +486,3 @@
 -        if (route.state != HostRoute::State::Live || std::exchange(route.kept, true)) return;
 -        watched_.notify_all();
 +        claimLocked(route);
 +        const bool ended = route.part == HostRoute::Part::Frozen || (route.part == HostRoute::Part::Settled && !route.claimed);
 +        return ended ? std::optional<SandboxHostedChannel::Death>(route.death) : std::nullopt;
-     }
- 
+@@ -313,2 +491,2 @@
 -    /// The channel's `close`: the route goes with its `Close` and a waiting probe wakes; its client, which closes, hears nothing.
 -    void close(HostRoute& route) {
 +    /// The channel's `withdraw` (SandboxHostedChannel::withdraw): before the end decided the route's death (an own death claimed first included) the route takes no part in it from now on, nothing of it kept, timed or blamed; after, its death as settled, or none with `settled` kept to hear it.
 +    SandboxHostedChannel::Withdrawal withdraw(HostRoute& route, std::function<void(SandboxHostedChannel::Death)> settled) {
-         std::lock_guard<std::mutex> l(mutex_);
+@@ -316,8 +494,50 @@
 -        switch (route.state) {
 -        case HostRoute::State::New: route.state = HostRoute::State::Gone; break;
 -        case HostRoute::State::Live:
@@ -527,43 +443,22 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +                break;
 +            default: break;
 +            }
-         }
+@@ -324,0 +545,1 @@
 +        if (heard) heard();
-     }
- 
+@@ -327,1 +548,1 @@
 -    /// A form of the host's that does not decode or fit a frame, or a runtime whose `widget.answer` cannot start: the route goes as `close` lets it go, and its client hears that the stream is lost, as over the loopback, after `died` as its runtime's death when one is given.
 +    /// A form of the host's that does not decode or fit a frame, or a runtime whose `widget.answer` cannot start: the route goes as `close` lets it go, and its client hears that the stream is lost, as over the loopback, after `died` as its runtime's death when one is given. A death the end froze stays for its client to settle (its first death, an own one queued before this loss included), since the client still hears this one.
-     void lose(const std::shared_ptr<HostRoute>& route, const std::optional<std::string>& died = std::nullopt) {
-         std::shared_ptr<SandboxRemoteSink> sink;
-         {
-@@ -375,6 +596,8 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         std::string kept;
-         if (f.kind == Kind::Query || f.kind == Kind::Intl || f.kind == Kind::ProbeAnswer) kept = std::string(cut(f.str[0], SandboxEngine::kRemoteMessageLimit));
-         if (f.kind == Kind::PlatformRequest) kept = std::string(cut(f.str[0], SandboxEngine::kRemotePlatformLimit));
+@@ -377,0 +599,2 @@
 +        // The owner's reading of a renderer's message, outside the lock; it counts only for a route whose renderer was built (`HostAccount::started`).
 +        const SandboxHostedAnswers::Reading reading = f.kind == Kind::PlatformMessage ? readOf(f.str[0]) : SandboxHostedAnswers::Reading{};
-         const bool synchronous = f.kind == Kind::Query || f.kind == Kind::Intl || f.kind == Kind::PlatformRequest;
-         std::shared_ptr<HostRoute> route;
-         std::shared_ptr<SandboxRemoteSink> sink;
-@@ -392,9 +615,14 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-             route = it->second;
-             if (f.kind == Kind::ProbeAnswer) return probedLocked(*route, f, std::move(kept));
-             if (std::string why = pendingLocked(*route, f); !why.empty()) return why;
+@@ -394,0 +618,4 @@
 +            HostAccount* const account = route->account.get();
 +            // Before the route's `HostedStart` there is no renderer to answer or to stop: its words settle and halt nothing.
 +            const Heard heard = account ? heardOf(*account, f.kind, account->started ? reading : SandboxHostedAnswers::Reading{}) : Heard::Nothing;
 +            if (expiredBeforeLocked(*route, heard)) return reason_;
-             if (f.kind == Kind::Query) route->pending = Pending::Query;
-             if (f.kind == Kind::Intl) route->pending = Pending::Intl;
-             if (f.kind == Kind::PlatformRequest) route->platformPending = true;
+@@ -397,0 +625,1 @@
 +            if (account) heardLocked(*account, heard);
-             sink = route->sink;
-             id = route->id;
-         }
-@@ -414,6 +642,54 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         return {};
-     }
- 
+@@ -416,0 +645,48 @@
 +    /// What a frame of a hosted runtime's, accepted for its sink, does to its route's account, decided once under the lock before the sink hears it (`heardOf`), then checked against the answer times (`expiredBeforeLocked`) and applied (`heardLocked`) as decided.
 +    enum class Heard : uint8_t {
 +        /// Nothing kept changes (a message read as none, an answer with another key than the oldest message's, any other kind).
@@ -612,45 +507,23 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +        return true;
 +    }
 +
-     /// Ready, once and of this version, or Refused, both only as the first frame.
-     std::string connectionLocked(const Frame& f) {
-         if (ready_) return "kind " + std::to_string(int(f.kind)) + " after the opening was answered";
-@@ -470,7 +746,7 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         }
-     }
- 
+@@ -473,1 +749,1 @@
 -    /// A query, an Intl request or a platform request to the route's `widget.answer`, made at its first, so the reader goes on for the other runtimes while the client answers; dropped once the channel is destroyed. A platform request the client answers with none (it stopped the widget, which closes the runtime) gets no frame. A route whose `widget.answer` cannot start is lost with why (`kAnswerUnstarted`, then the refusal), which its client hears as its runtime's death; the stream and the other routes go on.
 +    /// A query, an Intl request or a platform request to the route's `widget.answer`, made at its first, so the reader goes on for the other runtimes while the client answers; dropped once the channel is destroyed. A platform request the client answers with none (it stopped the widget, which closes the runtime, or it had no delegate to ask) gets no frame, and on an accounted route that is still live it loses the route (`answered`). A route whose `widget.answer` cannot start is lost with why (`kAnswerUnstarted`, then the refusal), which its client hears as its runtime's death; the stream and the other routes go on.
-     void post(const std::shared_ptr<HostRoute>& route, std::shared_ptr<SandboxRemoteSink> sink, uint32_t id, Kind kind, std::string request) {
-         std::unique_lock<std::mutex> l(route->answering);
-         if (route->retired) return;
-@@ -508,15 +784,19 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         });
-     }
- 
+@@ -511,1 +787,1 @@
 -    /// The sink's answer to a request of `kind` queued (none: no frame) and the request settled in one step, then a probe's answer that waited, only once neither request is in the host's hands and every answer was queued; an answer past the frame bound (`lost`) loses the route.
 +    /// The sink's answer to a request of `kind` queued (none: no frame) and the request settled in one step, then a probe's answer that waited, only once neither request is in the host's hands and every answer was queued; an answer past the frame bound (`lost`) loses the route, and so does a platform request answered with none on an accounted route still live: its renderer waits for an answer that never comes and the host's time it started would never end (`dueLocked`), so the route goes, its client hearing it after any death of its own it queued before giving no answer.
-     void answered(const std::shared_ptr<HostRoute>& route, Pending kind, std::optional<std::string> frame, bool lost) {
-         {
-             std::lock_guard<std::mutex> l(mutex_);
-             if (kind == Pending::Platform) route->platformPending = false;
-             else route->pending = Pending::None;
+@@ -517,1 +793,4 @@
 -            if (!lost) {
 +            const bool unanswered = kind == Pending::Platform && !frame && route->account && route->state == HostRoute::State::Live;
 +            if (!lost && !unanswered) {
 +                // A platform answer's host time ends once the writer handed it to the stream (`handedLocked`).
 +                const bool handing = kind == Pending::Platform && route->account;
-                 // Not queued (the route closed, lost or leaving with the stream, or an answer the stream cannot take): the probe's answer is dropped, and the probe answers as the route's end does, once its client heard any loss.
+@@ -519,1 +798,2 @@
 -                const bool queued = route->state == HostRoute::State::Live && (!frame || queueLocked(std::move(*frame)));
 +                const bool queued = route->state == HostRoute::State::Live
 +                                    && (!frame || queueLocked(std::move(*frame), handing ? route->id : 0, handing ? route->account->owingFor : 0));
-                 if (!queued) route->deferred.reset();
-                 else if (route->deferred && route->pending == Pending::None && !route->platformPending) {
-                     route->probed = std::exchange(route->deferred, std::nullopt);
-@@ -553,18 +833,58 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         watched_.notify_all();
-     }
- 
+@@ -556,2 +836,5 @@
 -    /// The first reason wins; the stream's shutdown wakes a blocked write and read without waiting, and nothing more is queued or delivered.
 -    void endLocked(std::string why) {
 +    /// Why the stream ends, as far as its routes' deaths go: a renderer's answer time that ran out by the end's instant (`expireLocked`), the owner's stop, or any other end (the reader's, a write that failed or stalled, a queue past its bounds, a frame the stream cannot take).
@@ -658,16 +531,10 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +
 +    /// The first reason wins, and with it, on an accounting stream, the decision of every open route's death (`blameLocked`, `at` the instant of an `Unanswered` end), before the shutdown and before any client hears the end; the stream's shutdown wakes a blocked write and read without waiting, and nothing more is queued or delivered.
 +    void endLocked(std::string why, End end = End::Lost, Clock::time_point at = {}) {
-         if (ending_) return;
-         ending_ = true;
-         reason_ = std::move(why);
+@@ -560,0 +844,2 @@
 +        stopped_ = end == End::Stopped;
 +        if (accounting() && !stopped_) blameLocked(end == End::Unanswered, at);
-         if (held_) held_->shutdown();
-         work_.notify_all();
-         watched_.notify_all();
-     }
- 
+@@ -566,2 +851,37 @@
 -    /// Counted against the bounds, the frame being written included: past them the stream ends instead.
 -    bool queueLocked(std::string frame) {
 +    /// A timed message's answer time ran out by `at`, as the monitor's look or a frame that would settle it saw: the stream ends, its routes whose time ran out by then stalled.
@@ -707,19 +574,10 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +
 +    /// Counted against the bounds, the frame being written included: past them the stream ends instead. A platform answer of an accounted route names it and the request it answers (`handedLocked`).
 +    bool queueLocked(std::string frame, uint32_t answering = 0, uint64_t request = 0) {
-         if (ending_) return false;
-         if (queuedFrames_ >= SandboxEngine::kRemoteQueuedCalls) {
-             endLocked("more than " + std::to_string(SandboxEngine::kRemoteQueuedCalls) + " frames queued for the stream");
-@@ -576,15 +896,28 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         }
-         queuedBytes_ += frame.size();
-         queuedFrames_++;
+@@ -579,1 +899,1 @@
 -        queue_.push_back(std::move(frame));
 +        queue_.push_back({std::move(frame), answering, request});
-         work_.notify_one();
-         return true;
-     }
- 
+@@ -584,1 +904,13 @@
 -    /// A live route out of the map, its `Close` queued while the stream goes on.
 +    /// The writer handed `queued` whole to the stream: when it is the answer its route's host time waits for, that time ends now; one the renderer's next request already took over goes on.
 +    void handedLocked(const Queued& queued) {
@@ -734,17 +592,9 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +    }
 +
 +    /// A live route out of the map, its `Close` queued while the stream goes on, and nothing its renderer has yet to answer awaited any more.
-     void removeLocked(HostRoute& route) {
-         routes_.erase(route.id);
-         route.state = HostRoute::State::Leaving;
+@@ -587,0 +920,1 @@
 +        if (route.account) route.account->clear();
-         if (std::optional<std::string> close = Codec::encode(route.id, Kind::Close, SandboxRemoteWire::kMaxFrameBytes, {})) queueLocked(std::move(*close));
-         watched_.notify_all();
-     }
-@@ -594,6 +927,59 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-         return size_t(std::count_if(routes_.begin(), routes_.end(), [](const auto& entry) { return !entry.second->kept; }));
-     }
- 
+@@ -596,0 +930,53 @@
 +    /// When `route`'s oldest timed message has used its answer time, the host's time since its admission left out: none while none is kept, and none while the host owes the route time, unless that message was due before that time began, which no later wait of the host's undoes.
 +    std::optional<Clock::time_point> dueLocked(const HostRoute& route) const {
 +        const HostAccount* const account = route.account.get();
@@ -798,90 +648,48 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +        if (due && (!wake_ || *due < *wake_)) watched_.notify_all();
 +    }
 +
-     /// "ERROR no runtime" for a route that is not live, once its client heard why (at most a probe's wait).
-     std::string settledLocked(std::unique_lock<std::mutex>& l, HostRoute& route) {
-         route.settled.wait_for(l, probeWait_, [&] { return route.state == HostRoute::State::New || route.state == HostRoute::State::Gone; });
-@@ -609,6 +995,9 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-     const size_t queueBytes_;
-     /// Opened for hosted widgets: every runtime is a hosted one, and `accept` takes its kinds.
-     const bool hosting_;
+@@ -611,0 +998,3 @@
 +    /// The owner's reading of the hosted widgets' platform messages (none on an engine stream), and how long a renderer may leave a timed one unanswered.
 +    const SandboxHostedAnswers answers_;
 +    const Clock::duration answerWait_ = durationOf(SandboxEngine::kPlatformAnswerSeconds * 1000);
- 
-     std::mutex mutex_;
-     /// The writer waits on it for frames, the monitor for the rest.
-@@ -617,24 +1006,31 @@ struct SandboxRemoteHostEnd::Connection : std::enable_shared_from_this<SandboxRe
-     std::shared_ptr<SandboxRemoteStream> held_;
-     bool ending_ = false;
-     std::string reason_;
+@@ -619,0 +1009,2 @@
 +    /// The owner's stop ended it (`End::Stopped`): no route's death was decided.
 +    bool stopped_ = false;
-     bool ready_ = false;
-     /// Every open runtime's client heard the end: the monitor reports it.
-     bool finalized_ = false;
-     std::map<uint32_t, std::shared_ptr<HostRoute>> routes_;
-     uint32_t lastId_ = 0;
+@@ -625,1 +1016,1 @@
 -    std::deque<std::string> queue_;
 +    std::deque<Queued> queue_;
-     size_t queuedBytes_ = 0;
-     size_t queuedFrames_ = 0;
+@@ -628,1 +1019,1 @@
 -    /// One write blocks since `writingSince_`; the monitor's wait is timed while `timing_`.
 +    /// One write blocks since `writingSince_`; while `timing_` the monitor wakes before a write that starts now could outlast its bound.
-     bool writing_ = false;
-     Clock::time_point writingSince_;
-     bool timing_ = false;
+@@ -631,0 +1023,3 @@
 +    /// The wake the monitor planned for its wait (none: it waits until woken), until its look at the answer times after it (`lookLocked`); after a late look, when its second one comes, until a look at or after it spent it.
 +    std::optional<Clock::time_point> wake_;
 +    std::optional<Clock::time_point> recheck_;
- };
- 
- /// A runtime's channel on the stream, an engine's or a hosted widget's (the opening decides which, so no call checks it): each call goes out as its frame, its forms coded as the loopback codes them (one that does not decode again, or a frame past the bound, loses the runtime); the destructor, on the owner's thread, closes and joins `widget.answer`.
- class SandboxRemoteHostEnd::Connection::Channel final : public SandboxHostedChannel {
- public:
+@@ -637,1 +1031,3 @@
 -    explicit Channel(std::shared_ptr<Connection> connection) : connection_(std::move(connection)) {}
 +    explicit Channel(std::shared_ptr<Connection> connection) : connection_(std::move(connection)) {
 +        if (connection_->accounting()) route_->account = std::make_unique<HostAccount>();
 +    }
-     ~Channel() override {
-         connection_->close(*route_);
-         std::unique_ptr<JSThread> answerer;
-@@ -675,7 +1071,7 @@ class SandboxRemoteHostEnd::Connection::Channel final : public SandboxHostedChan
-         if (SandboxRemoteCoding::decodeData(coded)) send(Kind::Data, {coded});
-         else connection_->lose(route_);
-     }
+@@ -678,1 +1074,1 @@
 -    void setVisible(bool visible) override { send(Kind::Visible, {visible}); }
 +    void setVisible(bool visible) override { send(Kind::Visible, {visible}, {.visible = visible}); }
-     void pressBegan() override { send(Kind::PressBegan, {}); }
-     void pressEnded() override { send(Kind::PressEnded, {}); }
-     void chargeValidator(double ms) override { send(Kind::ChargeValidator, {ms}); }
-@@ -689,30 +1085,46 @@ class SandboxRemoteHostEnd::Connection::Channel final : public SandboxHostedChan
-     void close() override { connection_->close(*route_); }
-     void startHosted(const std::string& html, const SandboxConfig& config, const SandboxHostedStart& start) override {
-         const std::string coded = SandboxRemoteCoding::encodeConfig(config), hosted = SandboxRemoteCoding::encodeHostedStart(start);
+@@ -692,1 +1088,1 @@
 -        if (SandboxRemoteCoding::decodeConfig(coded) && SandboxRemoteCoding::decodeHostedStart(hosted)) send(Kind::HostedStart, {html, coded, hosted});
 +        if (SandboxRemoteCoding::decodeConfig(coded) && SandboxRemoteCoding::decodeHostedStart(hosted)) send(Kind::HostedStart, {html, coded, hosted}, {.visible = config.visible, .start = true});
-         else connection_->lose(route_);
-     }
-     void hostedTheme(const WidgetTheme& theme) override {
-         const std::string coded = SandboxRemoteCoding::encodeTheme(theme);
-         if (SandboxRemoteCoding::decodeTheme(coded)) send(Kind::HostedTheme, {coded});
-         else connection_->lose(route_);
-     }
+@@ -700,1 +1096,5 @@
 -    bool platform(const std::string& message) override { return send(Kind::Platform, {message}); }
 +    bool platform(const std::string& message) override {
 +        Sent sent;
 +        if (const SandboxHostedAnswers::Reading reading = connection_->readOf(message); reading.role == SandboxHostedAnswers::Role::Expects) sent.expects = reading;
 +        return send(Kind::Platform, {message}, sent);
 +    }
-     void kept() override { connection_->keep(*route_); }
+@@ -701,0 +1102,5 @@
 +    Death death() const override { return death_.load(); }
 +    Withdrawal withdraw(std::function<void(Death death)> settled) override { return connection_->withdraw(*route_, std::move(settled)); }
 +    bool decided() const override { return connection_->decided(*route_); }
 +    /// The host's own stop in one step with the end (`Connection::localStop`): the widget's own death claimed, or the decision of an end that came first, left as it is.
 +    std::optional<Death> localStop() override { return connection_->localStop(*route_); }
- 
- private:
+@@ -704,2 +1109,7 @@
 -    /// Encoded outside the lock once the route is live, then admitted only if it still is: whether the writer took the frame (false too for one past the frame bound, which loses the runtime).
 -    bool send(Kind kind, std::initializer_list<Field> fields) {
 +    /// The stream's first end's decision of this route's death (`Connection::blameLocked`; `Ordinary` for a route it decided nothing of), published when its client reports that end as the widget's first death, which settles it.
@@ -891,52 +699,25 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +
 +    /// Encoded outside the lock once the route is live, then admitted only if it still is, with what it changes in the route's account (`Connection::admit`): whether the writer took the frame (false too for one past the frame bound, which loses the runtime).
 +    bool send(Kind kind, std::initializer_list<Field> fields, const Sent& sent = {}) {
-         const std::optional<uint32_t> id = connection_->liveId(*route_);
-         if (!id) return false;
-         std::optional<std::string> frame = Codec::encode(*id, kind, SandboxRemoteWire::kMaxFrameBytes, fields);
+@@ -709,1 +1119,1 @@
 -        if (frame) return connection_->admit(*route_, std::move(*frame));
 +        if (frame) return connection_->admit(*route_, std::move(*frame), sent);
-         connection_->lose(route_);
-         return false;
-     }
- 
-     const std::shared_ptr<Connection> connection_;
-     const std::shared_ptr<HostRoute> route_ = std::make_shared<HostRoute>();
+@@ -715,0 +1126,2 @@
 +    /// What `death` reads: `Ordinary` until the client published its first death's decision.
 +    std::atomic<Death> death_{Death::Ordinary};
- };
- 
- SandboxRemoteHostEnd::SandboxRemoteHostEnd(std::shared_ptr<Connection> connection)
-@@ -724,13 +1136,14 @@ SandboxRemoteHostEnd::SandboxRemoteHostEnd(std::shared_ptr<Connection> connectio
- }
- 
- std::shared_ptr<SandboxRemoteHostEnd> SandboxRemoteHostEnd::start(std::shared_ptr<SandboxRemoteStream> stream, const SandboxResources& resources, std::string build, Events events, Limits limits) {
+@@ -727,1 +1139,1 @@
 -    auto connection = std::make_shared<Connection>(std::move(stream), std::move(events), limits, false);
 +    auto connection = std::make_shared<Connection>(std::move(stream), std::move(events), limits, false, SandboxHostedAnswers{});
-     connection->open(resources, build);
-     return std::shared_ptr<SandboxRemoteHostEnd>(new SandboxRemoteHostEnd(std::move(connection)));
- }
- 
+@@ -732,2 +1144,3 @@
 -std::shared_ptr<SandboxRemoteHostEnd> SandboxRemoteHostEnd::startHosting(std::shared_ptr<SandboxRemoteStream> stream, const SandboxResources& resources, std::string build, Events events, Limits limits) {
 -    auto connection = std::make_shared<Connection>(std::move(stream), std::move(events), limits, true);
 +std::shared_ptr<SandboxRemoteHostEnd> SandboxRemoteHostEnd::startHosting(std::shared_ptr<SandboxRemoteStream> stream, const SandboxResources& resources, std::string build, Events events, Limits limits,
 +                                                                         SandboxHostedAnswers answers) {
 +    auto connection = std::make_shared<Connection>(std::move(stream), std::move(events), limits, true, std::move(answers));
-     connection->open(resources, build);
-     return std::shared_ptr<SandboxRemoteHostEnd>(new SandboxRemoteHostEnd(std::move(connection)));
- }
-@@ -748,13 +1161,22 @@ std::shared_ptr<SandboxHostedChannel> SandboxRemoteHostEnd::hostedChannel() {
- }
- 
- void SandboxRemoteHostEnd::stop() {
+@@ -751,1 +1164,1 @@
 -    connection_->end(kHostStopped);
 +    connection_->stop();
-     reader_->join();
-     writer_->join();
-     monitor_->join();
-     connection_->release();
- }
- 
+@@ -757,0 +1171,9 @@
 +SandboxRemoteHostEnd::AnswerLook SandboxRemoteHostEnd::lookAtAnswers(std::optional<Clock::time_point> due, std::optional<Clock::time_point> wake, std::optional<Clock::time_point> recheck,
 +                                                                     Clock::time_point now) {
 +    const bool ranOut = due && *due <= now;
@@ -946,14 +727,8 @@ diff --git a/packages/desktop/sandbox/src/remote_stream.cpp b/packages/desktop/s
 +    return {ranOut, std::nullopt};
 +}
 +
- std::shared_ptr<SandboxRemoteChannel> SandboxRemoteHostEnd::refusing(std::string reason) { return std::make_shared<RefusingChannel>(std::move(reason)); }
- 
- std::shared_ptr<SandboxHostedChannel> SandboxRemoteHostEnd::refusingHosted(std::string reason) { return std::make_shared<RefusingChannel>(std::move(reason)); }
 diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/desktop/sandbox/src/sandbox_engine_client.cpp
-@@ -156,6 +156,14 @@ struct HostedWaits {
-     }
- };
- 
+@@ -158,0 +159,8 @@
 +/// What a hosted client tells its channel of the death it reports (`SandboxHostedChannel::death`).
 +struct HostedDeaths {
 +    /// The transport's end is the widget's first death: what the end made of it, published before the death is reported.
@@ -962,21 +737,10 @@ diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/d
 +    static void own(SandboxHostedChannel& channel) { channel.publishOwnDeath(); }
 +};
 +
- } // namespace detail
- 
- void SandboxHostedWait::hold(Clock::time_point release) {
-@@ -196,21 +204,37 @@ std::optional<SandboxHostedWait::Clock::time_point> SandboxHostedWait::due(uint6
- 
- // MARK: the sink
- 
+@@ -199,1 +207,1 @@
 -/// What the channel calls back, also after the engine is gone: the liveness lock only covers seeing the engine and queueing work, never a wait or a call out. What it queues is admitted first against `kRemoteQueuedBytes` and `kRemoteQueuedCalls`, before anything of the message is copied, and stays counted while the work its delegate queued with it waits (`remoteHold`). A hosted client's engine's side keeps the render calls (ops, queries, listen, preventDefault, anim, frame requests) to itself, so each is a protocol violation here, refused before it is admitted; an engine-only client refuses a hosted runtime's calls the same way.
 +/// What the channel calls back, also after the engine is gone: the liveness lock only covers seeing the engine and queueing work, never a wait or a call out. What it queues of the engine's side's is admitted first against `kRemoteQueuedBytes` and `kRemoteQueuedCalls`, before anything of the message is copied, and stays counted while the work its delegate queued with it waits (`remoteHold`); the transport's end (`remoteDisconnected`), the transport's word and not the engine's side's, is queued once without taking a place, so a backlog at its bounds never turns it into a flood, and it defers to a flood claimed before it runs. A hosted client's engine's side keeps the render calls (ops, queries, listen, preventDefault, anim, frame requests) to itself, so each is a protocol violation here, refused before it is admitted; an engine-only client refuses a hosted runtime's calls the same way.
- class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
- public:
-     RemoteClient(std::shared_ptr<Liveness> life, bool hosted, std::shared_ptr<SandboxHostedWait> wait) : life_(std::move(life)), hosted_(hosted), wait_(std::move(wait)) {}
- 
-     bool hosted() const { return hosted_; }
-     RemoteBacklog backlog() const { return {backlog_->bytes.load(), backlog_->calls.load()}; }
+@@ -205,0 +214,8 @@
 +    /// `SandboxEngine::setRemoteRejectionStep`: `step` under the step's lock, `choosing` by a job on the dispatch thread, the only thread that reads it, so the end's choice queued later finds it without that lock.
 +    void rejectionStep(std::function<void()> step, std::function<void()> choosing) {
 +        {
@@ -985,8 +749,7 @@ diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/d
 +        }
 +        submit(nullptr, [backlog = backlog_, choosing = std::move(choosing)](SandboxEngine&) { backlog->choosing = choosing; });
 +    }
-     /// A place for `bytes` of work a delegate made from the message being delivered (`remoteHold`), by `admit`'s rules.
-     RemoteHold more(size_t bytes) { return admit(bytes); }
+@@ -207,0 +224,8 @@
 +    /// On the dispatch thread: a counted stop of the live hosted widget yielded to the transport's end that decided it first (`SandboxEngine::clientKill`): that end's kill, which this client queues when the transport tells it, reports the widget's death with that decision, and until then the client is as at the stop's own death (`yielded`): nothing of the widget's own reaches the delegate or its Intl provider (`live`), its renderer's platform traffic goes nowhere (`carries`), so no platform request of it kills it and no keep takes it, and a later stop or terminate leaves its death to that kill.
 +    void yield() { yielded_ = true; }
 +    /// On the dispatch thread: a counted stop of `engine`'s widget yielded to the transport's end (`yield`), from then on; once that end's kill ran the widget is dead as well.
@@ -995,91 +758,35 @@ diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/d
 +    static bool live(const SandboxEngine& engine) { return !engine.dead_ && !yielded(engine); }
 +    /// On the dispatch thread: `engine`'s route still carries its renderer's platform traffic (the delivery of its messages and requests, a request's kill, a keep): it is open, a kept one and one kept open past the widget's death included, and no counted stop yielded on it (`yielded`), whose end's kill closes it.
 +    static bool carries(const SandboxEngine& engine) { return engine.routeOpen_ && !yielded(engine); }
- 
-     // The engine's side sends a task's begin, that task's calls, then its end, never nested; a begin no delegate heard has no end here, and a death ends an open task.
-     void remoteTaskStarted() override {
-         if (Admitted admitted = admit(0)) {
-             submit(std::move(admitted), [](SandboxEngine& engine) {
+@@ -213,1 +237,1 @@
 -                if (engine.dead_ || engine.remoteTaskOpen_ || !engine.delegate_) return;
 +                if (!live(engine) || engine.remoteTaskOpen_ || !engine.delegate_) return;
-                 engine.remoteTaskOpen_ = true;
-                 engine.delegate_->onTaskStarted(engine);
-             });
-@@ -254,7 +278,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         if (hosted_) return violation("a frame request from a hosted engine process");
-         if (Admitted admitted = admit(0)) {
-             submit(std::move(admitted), [](SandboxEngine& engine) {
+@@ -257,1 +281,1 @@
 -                if (!engine.dead_ && engine.visible_ && engine.delegate_) engine.delegate_->onRequestFrame(engine);
 +                if (live(engine) && engine.visible_ && engine.delegate_) engine.delegate_->onRequestFrame(engine);
-             });
-         }
-     }
-@@ -297,7 +321,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-             });
-         }
-         submit(std::move(admitted), [method, checkedArgs = std::move(checkedArgs), action = std::move(*action)](SandboxEngine& engine) {
+@@ -300,1 +324,1 @@
 -            if (engine.dead_ || (engine.config_.context.preview && !sdk::allowedInPreview(method)) || !engine.clientActivation(method)) return;
 +            if (!live(engine) || (engine.config_.context.preview && !sdk::allowedInPreview(method)) || !engine.clientActivation(method)) return;
-             // Dropped silently: the engine's side reports its own `haptic-limit`.
-             if (action.kind == WidgetAction::Haptic && engine.haptics_.decide(nowMs(), engine.visible_) != sdk::HapticGate::Decision::Play) return;
-             if (!engine.delegate_) return;
-@@ -311,7 +335,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         Admitted admitted = admit(std::min(text.size(), kRemoteTextLimit));
-         if (!admitted) return;
-         submit(std::move(admitted), [checked = sdk::checkCopyText(text)](SandboxEngine& engine) {
+@@ -314,1 +338,1 @@
 -            if (engine.dead_ || engine.config_.context.preview) return;
 +            if (!live(engine) || engine.config_.context.preview) return;
-             if (!checked) return engine.clientReport(engine.rejectedBridgeReported_, "bridge-rejected", "copyText: rejected by the host");
-             if (engine.clientActivation("copyText") && engine.delegate_) engine.delegate_->onBridgeCopyText(engine, *checked);
-         });
-@@ -329,7 +353,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-             if (commit && !commit->local && !commit->session) commit.reset();
-         }
-         submit(std::move(admitted), [commit = std::move(commit)](SandboxEngine& engine) {
+@@ -332,1 +356,1 @@
 -            if (engine.dead_ || engine.config_.context.preview) return;
 +            if (!live(engine) || engine.config_.context.preview) return;
-             if (!commit) return engine.clientReport(engine.rejectedStorageReported_, "storage-rejected", "a storage commit the host refused");
-             if (!engine.delegate_) return;
-             if (commit->local) engine.delegate_->onStorage(engine, "local", *commit->local);
-@@ -348,7 +372,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-     void remoteWatchesPublicData(bool on) override {
-         if (Admitted admitted = admit(0)) {
-             submit(std::move(admitted), [on](SandboxEngine& engine) {
+@@ -351,1 +375,1 @@
 -                if (!engine.dead_ && !engine.config_.context.preview && engine.delegate_) engine.delegate_->onPublicDataWatch(engine, on);
 +                if (live(engine) && !engine.config_.context.preview && engine.delegate_) engine.delegate_->onPublicDataWatch(engine, on);
-             });
-         }
-     }
-@@ -390,7 +414,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         Admitted admitted = admit(json.size());
-         if (!admitted) return deadQuery();
-         return await<QueryAnswer>(std::move(admitted), [json](SandboxEngine& engine) {
+@@ -393,1 +417,1 @@
 -            if (engine.dead_ || !engine.delegate_) return deadQuery();
 +            if (!live(engine) || !engine.delegate_) return deadQuery();
-             return engine.delegate_->onQuery(engine, json);
-         }).value_or(deadQuery());
-     }
-@@ -402,7 +426,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         std::optional<Json> request = Json::parse(requestJson);
-         if (!request || !request->isObject()) return "";
-         std::string answer = await<std::string>(std::move(admitted), [request = std::move(*request)](SandboxEngine& engine) {
+@@ -405,1 +429,1 @@
 -            return engine.dead_ ? std::string() : engine.intl_->format(request);
 +            return live(engine) ? engine.intl_->format(request) : std::string();
-         }).value_or("");
-         // It goes back as one message: a provider's answer over the limit is none.
-         return answer.size() > kRemoteMessageLimit ? std::string() : answer;
-@@ -413,27 +437,34 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         Admitted admitted = admit(std::min(reason.size(), kRemoteTextLimit));
-         if (!admitted) return;
-         submit(std::move(admitted), [reason = reason.substr(0, kRemoteTextLimit)](SandboxEngine& engine) {
+@@ -415,0 +440,1 @@
 +            ownDeath(engine);
-             engine.remoteDeath(reason);
-             if (!engine.keepAtDeath_ && !engine.kept_) engine.closeRoute(reason, false, false);
-         });
-     }
- 
+@@ -420,0 +446,1 @@
 +    // Once, in order after what came before it, without a place of the engine's side's traffic: a backlog of exactly `kRemoteQueuedCalls` legal messages still hears the end as the end. An overflow claimed by the time the end runs on the dispatch thread came of the engine's side's traffic before the end (the reader's, a route's `widget.answer`, a delegate's `remoteHold`), so the end defers to it: the widget dies of that flood, its own death with its reason, whether the overflow's kill was queued before the end or after it (a `widget.answer` crossing the reader's fan-out). The end's choice and a rejection of a message are one step each under the backlog's `deciding` (`admit`): a message the admission found past the bounds before the end chose is that flood, one it finds past them after the choice is not. Otherwise a hosted widget's channel tells what the end was to it (`SandboxHostedChannel::death`), only for the widget's first death: one reported before it (its own, a flood, a platform request left unanswered, a keep) stays as it was.
-     void remoteDisconnected() override {
+@@ -422,1 +448,6 @@
 -        if (Admitted admitted = admit(0)) submit(std::move(admitted), [](SandboxEngine& engine) { engine.remoteKill(kEngineGone, false, true); });
 +        if (disconnected_.exchange(true)) return;
 +        submit(nullptr, [backlog = backlog_](SandboxEngine& engine) {
@@ -1087,63 +794,28 @@ diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/d
 +            if (engine.hosted_ && !engine.dead_) detail::HostedDeaths::ended(*engine.hosted_);
 +            engine.remoteKill(kEngineGone, false, true);
 +        });
-     }
- 
+@@ -425,1 +456,1 @@
 -    // A hosted runtime's calls: sized first (a message past its bound is dropped, a request past it answered ""), then admitted as any other. The renderer's platform traffic is the route's, not the widget's: it is carried while the route is open, past the widget's death on a route kept open.
 +    // A hosted runtime's calls: sized first (a message past its bound is dropped, a request past it answered ""), then admitted as any other. The renderer's platform traffic is the route's, not the widget's: it is carried while the route is open, past the widget's death on a route kept open, and not once a counted stop yielded to the transport's end (`carries`).
-     void remotePlatformMessage(const std::string& message) override {
-         if (!hosted_) return violation("a platform message from an engine-only runtime");
-         if (message.size() > kRemotePlatformLimit) return violation("a platform message over 32 MB");
-         if (Admitted admitted = admit(message.size())) {
-             submit(std::move(admitted), [message](SandboxEngine& engine) {
+@@ -431,1 +462,1 @@
 -                if (engine.routeOpen_ && engine.delegate_) engine.delegate_->onHostedMessage(engine, message);
 +                if (carries(engine) && engine.delegate_) engine.delegate_->onHostedMessage(engine, message);
-             });
-         }
-     }
- 
+@@ -436,1 +467,1 @@
 -    // Delivered on the dispatch thread in order with the other calls, then waited for here, on the caller's thread (the transport's), until it is due (`kPlatformAnswerSeconds` from its arrival, or as `wait_` moves it, the waiter also waking at the end of an exemption a release outlasts to ask the record again): the dispatch thread never waits for the host's platform, so a keep (`keepHosted`) can switch the delegate while a request waits and the request survives it. One at a time; none at once once the route closed or the client is going.
 +    // Delivered on the dispatch thread in order with the other calls, then waited for here, on the caller's thread (the transport's), until it is due (`kPlatformAnswerSeconds` from its arrival, or as `wait_` moves it, the waiter also waking at the end of an exemption a release outlasts to ask the record again): the dispatch thread never waits for the host's platform, so a keep (`keepHosted`) can switch the delegate while a request waits and the request survives it. One at a time; none at once once the route closed or the client is going, and none without a kill, as at a close, for one whose turn on the dispatch thread comes once the route no longer carries it (`carries`).
-     std::optional<std::string> remotePlatformRequest(const std::string& message) override {
-         if (!hosted_) {
-             violation("a platform request from an engine-only runtime");
-@@ -465,7 +496,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-             return std::nullopt;
-         }
-         submit(std::move(admitted), [call, message](SandboxEngine& engine) {
+@@ -468,1 +499,1 @@
 -            if (!engine.routeOpen_ || !engine.delegate_) return call->settle(std::nullopt, false);
 +            if (!carries(engine) || !engine.delegate_) return call->settle(std::nullopt, false);
-             engine.delegate_->onHostedRequest(engine, message, hostedResponder([call](std::optional<std::string> answer) {
-                 const bool none = !answer;
-                 call->settle(std::move(answer), none);
-@@ -525,7 +556,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         if (!admitted) return;
-         submit(std::move(admitted), [json](SandboxEngine& engine) {
-             if (!engine.hostedOps_) return engine.clientReport(engine.rejectedBridgeReported_, "protocol-violation", "validated ops the host did not ask for");
+@@ -528,1 +559,1 @@
 -            if (!engine.dead_ && engine.delegate_) engine.delegate_->onHostedOps(engine, json);
 +            if (live(engine) && engine.delegate_) engine.delegate_->onHostedOps(engine, json);
-         });
-     }
- 
-@@ -535,7 +566,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         if (Admitted admitted = admit(0)) {
-             submit(std::move(admitted), [](SandboxEngine& engine) {
-                 engine.hostedReady_ = true;
+@@ -538,1 +569,1 @@
 -                if (!engine.dead_ && engine.delegate_) engine.delegate_->onHostedRendererReady(engine);
 +                if (live(engine) && engine.delegate_) engine.delegate_->onHostedRendererReady(engine);
-             });
-         }
-     }
-@@ -561,11 +592,23 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         if (wait_) detail::HostedWaits::ended(*wait_, call);
-     }
- 
+@@ -564,1 +595,1 @@
 -    /// What is queued and has neither run nor been dropped; `overflowed` once a message did not fit.
 +    /// What is queued and has neither run nor been dropped; `overflowed` once a message did not fit, claimed once, from any thread, its rejection and claim one step under `deciding` (`admit`), which the end's choice takes too (`flooded`).
-     struct Backlog {
-         std::atomic<size_t> bytes{0};
-         std::atomic<size_t> calls{0};
-         std::atomic<bool> overflowed{false};
+@@ -568,0 +600,12 @@
 +        std::mutex deciding;
 +        /// Runs in a rejection's step before its claim (`SandboxEngine::setRemoteRejectionStep`, tests), under `deciding`.
 +        std::function<void()> rejecting;
@@ -1156,16 +828,10 @@ diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/d
 +            std::lock_guard<std::mutex> l(deciding);
 +            return overflowed;
 +        }
-     };
-     /// One admitted message's share of the backlog, given back when all that holds it is gone: the queued call (run, or dropped by a stopped thread or a gone engine) and the work its delegate queued with it.
-     struct Reservation {
-@@ -590,18 +633,34 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-         RemoteHold outer;
-     };
- 
+@@ -593,1 +636,1 @@
 -    /// A place for one message of up to `bytes` that its queued call keeps, taken before any of it is copied and never waited for: none once a message did not fit; the first that does not fit kills the widget, after what came before it, and tells the engine's side to stop.
 +    /// A place for one message of up to `bytes` that its queued call keeps, taken before any of it is copied and never waited for: none once a message did not fit; the first that does not fit kills the widget, after what came before it, and tells the engine's side to stop (the end, should it run first, kills it the same way: `remoteDisconnected`). The bounds' check, the rejection and the overflow's claim are one step under `deciding`, the kill queued outside it.
-     Admitted admit(size_t bytes) {
+@@ -595,7 +638,12 @@
 -        if (backlog_->overflowed) return nullptr;
 -        const size_t calls = ++backlog_->calls;
 -        const size_t total = backlog_->bytes += bytes;
@@ -1185,9 +851,7 @@ diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/d
 +            backlog_->overflowed = true;
 +        }
 +        submit(nullptr, flooded);
-         return nullptr;
-     }
- 
+@@ -604,0 +653,11 @@
 +    /// On the dispatch thread: the widget's death of its flood, its own (a hosted channel's `death()` stays `Ordinary`), once whichever of the overflow's kill and the end runs first.
 +    static void flooded(SandboxEngine& engine) {
 +        ownDeath(engine);
@@ -1199,44 +863,20 @@ diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/d
 +        if (engine.hosted_ && !engine.dead_) detail::HostedDeaths::own(*engine.hosted_);
 +    }
 +
-     /// `work` on the dispatch thread after everything queued before it, holding `admitted` until it has run or is dropped; `remoteHold` shares it while `work` runs.
-     void submit(Admitted admitted, std::function<void(SandboxEngine&)> work) {
-         std::lock_guard<std::mutex> l(life_->mutex);
-@@ -617,7 +676,7 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-     template <class F>
-     void deliver(Admitted admitted, F call) {
-         submit(std::move(admitted), [call = std::move(call)](SandboxEngine& engine) {
+@@ -620,1 +679,1 @@
 -            if (!engine.dead_ && engine.delegate_) call(engine, *engine.delegate_);
 +            if (live(engine) && engine.delegate_) call(engine, *engine.delegate_);
-         });
-     }
- 
-@@ -649,6 +708,10 @@ class SandboxEngine::RemoteClient final : public SandboxRemoteSink {
-     /// What moves its platform requests' deadlines (SandboxHostedWait); none: each is due `kPlatformAnswerSeconds` after its arrival.
-     const std::shared_ptr<SandboxHostedWait> wait_;
-     const std::shared_ptr<Backlog> backlog_ = std::make_shared<Backlog>();
+@@ -651,0 +711,4 @@
 +    /// The transport's end was queued (`remoteDisconnected`): a later one queues nothing.
 +    std::atomic<bool> disconnected_{false};
 +    /// Dispatch thread only: `yield`.
 +    bool yielded_ = false;
-     /// The platform request waiting now, and whether requests are closed (`settleWaiting`).
-     std::mutex platformMutex_;
-     std::shared_ptr<detail::PlatformCall> waiting_;
-@@ -688,6 +751,10 @@ bool SandboxEngine::isHosted() const { return client_ && client_->hosted(); }
- 
- SandboxEngine::RemoteBacklog SandboxEngine::remoteBacklog() const { return client_ ? client_->backlog() : RemoteBacklog{}; }
- 
+@@ -690,0 +754,4 @@
 +void SandboxEngine::setRemoteRejectionStep(std::function<void()> step, std::function<void()> choosing) {
 +    if (client_) client_->rejectionStep(std::move(step), std::move(choosing));
 +}
 +
- SandboxEngine::RemoteHold SandboxEngine::remoteHold() const { return remoteDelivering_; }
- 
- std::optional<SandboxEngine::RemoteHold> SandboxEngine::remoteHold(size_t bytes) {
-@@ -713,9 +780,19 @@ void SandboxEngine::clientStart() {
-     });
- }
- 
+@@ -716,3 +783,13 @@
 -void SandboxEngine::clientKill(const std::string& reason, bool atOnce) {
 -    if (atOnce && thread_.isCurrent()) return remoteKill(reason, true, false);
 -    thread_.async([this, reason] { remoteKill(reason, true, false); });
@@ -1253,45 +893,18 @@ diff --git a/packages/desktop/sandbox/src/sandbox_engine_client.cpp b/packages/d
 +    };
 +    if (counted && thread_.isCurrent()) return kill();
 +    thread_.async(std::move(kill));
- }
- 
- void SandboxEngine::clientActivationEvent(const std::string& json, int gesture) {
-@@ -801,7 +878,7 @@ void SandboxEngine::platform(std::string message) {
- bool SandboxEngine::keepHosted(SandboxEngineDelegate& kept) {
-     if (!hosted_) return false;
-     return Posted<bool>(thread_, [this, &kept] {
+@@ -804,1 +881,1 @@
 -        if (!started_ || !routeOpen_ || !hostedReady_ || kept_) return false;
 +        if (!started_ || !RemoteClient::carries(*this) || !hostedReady_ || kept_) return false;
-         if (!dead_) {
-             remoteDeath("terminated");
-             remote_->stop("terminated");
-@@ -888,7 +965,7 @@ bool SandboxEngine::clientActivation(const std::string& method) {
- 
- // Swift's clientRequest with its refusal codes; the in-process engine's own refusals, with their reasons, already happened on the engine's side.
- void SandboxEngine::clientRequest(int64_t id, const std::optional<WidgetRequest>& request, const std::optional<WalletCall>& wallet) {
+@@ -891,1 +968,1 @@
 -    if (dead_) return;
 +    if (!RemoteClient::live(*this)) return;
-     const auto refuse = [&](WidgetRequestFailure failure) { remote_->answer(id, SandboxRemoteOutcome::failed(failure)); };
-     // The host's flags as the constructor normalized them: a preview asks nothing, the wallet only with canQuery.
-     const WidgetContext& c = config_.context;
-@@ -962,15 +1039,18 @@ void SandboxEngine::closeRoute(const std::string& reason, bool stop, bool ended)
- }
- 
- void SandboxEngine::platformKill(const std::string& reason) {
+@@ -965,1 +1042,4 @@
 -    if (!routeOpen_) return;
 +    // A stop that yielded left the widget's death to the end's kill: no claim, no diagnostic and no death of this request's.
 +    if (!RemoteClient::carries(*this)) return;
 +    // Before the delegate can stall: an end meanwhile finds the widget's own death claimed.
 +    if (hosted_ && !dead_) detail::HostedDeaths::own(*hosted_);
-     if (delegate_) delegate_->onDiag(*this, kPlatformTimeout, reason);
-     remoteKill(reason, true, true);
- }
- 
- void SandboxEngine::clientSettleWaiting() { client_->settleWaiting(); }
- 
- void SandboxEngine::clientReport(int& counter, const char* kind, const std::string& detail) {
+@@ -973,1 +1053,1 @@
 -    if (dead_ || !delegate_ || counter >= sdk::MAX_REJECTION_REPORTS) return;
 +    if (!RemoteClient::live(*this) || !delegate_ || counter >= sdk::MAX_REJECTION_REPORTS) return;
-     counter++;
-     delegate_->onDiag(*this, kind, detail);
- }

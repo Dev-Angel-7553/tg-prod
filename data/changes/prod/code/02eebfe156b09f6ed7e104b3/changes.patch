@@ -1,28 +1,18 @@
 diff --git a/src/file.rs b/src/file.rs
-@@ -104,10 +104,11 @@ impl Iterator for Transcription<'_> {
-                 }
-             }
-             let (cur_w, cur_lang) = self.pending.pop_front()?;
+@@ -107,1 +107,1 @@
 -            let mut la_sents = Vec::new();
 +            let mut la_words = Vec::new();
-             for (pw, _) in &self.pending {
+@@ -109,1 +109,1 @@
 -                la_sents.extend(crate::tinypar::ParaState::split_texts(pw));
 +                la_words.extend_from_slice(pw);
-             }
+@@ -110,0 +111,1 @@
 +            let la_sents = crate::tinypar::ParaState::split_texts(&la_words);
-             return Some(self.para.format_piece(para, cur_w, &la_sents, m.code(cur_lang)));
-         }
-         m.with_threads(|| self.next_here())
 diff --git a/src/tinypar.rs b/src/tinypar.rs
-@@ -659,16 +659,16 @@ fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f32 {
- }
- 
- /// Split a slice of `Word` into individual sentence slices (ending at sentence-terminal punctuation).
+@@ -661,0 +662,1 @@
 +/// Never splits before a word starting with a lowercase letter (e.g., after abbreviations like "т.е." or "e.g.").
- fn split_into_sentences(ws: Vec<Word>) -> Vec<Vec<Word>> {
+@@ -662,0 +664,1 @@
 +    let words: Vec<Word> = ws.into_iter().filter(|w| w.text != "\n" && w.text != "\n\n").collect();
-     let mut out = Vec::new();
-     let mut cur = Vec::new();
+@@ -665,7 +667,5 @@
 -    for w in ws {
 -        if w.text == "\n" || w.text == "\n\n" {
 -            continue;
@@ -35,60 +25,26 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +        let next_lower = words.get(i + 1).is_some_and(|nw| starts_lowercase(&nw.text));
 +        cur.push(words[i].clone());
 +        if ends && !next_lower {
-             out.push(core::mem::take(&mut cur));
-         }
-     }
-@@ -678,13 +678,21 @@ fn split_into_sentences(ws: Vec<Word>) -> Vec<Vec<Word>> {
-     out
- }
- 
+@@ -680,0 +681,5 @@
 +#[inline]
 +fn starts_lowercase(s: &str) -> bool {
 +    s.chars().find(|c| c.is_alphabetic()).is_some_and(|c| c.is_lowercase())
 +}
 +
- #[inline]
- fn is_sent_end(s: &str) -> bool {
-     let t = s.trim_end_matches(|c: char| matches!(c, '"' | '\'' | '»' | '”' | ')' | ']'));
+@@ -683,0 +689,3 @@
 +    if t.ends_with("...") || t.ends_with('…') {
 +        return false;
 +    }
-     let Some(c) = t.chars().last() else {
-         return false;
-     };
+@@ -687,1 +695,1 @@
 -    matches!(c, '.' | '!' | '?' | '。' | '？' | '！' | '؟' | '…' | '।' | '॥' | '។' | '៕' | '။' | '።' | '։' | '۔' | '།')
 +    matches!(c, '.' | '!' | '?' | '。' | '？' | '！' | '؟' | '।' | '॥' | '។' | '៕' | '။' | '።' | '։' | '۔' | '།')
- }
- 
- /// Join a slice of `Word` into plain sentence text for tinypar feature extraction.
-@@ -708,6 +716,7 @@ pub(crate) struct ParaState {
-     para_sents: usize,
-     para_chars: usize,
-     total_chars: usize,
+@@ -710,0 +719,1 @@
 +    prev_ended: bool,
- }
- 
- impl ParaState {
-@@ -717,6 +726,7 @@ impl ParaState {
-             para_sents: 0,
-             para_chars: 0,
-             total_chars: 0,
+@@ -719,0 +729,1 @@
 +            prev_ended: true,
-         }
-     }
- 
-@@ -743,6 +753,7 @@ impl ParaState {
-                 out.extend(sp);
-                 continue;
-             }
+@@ -745,0 +756,1 @@
 +            let ends_here = sp.last().is_some_and(|w| is_sent_end(&w.text));
-             let start = sp[0].start;
-             let sent_chars = sent_text.chars().count();
-             self.total_chars += sent_chars;
-@@ -751,6 +762,23 @@ impl ParaState {
-                 self.hist_sents.push(sent_text);
-                 self.para_sents = 1;
-                 self.para_chars = sent_chars;
+@@ -753,0 +765,17 @@
 +                self.prev_ended = ends_here;
 +                out.extend(sp);
 +                continue;
@@ -106,38 +62,20 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +                }
 +                self.para_chars += sent_chars;
 +                self.prev_ended = ends_here;
-                 out.extend(sp);
-                 continue;
-             }
-@@ -760,6 +788,7 @@ impl ParaState {
-             }
-             let cur_idx = self.hist_sents.len();
-             self.hist_sents.push(sent_text);
+@@ -762,0 +791,1 @@
 +            self.prev_ended = ends_here;
- 
-             if self.total_chars < MIN_PARA_CHARS {
-                 self.para_sents += 1;
-@@ -830,12 +859,11 @@ impl ParaState {
- 
- impl TinyPar {
-     /// Format a full session's committed pieces in one pass with full bidirectional sentence context.
+@@ -833,1 +862,2 @@
 -    /// Splits multi-sentence pieces into individual sentences and uses text-only mode (no synthetic-pause bias).
 +    /// Flattens pieces first so mid-sentence piece cuts can never become paragraph breaks,
 +    /// then splits at sentence boundaries and runs in text-only mode (no synthetic-pause bias).
-     pub(crate) fn format_all(&self, pieces: Vec<Vec<Word>>, lang_code: &str) -> Vec<Word> {
+@@ -835,4 +865,2 @@
 -        let mut non_empty: Vec<Vec<Word>> = Vec::new();
 -        for p in pieces {
 -            non_empty.extend(split_into_sentences(p));
 -        }
 +        let all_words: Vec<Word> = pieces.into_iter().flatten().collect();
 +        let non_empty = split_into_sentences(all_words);
-         let n = non_empty.len();
-         if n == 0 {
-             return Vec::new();
-@@ -998,4 +1026,51 @@ mod tests {
-             assert!(TinyPar::from_bytes(&bytes[..100]).is_err());
-         }
-     }
+@@ -1000,0 +1029,47 @@
 +
 +    #[test]
 +    fn never_breaks_mid_sentence_across_pieces() {
@@ -185,4 +123,3 @@ diff --git a/src/tinypar.rs b/src/tinypar.rs
 +        let s = split_into_sentences(mk("Мы используем т.е. обычную модель. Затем переходим дальше."));
 +        assert_eq!(s.len(), 2);
 +    }
- }

@@ -612,20 +612,11 @@ diff --git a/submodules/DebugSettingsUI/Sources/SpeechModelsDebugController.swif
 diff --git a/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySettingsController.swift b/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySettingsController.swift
 --- 
 +++ 
-@@ -12,6 +12,9 @@
- import PresentationDataUtils
- import TelegramNotices
- import UndoUI
+@@ -14,0 +15,3 @@
 +import ComponentFlow
 +import AlertComponent
 +import AlertCheckComponent
- 
- private final class DataPrivacyControllerArguments {
-     let account: Account
-@@ -353,42 +356,33 @@
-     
-     let arguments = DataPrivacyControllerArguments(account: context.account, clearPaymentInfo: {
-         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+@@ -356,36 +359,27 @@
 -        let controller = ActionSheetController(presentationData: presentationData)
 -        let dismissAction: () -> Void = { [weak controller] in
 -            controller?.dismissAnimated()
@@ -689,13 +680,7 @@ diff --git a/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySetti
 +            if !values[0] && !values[1] {
 +                return
 +            }
-             var clear = false
-             updateState { state in
-                 var state = state
-@@ -430,13 +424,19 @@
-                         }
-                     }))
-             }
+@@ -433,7 +427,13 @@
 -            dismissAction()
 -        }))
 -        
@@ -716,13 +701,7 @@ diff --git a/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySetti
 +            ],
 +            updatedPresentationData: (presentationData, context.sharedContext.presentationData)
 +        )
-         presentControllerImpl?(controller)
-     }, updateSecretChatLinkPreviews: { value in
-         let _ = ApplicationSpecificNotice.setSecretChatLinkPreviews(accountManager: context.sharedContext.accountManager, value: value).start()
-@@ -500,13 +500,12 @@
-         }
-     }, deleteCloudDrafts: {
-         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+@@ -503,7 +503,6 @@
 -        let controller = ActionSheetController(presentationData: presentationData)
 -        let dismissAction: () -> Void = { [weak controller] in
 -            controller?.dismissAnimated()
@@ -736,13 +715,7 @@ diff --git a/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySetti
 +            text: "",
 +            actions: [
 +                TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.Privacy_DeleteDrafts, action: {
-                     var clear = false
-                     updateState { state in
-                         var state = state
-@@ -528,11 +527,11 @@
-                                 presentControllerImpl?(UndoOverlayController(presentationData: presentationData, content: .succeed(text: presentationData.strings.Privacy_DeleteDrafts_DraftsDeleted, timeout: nil, customUndoText: nil), elevatedLayout: false, action: { _ in return false }))
-                             }))
-                     }
+@@ -531,5 +530,5 @@
 -                    dismissAction()
 -                })
 -                ]),
@@ -753,48 +726,24 @@ diff --git a/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySetti
 +            ],
 +            actionLayout: .vertical
 +        )
-         presentControllerImpl?(controller)
-     }, openBotListSettings: {
-         pushControllerImpl?(context.sharedContext.makeBotSettingsScreen(context: context, peerId: nil))
 
 diff --git a/submodules/SettingsUI/Sources/Privacy and Security/PrivacyAndSecurityController.swift b/submodules/SettingsUI/Sources/Privacy and Security/PrivacyAndSecurityController.swift
 --- 
 +++ 
-@@ -1399,7 +1399,7 @@
-                     }, action: { _, f in
-                         f(.default)
-                         timeoutAction(value)
+@@ -1402,1 +1402,1 @@
 -                    }))
 +                    }, accessibilityIsSelected: privacySettingsValue.accountRemovalTimeout == value))
-                 }
-                 timeoutItems.append(.separator)
-                 timeoutItems.append(.action(ContextMenuActionItem(text: presentationData.strings.PrivacySettings_DeleteAccountNow, textColor: .destructive, icon: { _ in
 
 diff --git a/submodules/SettingsUI/Sources/Privacy and Security/SelectivePrivacySettingsPeersController.swift b/submodules/SettingsUI/Sources/Privacy and Security/SelectivePrivacySettingsPeersController.swift
 --- 
 +++ 
-@@ -8,6 +8,7 @@
- import ItemListUI
- import PresentationDataUtils
- import AccountContext
+@@ -10,0 +11,1 @@
 +import AlertComponent
- import ItemListPeerItem
- import ItemListPeerActionItem
- import AvatarNode
-@@ -333,7 +334,8 @@
-     var dismissImpl: (() -> Void)?
-     var presentControllerImpl: ((ViewController, ViewControllerPresentationArguments?) -> Void)?
-     var pushControllerImpl: ((ViewController) -> Void)?
+@@ -336,1 +337,2 @@
 -    
 +    var getControllerImpl: (() -> ViewController?)?
 +
-     let actionsDisposable = DisposableSet()
-     
-     let addPeerDisposable = MetaDisposable()
-@@ -506,18 +508,17 @@
-         }))
-         presentControllerImpl?(controller, ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
-     }, openPeer: { peer in
+@@ -509,4 +511,6 @@
 -        guard let controller = context.sharedContext.makePeerInfoController(context: context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) else {
 -            return
 -        }
@@ -805,8 +754,7 @@ diff --git a/submodules/SettingsUI/Sources/Privacy and Security/SelectivePrivacy
 +                pushControllerImpl?(controller)
 +            })
 +        }
-     }, deleteAll: {
-         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+@@ -515,6 +519,3 @@
 -        let actionSheet = ActionSheetController(presentationData: presentationData)
 -        actionSheet.setItemGroups([ActionSheetItemGroup(items: [
 -            ActionSheetTextItem(title: presentationData.strings.Privacy_Exceptions_DeleteAllConfirmation),
@@ -816,13 +764,7 @@ diff --git a/submodules/SettingsUI/Sources/Privacy and Security/SelectivePrivacy
 +        let alertController = AlertScreen(context: context, text: presentationData.strings.Privacy_Exceptions_DeleteAllConfirmation, actions: [
 +            AlertScreen.Action(title: presentationData.strings.Common_Cancel),
 +            AlertScreen.Action(title: presentationData.strings.Privacy_Exceptions_DeleteAll, type: .defaultDestructive, action: {
-                 let applyPeers: Signal<Void, NoError> = peersPromise.get()
-                 |> take(1)
-                 |> deliverOnMainQueue
-@@ -538,12 +539,8 @@
-                 
-                 removePeerDisposable.set(applyPeers.start())
-             })
+@@ -541,6 +542,2 @@
 -        ]), ActionSheetItemGroup(items: [
 -            ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
 -                actionSheet?.dismissAnimated()
@@ -831,27 +773,13 @@ diff --git a/submodules/SettingsUI/Sources/Privacy and Security/SelectivePrivacy
 -        presentControllerImpl?(actionSheet, nil)
 +        ])
 +        presentControllerImpl?(alertController, nil)
-     }, removePremiumUsers: {
-         updateState { state in
-             var state = state
-@@ -608,7 +605,7 @@
-         var rightNavigationButton: ItemListNavigationButton?
-         if !peers.isEmpty {
-             if state.editing {
+@@ -611,1 +608,1 @@
 -                rightNavigationButton = ItemListNavigationButton(content: .icon(.done), style: .bold, enabled: true, action: {
 +                rightNavigationButton = ItemListNavigationButton(content: .icon(.done), style: .bold, enabled: true, staysInRow: true, action: {
-                     updateState { state in
-                         var state = state
-                         state.editing = false
-@@ -654,5 +651,8 @@
-             navigationController.pushViewController(c)
-         }
-     }
+@@ -656,0 +654,3 @@
 +    getControllerImpl = { [weak controller] in
 +        return controller
 +    }
-     return controller
- }
 
 diff --git a/submodules/StatisticsUI/Sources/TonRevenueWalletWithdrawalController.swift b/submodules/StatisticsUI/Sources/TonRevenueWalletWithdrawalController.swift
 --- 
@@ -2580,20 +2508,11 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftOnc
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
 --- 
 +++ 
-@@ -415,6 +415,9 @@
-             case peerColor
-             case hostPeerId
-             case minOfferStars
+@@ -417,0 +418,3 @@
 +            case minOfferNanotons
 +            case feeBps
 +            case resaleFeeBasisPoints
-             case craftChancePermille
-         }
-         
-@@ -427,6 +430,21 @@
-             
-             public static let isThemeAvailable = Flags(rawValue: 1 << 0)
-             public static let isBurned = Flags(rawValue: 1 << 1)
+@@ -429,0 +433,15 @@
 +            /// `onchain_sale`: the gift is sold through the on-chain methods (`listStarGiftOnchain`,
 +            /// `updateStarGiftOnchainPrice`, `buyStarGiftOnchain`, …) rather than the Stars resale ones
 +            /// (`updateStarGiftPrice`). This flag alone picks the methods: whether the gift is minted (`giftAddress`)
@@ -2609,13 +2528,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +            /// also sets it, without `onchain_sale`, on the user's listed gift that it keeps in custody (minted, owned
 +            /// by the user's id; measured 2026-11-18): the iOS app manages that one with `updateStarGiftPrice`.
 +            public static let isMySale = Flags(rawValue: 1 << 4)
-         }
-         
-         public enum Attribute: Equatable, Codable, PostboxCoding {
-@@ -806,9 +824,29 @@
-         public let peerColor: PeerCollectibleColor?
-         public let hostPeerId: EnginePeer.Id?
-         public let minOfferStars: Int64?
+@@ -808,0 +827,20 @@
 +        public let minOfferNanotons: Int64?
 +        /// The royalty of an active on-chain sale in basis points, charged on top of the base price
 +        /// (`resellAmounts`): 200 for a fixed sale, the on-chain royalty (usually 500) for a Fragment listing.
@@ -2636,55 +2549,24 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +        public var canChangeOnchainSalePrice: Bool {
 +            return self.isListedOnchain && (self.flags.contains(.isFixedSale) || (self.isMySale && !self.flags.contains(.isOnchainSale)))
 +        }
-         public let craftChancePermille: Int32?
-         
+@@ -811,1 +849,1 @@
 -        public init(id: Int64, giftId: Int64, title: String, number: Int32, slug: String, owner: Owner?, attributes: [Attribute], availability: Availability, giftAddress: String?, resellAmounts: [CurrencyAmount]?, resellForTonOnly: Bool, releasedBy: EnginePeer.Id?, valueAmount: Int64?, valueCurrency: String?, valueUsdAmount: Int64?, flags: Flags, themePeerId: EnginePeer.Id?, peerColor: PeerCollectibleColor?, hostPeerId: EnginePeer.Id?, minOfferStars: Int64?, craftChancePermille: Int32?) {
 +        public init(id: Int64, giftId: Int64, title: String, number: Int32, slug: String, owner: Owner?, attributes: [Attribute], availability: Availability, giftAddress: String?, resellAmounts: [CurrencyAmount]?, resellForTonOnly: Bool, releasedBy: EnginePeer.Id?, valueAmount: Int64?, valueCurrency: String?, valueUsdAmount: Int64?, flags: Flags, themePeerId: EnginePeer.Id?, peerColor: PeerCollectibleColor?, hostPeerId: EnginePeer.Id?, minOfferStars: Int64?, minOfferNanotons: Int64? = nil, feeBps: Int32? = nil, craftChancePermille: Int32?) {
-             self.id = id
-             self.giftId = giftId
-             self.title = title
-@@ -829,6 +867,8 @@
-             self.peerColor = peerColor
-             self.hostPeerId = hostPeerId
-             self.minOfferStars = minOfferStars
+@@ -831,0 +870,2 @@
 +            self.minOfferNanotons = minOfferNanotons
 +            self.feeBps = feeBps
-             self.craftChancePermille = craftChancePermille
-         }
-         
-@@ -868,6 +908,9 @@
-             self.peerColor = try container.decodeIfPresent(PeerCollectibleColor.self, forKey: .peerColor)
-             self.hostPeerId = try container.decodeIfPresent(Int64.self, forKey: .hostPeerId).flatMap { EnginePeer.Id($0) }
-             self.minOfferStars = try container.decodeIfPresent(Int64.self, forKey: .minOfferStars)
+@@ -870,0 +911,3 @@
 +            self.minOfferNanotons = try container.decodeIfPresent(Int64.self, forKey: .minOfferNanotons)
 +            self.feeBps = try container.decodeIfPresent(Int32.self, forKey: .feeBps)
 +                ?? container.decodeIfPresent(Int32.self, forKey: .resaleFeeBasisPoints)
-             self.craftChancePermille = try container.decodeIfPresent(Int32.self, forKey: .craftChancePermille)
-         }
-         
-@@ -906,6 +949,9 @@
-             self.peerColor = decoder.decodeCodable(PeerCollectibleColor.self, forKey: CodingKeys.peerColor.rawValue)
-             self.hostPeerId = decoder.decodeOptionalInt64ForKey(CodingKeys.hostPeerId.rawValue).flatMap { EnginePeer.Id($0) }
-             self.minOfferStars = decoder.decodeOptionalInt64ForKey(CodingKeys.minOfferStars.rawValue)
+@@ -908,0 +952,3 @@
 +            self.minOfferNanotons = decoder.decodeOptionalInt64ForKey(CodingKeys.minOfferNanotons.rawValue)
 +            self.feeBps = decoder.decodeOptionalInt32ForKey(CodingKeys.feeBps.rawValue)
 +                ?? decoder.decodeOptionalInt32ForKey(CodingKeys.resaleFeeBasisPoints.rawValue)
-             self.craftChancePermille = decoder.decodeOptionalInt32ForKey(CodingKeys.craftChancePermille.rawValue)
-         }
-         
-@@ -940,6 +986,8 @@
-             try container.encodeIfPresent(self.peerColor, forKey: .peerColor)
-             try container.encodeIfPresent(self.hostPeerId?.toInt64(), forKey: .hostPeerId)
-             try container.encodeIfPresent(self.minOfferStars, forKey: .minOfferStars)
+@@ -942,0 +989,2 @@
 +            try container.encodeIfPresent(self.minOfferNanotons, forKey: .minOfferNanotons)
 +            try container.encodeIfPresent(self.feeBps, forKey: .feeBps)
-             try container.encodeIfPresent(self.craftChancePermille, forKey: .craftChancePermille)
-         }
-         
-@@ -1009,6 +1057,16 @@
-                 encoder.encodeInt64(minOfferStars, forKey: CodingKeys.minOfferStars.rawValue)
-             } else {
-                 encoder.encodeNil(forKey: CodingKeys.minOfferStars.rawValue)
+@@ -1011,0 +1060,10 @@
 +            }
 +            if let minOfferNanotons = self.minOfferNanotons {
 +                encoder.encodeInt64(minOfferNanotons, forKey: CodingKeys.minOfferNanotons.rawValue)
@@ -2695,31 +2577,13 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +                encoder.encodeInt32(feeBps, forKey: CodingKeys.feeBps.rawValue)
 +            } else {
 +                encoder.encodeNil(forKey: CodingKeys.feeBps.rawValue)
-             }
-             if let craftChancePermille = self.craftChancePermille {
-                 encoder.encodeInt32(craftChancePermille, forKey: CodingKeys.craftChancePermille.rawValue)
-@@ -1039,6 +1097,8 @@
-                 peerColor: self.peerColor,
-                 hostPeerId: self.hostPeerId,
-                 minOfferStars: self.minOfferStars,
+@@ -1041,0 +1100,2 @@
 +                minOfferNanotons: self.minOfferNanotons,
 +                feeBps: self.feeBps,
-                 craftChancePermille: self.craftChancePermille
-             )
-         }
-@@ -1065,6 +1125,8 @@
-                 peerColor: self.peerColor,
-                 hostPeerId: self.hostPeerId,
-                 minOfferStars: self.minOfferStars,
+@@ -1067,0 +1128,2 @@
 +                minOfferNanotons: self.minOfferNanotons,
 +                feeBps: self.feeBps,
-                 craftChancePermille: self.craftChancePermille
-             )
-         }
-@@ -1091,6 +1153,92 @@
-                 peerColor: self.peerColor,
-                 hostPeerId: self.hostPeerId,
-                 minOfferStars: self.minOfferStars,
+@@ -1093,0 +1156,86 @@
 +                minOfferNanotons: self.minOfferNanotons,
 +                feeBps: self.feeBps,
 +                craftChancePermille: self.craftChancePermille
@@ -2806,22 +2670,10 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +                minOfferStars: self.minOfferStars,
 +                minOfferNanotons: self.minOfferNanotons,
 +                feeBps: self.feeBps,
-                 craftChancePermille: self.craftChancePermille
-             )
-         }
-@@ -1117,6 +1265,8 @@
-                 peerColor: self.peerColor,
-                 hostPeerId: self.hostPeerId,
-                 minOfferStars: self.minOfferStars,
+@@ -1119,0 +1268,2 @@
 +                minOfferNanotons: self.minOfferNanotons,
 +                feeBps: self.feeBps,
-                 craftChancePermille: self.craftChancePermille
-             )
-         }
-@@ -1298,6 +1448,18 @@
-             if (apiFlags & (1 << 14)) != 0 {
-                 flags.insert(.isBurned)
-             }
+@@ -1300,0 +1451,12 @@
 +            if (apiFlags & (1 << 17)) != 0 {
 +                flags.insert(.isOnchainSale)
 +            }
@@ -2834,22 +2686,10 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +            if (apiFlags & (1 << 21)) != 0 {
 +                flags.insert(.isMySale)
 +            }
-             var peerCollectibleColor: PeerCollectibleColor?
-             switch peerColor {
-             case let .peerColorCollectible(peerColorCollectibleData):
-@@ -1336,6 +1498,8 @@
-                 peerColor: peerCollectibleColor,
-                 hostPeerId: hostPeerId?.peerId,
-                 minOfferStars: minOfferStars.flatMap { Int64($0) },
+@@ -1338,0 +1501,2 @@
 +                minOfferNanotons: starGiftUniqueData.offerMinAmount,
 +                feeBps: starGiftUniqueData.feeBps,
-                 craftChancePermille: craftChancePermille
-             ))
-         }
-@@ -1356,38 +1520,42 @@
-     }
- }
- 
+@@ -1358,0 +1523,33 @@
 +/// One refresh of the star gift catalogue (launch sync time, Part 4b): `payments.getStarGifts` with the stored hash when
 +/// `sendsHash`, the answer's peers and list stored, then the outcome; an error stores nothing.
 +func synchronizeStarGiftsOnce(postbox: Postbox, network: Network, accountPeerId: EnginePeer.Id, sendsHash: Bool) -> Signal<RefreshOutcome, NoError> {
@@ -2883,7 +2723,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +    }
 +}
 +
- func _internal_keepCachedStarGiftsUpdated(postbox: Postbox, network: Network, accountPeerId: EnginePeer.Id) -> Signal<Never, NoError> {
+@@ -1360,31 +1557,2 @@
 -    let updateSignal = _internal_cachedStarGifts(postbox: postbox)
 -    |> take(1)
 -    |> mapToSignal { list -> Signal<Never, NoError> in
@@ -2917,32 +2757,17 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 -    return updateSignal
 +    return synchronizeStarGiftsOnce(postbox: postbox, network: network, accountPeerId: accountPeerId, sendsHash: true)
 +    |> ignoreValues
- }
- 
- func managedStarGiftsUpdates(postbox: Postbox, network: Network, accountPeerId: EnginePeer.Id) -> Signal<Never, NoError> {
-@@ -1428,11 +1596,7 @@
-     }
- }
- 
+@@ -1431,5 +1599,1 @@
 -func _internal_updateStarGiftAddedToProfile(account: Account, reference: StarGiftReference, added: Bool) -> Signal<Never, NoError> {
 -    var flags: Int32 = 0
 -    if !added {
 -        flags |= (1 << 0)
 -    }
 +func _internal_deleteStarGift(account: Account, reference: StarGiftReference) -> Signal<Never, NoError> {
-     return account.postbox.transaction { transaction in
-         return reference.apiStarGiftReference(transaction: transaction)
-     }
-@@ -1440,12 +1604,89 @@
-         guard let starGift else {
-             return .complete()
-         }
+@@ -1443,1 +1607,1 @@
 -        return account.network.request(Api.functions.payments.saveStarGift(flags: flags, stargift: starGift))
 +        return account.network.request(Api.functions.payments.deleteStarGift(stargift: starGift))
-         |> map(Optional.init)
-         |> `catch` { _ -> Signal<Api.Bool?, NoError> in
-             return .single(nil)
-         }
+@@ -1447,0 +1612,22 @@
 +        |> mapToSignal { result in
 +            if let result, case .boolTrue = result {
 +                let ownerPeerId: EnginePeer.Id
@@ -2965,7 +2790,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +            }
 +            return .complete()
 +        }
-         |> ignoreValues
+@@ -1448,0 +1635,55 @@
 +    }
 +}
 +
@@ -3021,40 +2846,16 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +            }
 +            return true
 +        }
-     }
- }
- 
-@@ -1919,6 +2160,8 @@
-     return ItemCacheEntryId(collectionId: Namespaces.CachedItemCollection.cachedProfileGifts, key: cacheKey)
- }
- 
+@@ -1921,0 +2163,2 @@
 +private let confirmedProfileGiftUpdates = ValuePipe<(account: Account, peerId: PeerId, reference: StarGiftReference, gift: StarGift.UniqueGift)>()
 +
- private final class ProfileGiftsContextImpl {
-     private let queue: Queue
-     private let account: Account
-@@ -1928,6 +2171,7 @@
-     private let disposable = MetaDisposable()
-     private let cacheDisposable = MetaDisposable()
-     private let actionDisposable = MetaDisposable()
+@@ -1930,0 +2174,1 @@
 +    private let confirmedGiftUpdatesDisposable = MetaDisposable()
-     
-     private var sorting: ProfileGiftsContext.Sorting
-     private var filter: ProfileGiftsContext.Filters
-@@ -1936,6 +2180,9 @@
-     private var gifts: [ProfileGiftsContext.State.StarGift] = []
-     private var count: Int32?
-     private var dataState: ProfileGiftsContext.State.DataState = .ready(canLoadMore: true, nextOffset: nil)
+@@ -1938,0 +2183,3 @@
 +    private var unfilteredDataStateBeforeLoad: ProfileGiftsContext.State.DataState?
 +    private var loadGeneration = 0
 +    private var confirmedGiftUpdatesDuringLoad: [Int64: StarGift.UniqueGift] = [:]
-     
-     private var filteredGifts: [ProfileGiftsContext.State.StarGift] = []
-     private var filteredCount: Int32?
-@@ -1965,7 +2212,12 @@
-         self.sorting = sorting
-         self.filter = filter
-         self.limit = limit
+@@ -1968,1 +2215,6 @@
 -        
 +
 +        self.confirmedGiftUpdatesDisposable.set((confirmedProfileGiftUpdates.signal()
@@ -3062,120 +2863,54 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +            guard let self, self.account === update.account, self.peerId == update.peerId else { return }
 +            self.updateUniqueGiftLocally(reference: update.reference, gift: update.gift, confirmed: true)
 +        }))
-         self.loadMore()
-     }
-     
-@@ -1973,11 +2225,16 @@
-         self.disposable.dispose()
-         self.cacheDisposable.dispose()
-         self.actionDisposable.dispose()
+@@ -1975,0 +2228,1 @@
 +        self.confirmedGiftUpdatesDisposable.dispose()
-     }
-     
-     func reload() {
-         self.gifts = []
-         self.dataState = .ready(canLoadMore: true, nextOffset: nil)
+@@ -1980,0 +2234,4 @@
 +        if self.filter != .All || self.sorting != .date {
 +            // A filtered load reads `filteredDataState`: without this a fully loaded filtered list never reloads.
 +            self.filteredDataState = .ready(canLoadMore: true, nextOffset: nil)
 +        }
-         self.loadMore(reload: true)
-     }
-     
-@@ -2004,17 +2261,21 @@
-         guard case let .ready(true, initialNextOffset) = dataState else {
-             return
-         }
+@@ -2006,0 +2264,3 @@
 +        self.loadGeneration &+= 1
 +        let loadGeneration = self.loadGeneration
 +        self.confirmedGiftUpdatesDuringLoad.removeAll()
-         if !isFiltered || isUniqueOnlyFilter || isPeerColorFilter, self.gifts.isEmpty, initialNextOffset == nil, !reload {
-             self.cacheDisposable.set((self.account.postbox.transaction { transaction -> CachedProfileGifts? in
-                 let cachedGifts = transaction.retrieveItemCacheEntry(id: giftsEntryId(peerId: peerId, collectionId: collectionId))?.get(CachedProfileGifts.self)
-                 cachedGifts?.render(transaction: transaction)
-                 return cachedGifts
-             } |> deliverOn(self.queue)).start(next: { [weak self] cachedGifts in
+@@ -2013,1 +2273,1 @@
 -                guard let self, let cachedGifts else {
 +                guard let self, self.loadGeneration == loadGeneration, let cachedGifts else {
-                     return
-                 }
+@@ -2015,0 +2276,1 @@
 +                let correctedGifts = self.applyingConfirmedGiftUpdates(to: cachedGifts.gifts)
-                 if isPeerColorFilter, case .loading = self.filteredDataState {
+@@ -2017,1 +2278,1 @@
 -                    let gifts = cachedGifts.gifts.filter({ gift in
 +                    let gifts = correctedGifts.filter({ gift in
-                         if case let .unique(uniqueGift) = gift.gift, let _ = uniqueGift.peerColor {
-                             return true
-                         } else {
-@@ -2026,7 +2287,7 @@
-                     self.notificationsEnabled = cachedGifts.notificationsEnabled
-                     self.pushState()
-                 } else if isUniqueOnlyFilter, case .loading = self.filteredDataState {
+@@ -2029,1 +2290,1 @@
 -                    let gifts = cachedGifts.gifts.filter({ gift in
 +                    let gifts = correctedGifts.filter({ gift in
-                         if case .unique = gift.gift {
-                             return true
-                         } else {
-@@ -2038,7 +2299,7 @@
-                     self.notificationsEnabled = cachedGifts.notificationsEnabled
-                     self.pushState()
-                 } else if case .loading = self.dataState {
+@@ -2041,1 +2302,1 @@
 -                    self.gifts = cachedGifts.gifts
 +                    self.gifts = correctedGifts
-                     self.count = cachedGifts.count
-                     self.notificationsEnabled = cachedGifts.notificationsEnabled
-                     self.pushState()
-@@ -2047,8 +2308,13 @@
-         }
-         
-         if isFiltered {
+@@ -2049,0 +2311,4 @@
 +            if let unfilteredDataStateBeforeLoad = self.unfilteredDataStateBeforeLoad {
 +                self.dataState = unfilteredDataStateBeforeLoad
 +                self.unfilteredDataStateBeforeLoad = nil
 +            }
-             self.filteredDataState = .loading
-         } else {
+@@ -2051,0 +2317,1 @@
 +            self.unfilteredDataStateBeforeLoad = self.dataState
-             self.dataState = .loading
-         }
-         if !reload {
-@@ -2089,6 +2355,9 @@
-                 }
-                 if !filter.contains(.unique) {
-                     flags |= (1 << 4)
+@@ -2091,0 +2358,3 @@
 +                }
 +                if filter.contains(.onTonSale) {
 +                    flags |= (1 << 12)
-                 }
-             }
-             return network.request(Api.functions.payments.getSavedStarGifts(flags: flags, peer: inputPeer, collectionId: collectionId, offset: initialNextOffset ?? "", limit: limit))
-@@ -2124,10 +2393,13 @@
-         }
-         
-         self.disposable.set((signal
+@@ -2127,2 +2396,2 @@
 -        |> deliverOn(self.queue)).start(next: { [weak self] (gifts, count, nextOffset, notificationsEnabled) in
 -            guard let self else {
 +        |> deliverOn(self.queue)).start(next: { [weak self] (receivedGifts, receivedCount, nextOffset, notificationsEnabled) in
 +            guard let self, self.loadGeneration == loadGeneration else {
-                 return
-             }
+@@ -2130,0 +2400,3 @@
 +            let gifts = self.applyingConfirmedGiftUpdates(to: receivedGifts, listedOnly: filter.contains(.onTonSale))
 +            self.confirmedGiftUpdatesDuringLoad.removeAll()
 +            let count = max(0, receivedCount - Int32(receivedGifts.count - gifts.count))
-             if isFiltered {
-                 if initialNextOffset == nil || reload {
-                     self.filteredGifts = gifts
-@@ -2139,6 +2411,7 @@
-                 self.filteredCount = updatedCount
-                 self.filteredDataState = .ready(canLoadMore: count != 0 && updatedCount > self.filteredGifts.count && nextOffset != nil, nextOffset: nextOffset)
-             } else {
+@@ -2141,0 +2414,1 @@
 +                self.unfilteredDataStateBeforeLoad = nil
-                 if initialNextOffset == nil || reload {
-                     self.gifts = gifts
-                     self.cacheDisposable.set(self.account.postbox.transaction { transaction in
-@@ -2360,6 +2633,18 @@
-         self.pushState()
-     }
-     
+@@ -2362,0 +2636,12 @@
 +    func deleteStarGift(reference: StarGiftReference) {
 +        self.actionDisposable.set(
 +            _internal_deleteStarGift(account: self.account, reference: reference).startStrict()
@@ -3188,13 +2923,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +        self.pushState()
 +    }
 +    
-     func transferStarGift(prepaid: Bool, reference: StarGiftReference, peerId: EnginePeer.Id) -> Signal<Never, TransferStarGiftError> {
-         if let count = self.count {
-             self.count = max(0, count - 1)
-@@ -2442,8 +2727,20 @@
-     }
-     
-     func removeStarGift(gift: TelegramCore.StarGift) {
+@@ -2445,2 +2730,14 @@
 -        self.gifts.removeAll(where: { $0.gift == gift })
 -        self.filteredGifts.removeAll(where: { $0.gift == gift })
 +        // A unique gift is found by its slug: the caller's copy may be a refreshed one (a changed price, a new
@@ -3211,24 +2940,12 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +        if let count = self.count {
 +            self.count = max(0, count - Int32(previousCount - self.gifts.count))
 +        }
-         self.pushState()
-     }
-     
-@@ -2499,7 +2796,9 @@
-     }
-     
-     func removeStarGifts(references: [StarGiftReference]) {
+@@ -2502,1 +2799,3 @@
 -        self.gifts.removeAll(where: { gift in
 +        // A gift matches by its reference or, for a `.slug` reference, by its slug: the caller (crafting) may
 +        // only know a gift by slug, or under another reference kind than the list's.
 +        let matches: (ProfileGiftsContext.State.StarGift) -> Bool = { gift in
-             if let reference = gift.reference, references.contains(reference) {
-                 return true
-             }
-@@ -2509,32 +2808,29 @@
-                 }
-             }
-             return false
+@@ -2512,1 +2811,12 @@
 -        })
 +        }
 +        // Both lists: with a filter or a sorting other than by date the screen shows `filteredGifts`.
@@ -3242,11 +2959,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +        if let filteredCount = self.filteredCount {
 +            self.filteredCount = max(Int32(self.filteredGifts.count), filteredCount - Int32(previousFilteredCount - self.filteredGifts.count))
 +        }
-         self.pushState()
-         
-         let peerId = self.peerId
-         let collectionId = self.collectionId
-         self.cacheDisposable.set(self.account.postbox.transaction { transaction in
+@@ -2518,20 +2828,6 @@
 -            var updatedGifts: [ProfileGiftsContext.State.StarGift] = []
 -            var updatedCount: Int32 = 0
 -            if let cachedGifts = transaction.retrieveItemCacheEntry(id: giftsEntryId(peerId: peerId, collectionId: collectionId))?.get(CachedProfileGifts.self) {
@@ -3273,13 +2986,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +            var updatedGifts = cachedGifts.gifts
 +            updatedGifts.removeAll(where: matches)
 +            let updatedCount = max(Int32(updatedGifts.count), cachedGifts.count - Int32(cachedGifts.gifts.count - updatedGifts.count))
-             if let entry = CodableEntry(CachedProfileGifts(gifts: updatedGifts, count: updatedCount, notificationsEnabled: nil)) {
-                 transaction.putItemCacheEntry(id: giftsEntryId(peerId: peerId, collectionId: collectionId), entry: entry)
-             }
-@@ -2610,6 +2906,109 @@
-         }
-     }
-     
+@@ -2612,0 +2909,103 @@
 +    private func applyingConfirmedGiftUpdates(to gifts: [ProfileGiftsContext.State.StarGift], listedOnly: Bool = false) -> [ProfileGiftsContext.State.StarGift] {
 +        guard !self.confirmedGiftUpdatesDuringLoad.isEmpty else { return gifts }
 +        return gifts.compactMap { item in
@@ -3383,13 +3090,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +        self.pushState()
 +    }
 +    
-     func updateStarGiftResellPrice(reference: StarGiftReference, price: CurrencyAmount?, id: Int64?) -> Signal<Never, UpdateStarGiftPriceError> {
-         return Signal { [weak self] subscriber in
-             guard let self else {
-@@ -2623,53 +3022,7 @@
-                 |> deliverOn(self.queue)).startStrict(error: { error in
-                     subscriber.putError(error)
-                 }, completed: {
+@@ -2626,47 +3025,1 @@
 -                    if let index = self.gifts.firstIndex(where: { gift in
 -                        if gift.reference == reference {
 -                            return true
@@ -3438,35 +3139,17 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 -                    
 -                    self.pushState()
 +                    self.applyStarGiftResellPrice(reference: reference, price: price, id: id)
-                     
-                     subscriber.putCompletion()
-                 })
-@@ -2744,6 +3097,8 @@
-         public static let displayed = Filters(rawValue: 1 << 4)
-         public static let hidden = Filters(rawValue: 1 << 5)
-         public static let peerColor = Filters(rawValue: 1 << 6)
+@@ -2746,0 +3100,2 @@
 +        /// Only gifts listed for TON on-chain (fixed sales included); not part of `All`, it narrows whatever else is set.
 +        public static let onTonSale = Filters(rawValue: 1 << 7)
-         
-         public static var All: Filters {
-             return [.unlimited, .limitedUpgradable, .limitedNonUpgradable, .unique, .displayed, .hidden]
-@@ -3170,6 +3525,12 @@
-         }
-     }
-     
+@@ -3172,0 +3528,6 @@
 +    public func deleteStarGift(reference: StarGiftReference) {
 +        self.impl.with { impl in
 +            impl.deleteStarGift(reference: reference)
 +        }
 +    }
 +    
-     public func buyStarGift(slug: String, peerId: EnginePeer.Id, price: CurrencyAmount? = nil, hideName: Bool = true, text: String? = nil, entities: [MessageTextEntity]? = nil) -> Signal<Never, BuyStarGiftError> {
-         return Signal { subscriber in
-             let disposable = MetaDisposable()
-@@ -3249,6 +3610,18 @@
-                 }))
-             }
-             return disposable
+@@ -3251,0 +3613,12 @@
 +        }
 +    }
 +    
@@ -3479,59 +3162,28 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +            } else {
 +                impl.updateUniqueGiftLocally(reference: reference, gift: gift, confirmed: false)
 +            }
-         }
-     }
-     
-@@ -4192,18 +4565,24 @@
-     private let account: Account
-     private let giftId: Int64
-     private let forCrafting: Bool
+@@ -4194,0 +4568,2 @@
 +    private let onchainFixedSalesOnly: Bool
 +    private let ownListingsExcluded: Bool
-     
-     private let disposable = MetaDisposable()
-     
-     private var sorting: ResaleGiftsContext.Sorting = .value
-     private var filterAttributes: [ResaleGiftsContext.Attribute] = []
+@@ -4200,1 +4575,1 @@
 -    private var starsOnly = false
 +    private var currencyFilter: ResaleGiftsContext.CurrencyFilter = []
-     
-     private var gifts: [StarGift] = []
-     private var attributes: [StarGift.UniqueGift.Attribute] = []
-     private var attributeCount: [ResaleGiftsContext.Attribute: Int32] = [:]
-     private var attributesHash: Int64?
-  
+@@ -4206,0 +4582,4 @@
 +    private var consumedOffsets = Set<String>()
 +    /// The lots bought or removed from this list. The server keeps returning a lot bought from the wallet until the
 +    /// network confirms the purchase, so a reload (a changed filter or sorting, the next page) would bring it back.
 +    private var removedSlugs = Set<String>()
-     private var count: Int32?
-     private var dataState: ResaleGiftsContext.State.DataState = .ready(canLoadMore: true, nextOffset: nil)
-         
-@@ -4217,12 +4596,18 @@
-         queue: Queue,
-         account: Account,
-         giftId: Int64,
+@@ -4220,1 +4599,4 @@
 -        forCrafting: Bool
 +        forCrafting: Bool,
 +        currencyFilter: ResaleGiftsContext.CurrencyFilter,
 +        onchainFixedSalesOnly: Bool,
 +        ownListingsExcluded: Bool
-     ) {
-         self.queue = queue
-         self.account = account
-         self.giftId = giftId
-         self.forCrafting = forCrafting
+@@ -4225,0 +4608,3 @@
 +        self.onchainFixedSalesOnly = onchainFixedSalesOnly
 +        self.ownListingsExcluded = ownListingsExcluded
 +        self.currencyFilter = currencyFilter.intersection(ResaleGiftsContext.CurrencyFilter.supported(forCrafting: forCrafting, onchainFixedSalesOnly: onchainFixedSalesOnly))
-         
-         self.loadMore()
-     }
-@@ -4234,29 +4619,37 @@
-     func reload() {
-         self.gifts = []
-         self.dataState = .ready(canLoadMore: true, nextOffset: nil)
+@@ -4237,4 +4622,4 @@
 -        self.loadMore(reload: true)
 -    }
 -    
@@ -3540,60 +3192,38 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +    }
 +
 +    func loadMore(skipLoadingUpdate: Bool = false) {
-         let giftId = self.giftId
-         let accountPeerId = self.account.peerId
-         let network = self.account.network
-         let postbox = self.account.postbox
-         let sorting = self.sorting
+@@ -4246,1 +4631,4 @@
 -        let starsOnly = self.starsOnly
 +        let currencyFilter = self.currencyFilter
 +        let forCrafting = self.forCrafting
 +        let onchainFixedSalesOnly = self.onchainFixedSalesOnly
 +        let ownListingsExcluded = self.ownListingsExcluded
-         let filterAttributes = self.filterAttributes
-         let currentAttributesHash = self.attributesHash
-         
-         let dataState = self.dataState
+@@ -4251,1 +4639,1 @@
 -        
 +
-         if case let .ready(true, initialNextOffset) = dataState {
+@@ -4252,0 +4641,5 @@
 +            if let initialNextOffset {
 +                self.consumedOffsets.insert(initialNextOffset)
 +            } else {
 +                self.consumedOffsets.removeAll()
 +            }
-             self.dataState = .loading
+@@ -4254,1 +4647,1 @@
 -            if !reload {
 +            if !skipLoadingUpdate {
-                 self.pushState()
-             }
-             
-             var flags: Int32 = 0
+@@ -4259,1 +4652,1 @@
 -            if self.forCrafting {
 +            if forCrafting {
-                 flags |= (1 << 4)
-             }
-             
-@@ -4269,9 +4662,7 @@
-                 flags |= (1 << 2)
-             }
-             
+@@ -4272,3 +4665,1 @@
 -            if starsOnly {
 -                flags |= (1 << 5)
 -            }
 +            flags |= currencyFilter.requestFlags(forCrafting: forCrafting)
-           
-             var apiAttributes: [Api.StarGiftAttributeId]?
-             if !filterAttributes.isEmpty {
-@@ -4339,9 +4730,38 @@
-                         
-                         var mappedGifts: [StarGift] = []
-                         for gift in gifts {
+@@ -4342,2 +4733,2 @@
 -                            if let mappedGift = StarGift(apiStarGift: gift), case let .unique(uniqueGift) = mappedGift, let resellAmount = uniqueGift.resellAmounts?.first, resellAmount.amount.value > 0 {
 -                                mappedGifts.append(mappedGift)
 +                            guard let mappedGift = StarGift(apiStarGift: gift), case let .unique(uniqueGift) = mappedGift else {
 +                                continue
-                             }
+@@ -4344,0 +4736,29 @@
 +                            if ownListingsExcluded {
 +                                // The user's own lots: listed from their profile (`owner`), from their wallet or
 +                                // from custody (`my_sale`), or an on-chain gift their profile shows.
@@ -3623,13 +3253,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +                                }
 +                            }
 +                            mappedGifts.append(mappedGift)
-                         }
- 
-                         return (mappedGifts, resultAttributes, attributeCount, attributesHash, count, nextOffset)
-@@ -4354,12 +4774,20 @@
-                 guard let self else {
-                     return 
-                 }
+@@ -4357,1 +4777,10 @@
 -                if initialNextOffset == nil || reload {
 +                var gifts = gifts
 +                if !self.removedSlugs.isEmpty {
@@ -3641,18 +3265,9 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +                    })
 +                }
 +                if initialNextOffset == nil {
-                     self.gifts = gifts
-                 } else {
-                     self.gifts.append(contentsOf: gifts)
-                 }
+@@ -4362,1 +4790,0 @@
 -                
-                 let updatedCount = max(Int32(self.gifts.count), count)
-                 self.count = updatedCount
-                 
-@@ -4369,9 +4797,14 @@
-                     self.attributesHash = attributesHash
-                 }
-                 
+@@ -4372,3 +4800,8 @@
 -                self.dataState = .ready(canLoadMore: count != 0 && updatedCount > self.gifts.count && nextOffset != nil, nextOffset: nextOffset)
 -            
 -                self.pushState()
@@ -3664,13 +3279,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +                } else {
 +                    self.pushState()
 +                }
-             }))
-         }
-     }
-@@ -4388,7 +4821,22 @@
-     }
-     
-     func removeStarGift(gift: TelegramCore.StarGift) {
+@@ -4391,1 +4824,16 @@
 -        self.gifts.removeAll(where: { $0 == gift })
 +        // A unique gift is found by its slug: the caller's copy may differ from the list's (a changed price).
 +        let previousCount = self.gifts.count
@@ -3688,63 +3297,32 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +        if let count = self.count {
 +            self.count = max(0, count - Int32(previousCount - self.gifts.count))
 +        }
-         self.pushState()
-     }
-     
-@@ -4403,14 +4851,17 @@
-         self.loadMore()
-     }
-     
+@@ -4406,2 +4854,3 @@
 -    func updateStarsOnly(_ starsOnly: Bool) {
 -        guard self.starsOnly != starsOnly else {
 +    func updateCurrencyFilter(_ filter: ResaleGiftsContext.CurrencyFilter) {
 +        let filter = filter.intersection(ResaleGiftsContext.CurrencyFilter.supported(forCrafting: self.forCrafting, onchainFixedSalesOnly: self.onchainFixedSalesOnly))
 +        guard self.currencyFilter != filter else {
-             return
-         }
+@@ -4410,1 +4859,5 @@
 -        self.starsOnly = starsOnly
 +        self.currencyFilter = filter
 +        self.attributesHash = nil
 +        self.attributeCount = [:]
 +        self.gifts = []
 +        self.count = nil
-         self.dataState = .ready(canLoadMore: true, nextOffset: nil)
+@@ -4412,2 +4864,0 @@
 -        self.pushState()
 -        
-         self.loadMore()
-     }
-     
-@@ -4422,6 +4873,9 @@
-             }
-             return false
-         }), case let .unique(uniqueGift) = gift {
+@@ -4424,0 +4876,3 @@
 +            if uniqueGift.flags.contains(.isOnchainSale) {
 +                return .fail(.generic)
 +            }
-             listingPrice = uniqueGift.resellAmounts?.first(where: { $0.currency == .stars })
-         }
-         
-@@ -4431,6 +4885,7 @@
-                 return
-             }
-             self.queue.async {
+@@ -4433,0 +4888,1 @@
 +                self.removedSlugs.insert(slug)
-                 if let count = self.count {
-                     self.count = max(0, count - 1)
-                 }
-@@ -4488,7 +4943,7 @@
-         let state = ResaleGiftsContext.State(
-             sorting: self.sorting,
-             filterAttributes: self.filterAttributes,
+@@ -4491,1 +4946,1 @@
 -            starsOnly: self.starsOnly,
 +            currencyFilter: self.currencyFilter,
-             gifts: self.gifts,
-             attributes: self.attributes,
-             attributeCount: self.attributeCount,
-@@ -4501,6 +4956,26 @@
- }
- 
- public final class ResaleGiftsContext {
+@@ -4503,0 +4959,20 @@
 +    public struct CurrencyFilter: OptionSet, Sendable {
 +        public let rawValue: Int32
 +
@@ -3765,54 +3343,30 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +        }
 +    }
 +
-     public enum Sorting: Equatable {
-         case date
-         case value
-@@ -4521,7 +4996,10 @@
-         
-         public var sorting: Sorting
-         public var filterAttributes: [Attribute]
+@@ -4524,1 +4999,4 @@
 -        public var starsOnly: Bool
 +        public var currencyFilter: CurrencyFilter
 +        public var starsOnly: Bool {
 +            return self.currencyFilter == .stars
 +        }
-         public var gifts: [StarGift]
-         public var attributes: [StarGift.UniqueGift.Attribute]
-         public var attributeCount: [Attribute: Int32]
-@@ -4548,16 +5026,23 @@
-     
-     public let forCrafting: Bool
-     
+@@ -4550,0 +5029,4 @@
 +    /// `currencyFilter` is the filter the first page loads with. `onchainFixedSalesOnly` leaves out the on-chain lots
 +    /// that are not fixed sales (Fragment listings), which can only be bought into the user's own wallet: a catalog
 +    /// of gifts for someone else sets it. `ownListingsExcluded` leaves out the user's own lots, which they cannot buy:
 +    /// that catalog sets it too, while the user's own catalog keeps them to be unlisted from there.
-     public init(
-         account: Account,
-         giftId: Int64,
+@@ -4554,1 +5036,4 @@
 -        forCrafting: Bool
 +        forCrafting: Bool,
 +        currencyFilter: ResaleGiftsContext.CurrencyFilter = [],
 +        onchainFixedSalesOnly: Bool = false,
 +        ownListingsExcluded: Bool = false
-     ) {
-         self.forCrafting = forCrafting
-         
-         let queue = self.queue
-         self.impl = QueueLocalObject(queue: queue, generate: {
+@@ -4560,1 +5045,1 @@
 -            return ResaleGiftsContextImpl(queue: queue, account: account, giftId: giftId, forCrafting: forCrafting)
 +            return ResaleGiftsContextImpl(queue: queue, account: account, giftId: giftId, forCrafting: forCrafting, currencyFilter: currencyFilter, onchainFixedSalesOnly: onchainFixedSalesOnly, ownListingsExcluded: ownListingsExcluded)
-         })
-     }
-     
-@@ -4579,9 +5064,15 @@
-         }
-     }
-     
+@@ -4582,1 +5067,1 @@
 -    public func updateStarsOnly(_ starsOnly: Bool) {
 +    public func updateCurrencyFilter(_ filter: CurrencyFilter) {
-         self.impl.with { impl in
+@@ -4584,1 +5069,7 @@
 -            impl.updateStarsOnly(starsOnly)
 +            impl.updateCurrencyFilter(filter)
 +        }
@@ -3821,17 +3375,11 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.s
 +    public func reload() {
 +        self.impl.with { impl in
 +            impl.reload()
-         }
-     }
-     
 
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/TelegramEngineWallet.swift b/submodules/TelegramCore/Sources/TelegramEngine/Wallet/TelegramEngineWallet.swift
 --- 
 +++ 
-@@ -42,6 +42,39 @@
-             return _internal_getExistingWaltBalance(account: self.account)
-         }
- 
+@@ -44,0 +45,33 @@
 +        public func getStakingInfo() -> Signal<WalletStakingInfo, WalletStakingError> {
 +            return _internal_getWalletStakingInfo(account: self.account)
 +        }
@@ -3865,17 +3413,11 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/TelegramEngin
 +            return _internal_prepareWalletUnstake(account: self.account, amount: amount, withdrawAll: withdrawAll)
 +        }
 +
-         public func getGaslessInfo() -> Signal<WalletGaslessInfo, WalletGetGaslessInfoError> {
-             return _internal_getWalletGaslessInfo(account: self.account)
-         }
 
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift b/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift
 --- 
 +++ 
-@@ -89,6 +89,195 @@
-     case address(String, domain: String?)
-     case onramp(address: String, domain: String?, providerName: String)
-     case unsupported
+@@ -91,0 +92,189 @@
 +}
 +
 +/// An on-chain operation on a collectible gift (`walletTransactionPeerOnchainGift`). Amounts are in nanograms.
@@ -4065,50 +3607,24 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift 
 +            try container.encode(refundAmount, forKey: .refundAmount)
 +        }
 +    }
- }
- 
- public struct WalletTransaction: Equatable, Sendable {
-@@ -103,8 +292,11 @@
-     public let peer: WalletTransactionPeer
-     public let comment: String?
-     public let commentEncrypted: Bool
+@@ -105,0 +295,1 @@
 +    public let suspectedSpam: Bool
-     public let txHash: String?
-     public let nft: WalletNftItem?
+@@ -107,0 +298,2 @@
 +    public let onchainGiftAction: WalletOnchainGiftAction?
 +    public let stakingAction: WalletStakingAction?
- 
-     public init(
-         incoming: Bool,
-@@ -118,8 +310,11 @@
-         peer: WalletTransactionPeer,
-         comment: String?,
-         commentEncrypted: Bool = false,
+@@ -120,0 +313,1 @@
 +        suspectedSpam: Bool = false,
-         txHash: String?,
+@@ -122,1 +315,3 @@
 -        nft: WalletNftItem? = nil
 +        nft: WalletNftItem? = nil,
 +        onchainGiftAction: WalletOnchainGiftAction? = nil,
 +        stakingAction: WalletStakingAction? = nil
-     ) {
-         self.incoming = incoming
-         self.gasless = gasless
-@@ -132,8 +327,11 @@
-         self.peer = peer
-         self.comment = comment
-         self.commentEncrypted = commentEncrypted
+@@ -134,0 +330,1 @@
 +        self.suspectedSpam = suspectedSpam
-         self.txHash = txHash
-         self.nft = nft
+@@ -136,0 +333,2 @@
 +        self.onchainGiftAction = onchainGiftAction
 +        self.stakingAction = stakingAction
-     }
- }
- 
-@@ -324,7 +522,14 @@
-             self = .address(peer.address, domain: peer.domain)
-         case let .walletTransactionPeerOnramp(peer):
-             self = .onramp(address: peer.address, domain: peer.domain, providerName: peer.providerName)
+@@ -327,1 +525,8 @@
 -        case .walletTransactionPeerUnsupported:
 +        case .walletTransactionPeerOnchainGift:
 +            // An offer stage names the other side of the deal; other on-chain gift operations run on Telegram's contracts.
@@ -4118,13 +3634,7 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift 
 +                self = .unsupported
 +            }
 +        case .walletTransactionPeerStaking, .walletTransactionPeerUnsupported:
-             self = .unsupported
-         case let .walletTransactionPeerUser(apiPeer):
-             let peerId = EnginePeer.Id(
-@@ -348,6 +553,56 @@
-             } else {
-                 self = .address(apiPeer.address, domain: apiPeer.domain)
-             }
+@@ -350,0 +556,50 @@
 +        }
 +    }
 +}
@@ -4175,15 +3685,9 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift 
 +                price: action.price,
 +                refundAmount: action.refundAmount
 +            )
-         }
-     }
- }
-@@ -368,14 +623,17 @@
-                 peer: WalletTransactionPeer(apiPeer: walletTransaction.peer, transaction: transaction),
-                 comment: walletTransaction.comment,
-                 commentEncrypted: (walletTransaction.flags & (1 << 6)) != 0,
+@@ -370,0 +626,1 @@
 +                suspectedSpam: (walletTransaction.flags & (1 << 8)) != 0,
-                 txHash: walletTransaction.txHash,
+@@ -372,7 +628,9 @@
 -                nft: walletTransaction.nft.map(WalletNftItem.init(apiItem:))
 -            )
 -        }
@@ -4200,9 +3704,6 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/Wallet.swift 
 +}
 +
 +func tonApiRequestError(_ error: MTRpcError) -> TonApiRequestError {
-     return TonApiRequestError(code: error.errorCode, description: error.errorDescription)
- }
- 
 
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/WalletStaking.swift b/submodules/TelegramCore/Sources/TelegramEngine/Wallet/WalletStaking.swift
 --- 
@@ -4417,103 +3918,45 @@ diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Wallet/WalletStaking
 diff --git a/submodules/TelegramPermissionsUI/Sources/PermissionContentNode.swift b/submodules/TelegramPermissionsUI/Sources/PermissionContentNode.swift
 --- 
 +++ 
-@@ -1,5 +1,4 @@
- import Foundation
+@@ -2,1 +1,0 @@
 -import LottieSettings
- import UIKit
- import Display
- import AsyncDisplayKit
-@@ -44,6 +43,10 @@
-     private let subtitleNode: ImmediateTextNode
-     private let textNode: ImmediateTextNode
-     private let actionButton = ComponentView<Empty>()
+@@ -46,0 +46,4 @@
 +    /// The second action (e.g. "Leave as regular group"), a tinted button under the main one; screens without it show the
 +    /// privacy policy link instead.
 +    private var secondaryButton: ComponentView<Empty>?
 +    private let secondaryButtonTitle: String?
-     private let footerNode: ImmediateTextNode
-     private let privacyPolicyButton: HighlightableButtonNode
-     
-@@ -69,6 +72,10 @@
-         self.title = title
-         self.text = text
-         self.buttonTitle = buttonTitle
+@@ -71,0 +75,4 @@
 +        self.secondaryButtonTitle = secondaryButtonTitle
 +        if secondaryButtonTitle != nil {
 +            self.secondaryButton = ComponentView()
 +        }
-         
-         self.iconNode = ASImageNode()
-         self.iconNode.isLayerBacked = true
-@@ -76,7 +83,7 @@
-         self.iconNode.displaysAsynchronously = false
-         
-         if case let .animation(animation) = icon {
+@@ -79,1 +86,1 @@
 -            self.animationNode = DefaultAnimatedStickerNodeImpl(lottieSettings: context.lottieRenderingSettings)
 +            self.animationNode = DefaultAnimatedStickerNodeImpl()
-             
-             self.animationNode?.setup(source: AnimatedStickerNodeLocalFileSource(name: animation), width: 320, height: 320, playbackMode: .once, mode: .direct(cachePathPrefix: nil))
-             self.animationNode?.visibility = true
-@@ -90,25 +97,28 @@
-         self.titleNode.isUserInteractionEnabled = false
-         self.titleNode.displaysAsynchronously = false
-         self.titleNode.isAccessibilityElement = true
+@@ -92,0 +100,1 @@
 +        self.titleNode.accessibilityTraits = .header
-         
-         self.subtitleNode = ImmediateTextNode()
-         self.subtitleNode.maximumNumberOfLines = 1
-         self.subtitleNode.textAlignment = .center
-         self.subtitleNode.isUserInteractionEnabled = false
-         self.subtitleNode.displaysAsynchronously = false
+@@ -99,1 +107,2 @@
 -        self.subtitleNode.isAccessibilityElement = true
 +        // Read only when there is a subtitle (set below); an empty one was an empty element.
 +        self.subtitleNode.isAccessibilityElement = false
-         
-         self.textNode = ImmediateTextNode()
-         self.textNode.maximumNumberOfLines = 0
-         self.textNode.displaysAsynchronously = false
-         self.textNode.isAccessibilityElement = true
+@@ -104,0 +114,1 @@
 +        self.textNode.accessibilityTraits = .staticText
-         self.textNode.lineSpacing = 0.1
-         
-         self.footerNode = ImmediateTextNode()
-         self.footerNode.textAlignment = .center
-         self.footerNode.maximumNumberOfLines = 0
-         self.footerNode.displaysAsynchronously = false
+@@ -111,1 +121,1 @@
 -        self.footerNode.isAccessibilityElement = true
 +        self.footerNode.isAccessibilityElement = false
-         
-         self.privacyPolicyButton = HighlightableButtonNode()
-         self.privacyPolicyButton.setTitle(secondaryButtonTitle ?? strings.Permissions_PrivacyPolicy, with: Font.regular(17.0), with: theme.list.itemAccentColor, for: .normal)
-@@ -129,17 +139,22 @@
-         let body = MarkdownAttributeSet(font: Font.regular(16.0), textColor: secondaryButtonTitle != nil ? theme.list.itemSecondaryTextColor : theme.list.itemPrimaryTextColor)
-         let link = MarkdownAttributeSet(font: Font.regular(16.0), textColor: theme.list.itemAccentColor, additionalAttributes: [TelegramTextAttributes.URL: ""])
-         self.textNode.attributedText = parseMarkdownIntoAttributedString(text.replacingOccurrences(of: "]", with: "]()"), attributes: MarkdownAttributes(body: body, bold: body, link: link, linkAttribute: { _ in nil }), textAlignment: secondaryText ? .natural : .center)
+@@ -132,2 +142,3 @@
 -        
 -        self.privacyPolicyButton.isHidden = openPrivacyPolicy == nil
 +        self.textNode.accessibilityLabel = self.textNode.attributedText?.string
 +        
 +        self.privacyPolicyButton.isHidden = openPrivacyPolicy == nil || secondaryButtonTitle != nil
-         
-         if let subtitle = subtitle {
-             self.subtitleNode.attributedText = NSAttributedString(string: subtitle, font: Font.regular(13.0), textColor: theme.list.freeTextColor, paragraphAlignment: .center)
-             self.subtitleNode.accessibilityLabel = subtitle
+@@ -137,0 +149,2 @@
 +            self.subtitleNode.isAccessibilityElement = true
 +            self.subtitleNode.accessibilityTraits = .staticText
-         }
-         
-         if let footerText = footerText {
-             self.footerNode.attributedText = NSAttributedString(string: footerText, font: Font.regular(13.0), textColor: theme.list.freeTextColor, paragraphAlignment: .center)
-             self.footerNode.accessibilityLabel = footerText
+@@ -142,0 +156,2 @@
 +            self.footerNode.isAccessibilityElement = true
 +            self.footerNode.accessibilityTraits = .staticText
-         }
-         
-         self.addSubnode(self.iconNode)
-@@ -225,7 +240,14 @@
-         let subtitleSize = self.subtitleNode.updateLayout(CGSize(width: smallerTextWidth, height: .greatestFiniteMagnitude))
-         let textSize = self.textNode.updateLayout(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
-         let buttonInset: CGFloat = 16.0
+@@ -228,1 +243,8 @@
 -        let buttonWidth = min(size.width, size.height) - buttonInset * 2.0 - insets.left - insets.right
 +        // With a second action the two buttons sit at the bottom, concentric with the screen's corners.
 +        let bottomButtonInsets = ContainerViewLayout.concentricInsets(bottomInset: insets.bottom, innerDiameter: 52.0, sideInset: 30.0)
@@ -4523,13 +3966,7 @@ diff --git a/submodules/TelegramPermissionsUI/Sources/PermissionContentNode.swif
 +        } else {
 +            buttonWidth = min(size.width, size.height) - buttonInset * 2.0 - insets.left - insets.right
 +        }
-         let buttonSize = self.actionButton.update(
-             transition: ComponentTransition(transition),
-             component: AnyComponent(ButtonComponent(
-@@ -253,6 +275,35 @@
-             containerSize: CGSize(width: buttonWidth, height: 52.0)
-         )
-         let buttonHeight = buttonSize.height
+@@ -255,0 +278,29 @@
 +        let secondaryButtonSpacing: CGFloat = 10.0
 +        var secondaryButtonSize = CGSize()
 +        if let secondaryButton = self.secondaryButton, let secondaryButtonTitle = self.secondaryButtonTitle {
@@ -4559,13 +3996,7 @@ diff --git a/submodules/TelegramPermissionsUI/Sources/PermissionContentNode.swif
 +                containerSize: CGSize(width: buttonWidth, height: 52.0)
 +            )
 +        }
-         let footerSize = self.footerNode.updateLayout(CGSize(width: smallerTextWidth, height: .greatestFiniteMagnitude))
-         let privacyButtonSize = self.privacyPolicyButton.measure(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
-         
-@@ -286,7 +337,14 @@
-             verticalOffset = availableHeight * 0.05
-         }
-         
+@@ -289,1 +340,8 @@
 -        let contentOrigin = insets.top + floor((size.height - insets.top - insets.bottom - contentHeight) / 2.0) - verticalOffset
 +        var contentOrigin = insets.top + floor((size.height - insets.top - insets.bottom - contentHeight) / 2.0) - verticalOffset
 +        if self.secondaryButton != nil {
@@ -4575,13 +4006,7 @@ diff --git a/submodules/TelegramPermissionsUI/Sources/PermissionContentNode.swif
 +            let topAreaHeight = size.height - insets.top - bottomButtonInsets.bottom - buttonsHeight - buttonSpacing
 +            contentOrigin = insets.top + max(0.0, floor((topAreaHeight - topContentHeight) / 2.0))
 +        }
-         let iconFrame = CGRect(origin: CGPoint(x: centeredX(imageSize.width), y: contentOrigin), size: imageSize)
-         let animationFrame = CGRect(origin: CGPoint(x: centeredX(imageSize.width), y: contentOrigin), size: imageSize)
-         let titleFrame = CGRect(origin: CGPoint(x: centeredX(titleSize.width), y: iconFrame.maxY + imageSpacing), size: titleSize)
-@@ -303,7 +361,12 @@
-         
-         let buttonFrame: CGRect
-         let privacyButtonFrame: CGRect
+@@ -306,1 +364,6 @@
 -        if self.textNode.textAlignment == .natural {
 +        var secondaryButtonFrame = CGRect()
 +        if self.secondaryButton != nil {
@@ -4589,13 +4014,7 @@ diff --git a/submodules/TelegramPermissionsUI/Sources/PermissionContentNode.swif
 +            buttonFrame = CGRect(origin: CGPoint(x: centeredX(buttonWidth), y: secondaryButtonFrame.minY - secondaryButtonSpacing - buttonHeight), size: CGSize(width: buttonWidth, height: buttonHeight))
 +            privacyButtonFrame = CGRect(origin: CGPoint(x: centeredX(privacyButtonSize.width), y: secondaryButtonFrame.minY), size: privacyButtonSize)
 +        } else if self.textNode.textAlignment == .natural {
-             buttonFrame = CGRect(origin: CGPoint(x: centeredX(buttonWidth), y: max(textFrame.maxY + buttonSpacing ,size.height - buttonHeight - insets.bottom - 70.0)), size: CGSize(width: buttonWidth, height: buttonHeight))
-             privacyButtonFrame = CGRect(origin: CGPoint(x: centeredX(privacyButtonSize.width), y: buttonFrame.maxY + 29.0), size: privacyButtonSize)
-         } else {
-@@ -328,6 +391,15 @@
-             buttonView.accessibilityTraits = [.button]
-             transition.updateFrame(view: buttonView, frame: buttonFrame)
-         }
+@@ -330,0 +394,9 @@
 +        if let secondaryButtonView = self.secondaryButton?.view {
 +            if secondaryButtonView.superview == nil {
 +                self.view.addSubview(secondaryButtonView)
@@ -4605,9 +4024,6 @@ diff --git a/submodules/TelegramPermissionsUI/Sources/PermissionContentNode.swif
 +            secondaryButtonView.accessibilityTraits = [.button]
 +            transition.updateFrame(view: secondaryButtonView, frame: secondaryButtonFrame)
 +        }
-         transition.updateFrame(node: self.footerNode, frame: footerFrame)
-         transition.updateFrame(node: self.privacyPolicyButton, frame: privacyButtonFrame)
-         
 
 diff --git a/submodules/TelegramUI/Components/AgentConnectScreen/Sources/AgentConnectScreen.swift b/submodules/TelegramUI/Components/AgentConnectScreen/Sources/AgentConnectScreen.swift
 --- 
@@ -9330,7 +8746,7 @@ diff --git a/submodules/TelegramUI/Components/Chat/ChatInputDictation/Sources/Ch
 diff --git a/submodules/TelegramUI/Components/Chat/ChatInputDictation/Sources/ChatInputDictationLiveCard.swift b/submodules/TelegramUI/Components/Chat/ChatInputDictation/Sources/ChatInputDictationLiveCard.swift
 --- 
 +++ 
-@@ -0,0 +1,2081 @@
+@@ -0,0 +1,1827 @@
 +import Foundation
 +import UIKit
 +import Display

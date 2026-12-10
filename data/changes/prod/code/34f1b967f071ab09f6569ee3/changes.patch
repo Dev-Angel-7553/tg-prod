@@ -1,57 +1,27 @@
 diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs b/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs
-@@ -48,6 +48,7 @@ public ReceivedGiftCell()
-         private TextBlock StarCount;
-         private Grid ResaleStarCountRoot;
-         private TextBlock ResaleStarCount;
+@@ -50,0 +51,1 @@
 +        private Border GramOnlyRoot;
-         private Ribbon Ribbon;
-         private LinearGradientBrush RibbonGradient;
-         private GradientStop RibbonTop;
-@@ -75,6 +76,7 @@ protected override void OnApplyTemplate()
-             Hidden = null;
-             ResaleStarCountRoot = null;
-             ResaleStarCount = null;
+@@ -77,0 +79,1 @@
 +            GramOnlyRoot = null;
- 
-             _pinnedShadow = null;
- 
-@@ -225,6 +227,7 @@ public void UpdateGift(IClientService clientService, ReceivedGift gift)
-                 }
- 
-                 ResaleStarCountRoot?.Visibility = Visibility.Collapsed;
+@@ -227,0 +230,1 @@
 +                GramOnlyRoot?.Visibility = Visibility.Collapsed;
-             }
-             else if (gift.Gift is SentGiftUpgraded upgraded)
-             {
-@@ -266,8 +269,7 @@ public void UpdateGift(IClientService clientService, ReceivedGift gift)
-                         Grid.SetRow(ResaleStarCountRoot, 0);
-                     }
- 
+@@ -269,2 +272,1 @@
 -                    ResaleStarCountRoot.Background = new SolidColorBrush(edgeColor.Darken());
 -                    UpdateResalePrice(upgraded.Gift);
 +                    UpdateResalePrice(upgraded.Gift, upgraded.Gift.OwnerId.IsUser(clientService.Options.MyId), new SolidColorBrush(edgeColor.Darken()));
-                 }
-                 else
-                 {
-@@ -277,16 +279,38 @@ public void UpdateGift(IClientService clientService, ReceivedGift gift)
-                     RibbonBottom.Color = edgeColor.Darken();
- 
-                     ResaleStarCountRoot?.Visibility = Visibility.Collapsed;
+@@ -279,0 +282,1 @@
 +                    GramOnlyRoot?.Visibility = Visibility.Collapsed;
-                 }
-             }
-         }
- 
+@@ -284,1 +287,1 @@
 -        private void UpdateResalePrice(UpgradedGift gift)
 +        private void UpdateResalePrice(UpgradedGift gift, bool owned, SolidColorBrush background)
-         {
+@@ -285,0 +289,3 @@
 +            var parameters = gift.ResaleParameters;
 +
 +            // Only its owner sees a Grams-only listing priced in Grams; buyers see the Stars price and the badge.
-             // The glyphs are drawn for Segoe UI's baseline, so they go inline rather than beside the text.
+@@ -287,1 +293,1 @@
 -            ResaleStarCount.Text = GiftHelper.IsResaleInGrams(gift)
 +            ResaleStarCount.Text = gift.UsesOnChainResale || parameters.GramOnly && owned
-                 ? Icons.Gram14 + " " + GiftHelper.FormatResaleGrams(gift, false)
+@@ -289,1 +295,19 @@
 -                : Icons.Star14 + " " + gift.ResaleParameters.StarCount.ToString("N0");
 +                : Icons.Star14 + " " + parameters.StarCount.ToString("N0");
 +
@@ -72,51 +42,23 @@ diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs b/Telegram/Control
 +            {
 +                GramOnlyRoot?.Visibility = Visibility.Collapsed;
 +            }
-         }
- 
-         public void UpdateGift(IClientService clientService, SentGiftUpgraded upgraded)
-@@ -321,6 +345,7 @@ public void UpdateGift(IClientService clientService, SentGiftUpgraded upgraded)
-             Ribbon.Visibility = Visibility.Collapsed;
- 
-             ResaleStarCountRoot?.Visibility = Visibility.Collapsed;
+@@ -323,0 +348,1 @@
 +            GramOnlyRoot?.Visibility = Visibility.Collapsed;
-         }
- 
- 
-@@ -358,6 +383,7 @@ public void UpdateGift(IClientService clientService, EmojiStatusTypeUpgradedGift
-             Ribbon.Visibility = Visibility.Collapsed;
- 
-             ResaleStarCountRoot?.Visibility = Visibility.Collapsed;
+@@ -360,0 +386,1 @@
 +            GramOnlyRoot?.Visibility = Visibility.Collapsed;
-         }
- 
-         public void UpdateGift(IClientService clientService, GiftForResale gift)
-@@ -382,8 +408,7 @@ public void UpdateGift(IClientService clientService, GiftForResale gift)
-             var edgeColor = gift.Gift.Backdrop.Colors.EdgeColor.ToColor();
- 
-             LoadResaleStarCount();
+@@ -385,2 +411,1 @@
 -            ResaleStarCountRoot.Background = new SolidColorBrush(edgeColor.Darken());
 -            UpdateResalePrice(gift.Gift);
 +            UpdateResalePrice(gift.Gift, false, new SolidColorBrush(edgeColor.Darken()));
- 
-             Ribbon.Visibility = Visibility.Visible;
-             Ribbon.Text = string.Format("#{0:N0}", gift.Gift.Number);
-@@ -417,10 +442,14 @@ public void UpdateGift(IClientService clientService, ReceivedGift gift, bool tra
-             var centerColor = upgraded.Gift.Backdrop.Colors.CenterColor.ToColor();
-             var edgeColor = upgraded.Gift.Backdrop.Colors.EdgeColor.ToColor();
- 
+@@ -419,0 +445,2 @@
 +            var background = new SolidColorBrush(edgeColor.Darken());
 +
-             LoadResaleStarCount();
+@@ -421,1 +448,1 @@
 -            ResaleStarCountRoot.Background = new SolidColorBrush(edgeColor.Darken());
 +            ResaleStarCountRoot.Background = background;
-             ResaleStarCount.Text = Strings.Gift2TransferMine;
- 
+@@ -423,0 +451,2 @@
 +            UpdateGramOnly(upgraded.Gift, background);
 +
-             Ribbon.Visibility = Visibility.Visible;
-             Ribbon.Text = string.Format("#{0:N0}", upgraded.Gift.Number);
- 
 diff --git a/Telegram/Themes/ScrollViewer_themeresources.xaml b/Telegram/Themes/ScrollViewer_themeresources.xaml
 @@ -0,0 +1,243 @@
 +﻿<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -363,30 +305,13 @@ diff --git a/Telegram/Themes/ScrollViewer_themeresources.xaml b/Telegram/Themes/
 +    </Style>
 +</ResourceDictionary>
 diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs
-@@ -9,6 +9,7 @@
- using System;
- using System.Collections.Generic;
- using System.Linq;
+@@ -11,0 +12,1 @@
 +using System.Numerics;
- using System.Threading.Tasks;
- using Telegram.Collections;
- using Telegram.Common;
-@@ -17,9 +18,11 @@
- using Telegram.Controls.Media;
- using Telegram.Navigation.Services;
- using Telegram.Services;
+@@ -19,0 +21,1 @@
 +using Telegram.Services.Wallet;
- using Telegram.Streams;
- using Telegram.Td;
- using Telegram.Td.Api;
+@@ -22,0 +25,1 @@
 +using Telegram.Views.Grams;
- using Windows.UI.Xaml;
- using Windows.UI.Xaml.Controls;
- using Windows.UI.Xaml.Controls.Primitives;
-@@ -30,7 +33,12 @@ namespace Telegram.Views.Stars.Popups
-     public interface IResoldGiftsPopup
-     {
-         void UpdateAttributes();
+@@ -33,1 +36,6 @@
 -        void UpdateItems(GiftsForResale gifts, bool updateFilters);
 +
 +        /// <summary>
@@ -394,13 +319,7 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +        /// without attributes, the only one that carries the counts of every value.
 +        /// </summary>
 +        void UpdateItems(ResoldGiftsCollection sender, GiftsForResale gifts, bool updateFilters);
- 
-         ResourceDictionary Resources { get; }
-     }
-@@ -93,6 +101,13 @@ public partial class ResoldGiftFilterManager
- 
-         private MenuFlyout _flyout;
-         private IList<long> _prev;
+@@ -95,0 +104,7 @@
 +        private string _query;
 +
 +        // Several values are often picked at once, so a toggle leaves the menu open.
@@ -408,21 +327,11 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +
 +        private const long SelectAllId = -1;
 +        private const long EmptyId = -2;
- 
-         public ResoldGiftFilterManager(IClientService clientService, IResoldGiftsPopup popup, Microsoft.UI.Xaml.Controls.DropDownButton sender, IEnumerable<UpgradedGiftModelCount> models)
-             : this(clientService, popup, sender, models.Select(x => new ResoldGiftFilter(x)))
-@@ -118,12 +133,28 @@ public ResoldGiftFilterManager(IClientService clientService, IResoldGiftsPopup p
-             _popup = popup;
-             _sender = sender;
- 
+@@ -121,1 +136,2 @@
 -            _items = items.ToList();
 +            // The values listed most first. OrderByDescending is stable, so ties keep the server's order.
 +            _items = items.OrderByDescending(x => x.TotalCount).ToList();
- 
-             _map = _items.ToDictionary(x => x.Id);
-             _selected = _map.Keys.ToHashSet();
-         }
- 
+@@ -126,0 +143,15 @@
 +        public bool HasFilter => _selected.Count < _items.Count;
 +
 +        /// <summary>
@@ -438,49 +347,24 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            UpdateContent();
 +        }
 +
-         public void ShowAt()
-         {
-             // TODO: MenuFlyout isn't a great choice because it's not virtualized
-@@ -157,7 +188,9 @@ void handler(object sender, RoutedEventArgs e)
-             }
- 
-             _flyout = flyout;
+@@ -159,0 +191,1 @@
 +            _query = null;
- 
+@@ -160,0 +193,1 @@
 +            flyout.Closing += Flyout_Closing;
-             flyout.Closed += Flyout_Closed;
-             flyout.ShowAt(_sender, FlyoutPlacementMode.Bottom);
-         }
-@@ -184,9 +217,11 @@ private MenuFlyoutItemBase PopulateFlyout(MenuFlyout flyout, string query, bool
- 
-             if (_selected.Count < _items.Count)
-             {
+@@ -187,1 +220,1 @@
 -                next.Add(-1);
 +                next.Add(SelectAllId);
-             }
- 
+@@ -189,0 +223,2 @@
 +            var found = false;
 +
-             foreach (var item in _items)
-             {
-                 if (query != null && !ClientEx.SearchByPrefix(item.Name, query))
-@@ -195,6 +230,12 @@ private MenuFlyoutItemBase PopulateFlyout(MenuFlyout flyout, string query, bool
-                 }
- 
-                 next.Add(item.Id);
+@@ -197,0 +233,6 @@
 +                found = true;
 +            }
 +
 +            if (!found)
 +            {
 +                next.Add(EmptyId);
-             }
- 
-             var prev = (update ? _prev : null) ?? Array.Empty<long>();
-@@ -204,7 +245,16 @@ private MenuFlyoutItemBase PopulateFlyout(MenuFlyout flyout, string query, bool
-             {
-                 if (diff.State == DiffState.Add)
-                 {
+@@ -207,1 +248,10 @@
 -                    if (diff.NewValue == -1)
 +                    if (diff.NewValue == EmptyId)
 +                    {
@@ -492,13 +376,7 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +                        flyout.Items.Insert(diff.NewIndex, empty);
 +                    }
 +                    else if (diff.NewValue == SelectAllId)
-                     {
-                         var toggle = new ToggleMenuFlyoutItem();
-                         toggle.Text = Strings.SelectAll;
-@@ -263,9 +313,26 @@ private MenuFlyoutItemBase PopulateFlyout(MenuFlyout flyout, string query, bool
-             return hook;
-         }
- 
+@@ -265,0 +316,10 @@
 +        private void Flyout_Closing(FlyoutBase sender, FlyoutBaseClosingEventArgs args)
 +        {
 +            // A menu item runs its command before it closes the menu, so the flag is set by now.
@@ -509,23 +387,16 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            }
 +        }
 +
-         private void Flyout_Closed(object sender, object e)
-         {
+@@ -267,0 +328,6 @@
 +            if (sender is MenuFlyout flyout)
 +            {
 +                flyout.Closing -= Flyout_Closing;
 +                flyout.Closed -= Flyout_Closed;
 +            }
 +
-             _flyout = null;
+@@ -268,0 +335,1 @@
 +            _keepOpen = false;
-         }
- 
-         private void Search_TextChanged(object sender, TextChangedEventArgs e)
-@@ -275,14 +342,11 @@ private void Search_TextChanged(object sender, TextChangedEventArgs e)
-                 return;
-             }
- 
+@@ -278,8 +345,5 @@
 -            if (string.IsNullOrWhiteSpace(search.Text))
 -            {
 -                PopulateFlyout(_flyout, null, true);
@@ -539,25 +410,13 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +                : search.Text;
 +
 +            PopulateFlyout(_flyout, _query, true);
-         }
- 
-         private void SelectItem(long id)
-@@ -309,9 +373,8 @@ private void SelectItem(long id)
-             }
- 
-             _popup.UpdateAttributes();
+@@ -312,3 +376,2 @@
 -            _sender.Content = _selected.Count < _items.Count
 -                ? Locale.Declension(PluralStringKey(), _selected.Count)
 -                : DefaultString();
 +            UpdateContent();
 +            UpdateFlyout();
-         }
- 
-         private void SelectAll()
-@@ -322,7 +385,47 @@ private void SelectAll()
-             }
- 
-             _popup.UpdateAttributes();
+@@ -325,1 +388,41 @@
 -            _sender.Content = DefaultString();
 +            UpdateContent();
 +            UpdateFlyout();
@@ -600,51 +459,35 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +                UpgradedGiftAttributeIdSymbol => Strings.Gift2ResaleFiltersSymbolEmpty,
 +                _ => null
 +            };
-         }
- 
-         private string PluralStringKey()
-@@ -365,6 +468,10 @@ public sealed partial class GiftResaleCurrencies
-         private bool _forGrams;
-         private bool _forFragment;
- 
+@@ -367,0 +471,4 @@
 +        private readonly bool _defaultStars;
 +        private readonly bool _defaultGrams;
 +        private readonly bool _defaultFragment;
 +
-         private GiftResaleCurrencies()
-         {
-             IsCrafting = true;
-@@ -375,22 +482,61 @@ public GiftResaleCurrencies(IClientService clientService, MessageSender receiver
-             var options = clientService.Options;
- 
-             IsStarsAvailable = options.ShowGiftResaleStarFilter;
+@@ -378,1 +485,3 @@
 -            IsGramsAvailable = options.ShowGiftResaleGramFilter;
 +
 +            // Without the wallet the Grams listings, mostly sold on-chain, could not be paid for.
 +            IsGramsAvailable = options.ShowGiftResaleGramFilter && options.CanUseTonWallet;
- 
-             // A Fragment listing is paid from the wallet and can only be bought for oneself.
-             IsFragmentAvailable = options.CanBuyOnChainGifts && options.CanUseTonWallet && (receiverId == null || receiverId.IsUser(options.MyId));
- 
+@@ -383,3 +492,3 @@
 -            _forStars = IsStarsAvailable && options.SelectGiftResaleStarFilterByDefault;
 -            _forGrams = IsGramsAvailable && options.SelectGiftResaleGramFilterByDefault;
 -            _forFragment = IsFragmentAvailable;
 +            _defaultStars = IsStarsAvailable && options.SelectGiftResaleStarFilterByDefault;
 +            _defaultGrams = IsGramsAvailable && options.SelectGiftResaleGramFilterByDefault;
 +            _defaultFragment = IsFragmentAvailable;
- 
+@@ -387,1 +496,1 @@
 -            if (!_forStars && !_forGrams && !_forFragment)
 +            if (!_defaultStars && !_defaultGrams && !_defaultFragment)
-             {
+@@ -389,2 +498,2 @@
 -                _forStars = IsStarsAvailable;
 -                _forGrams = IsGramsAvailable;
 +                _defaultStars = IsStarsAvailable;
 +                _defaultGrams = IsGramsAvailable;
-             }
+@@ -391,0 +501,2 @@
 +
 +            Reset();
-         }
- 
+@@ -393,0 +505,35 @@
 +        /// <summary>
 +        /// Back to what the market opens with.
 +        /// </summary>
@@ -680,29 +523,11 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +
 +        public int AvailableCount => (IsStarsAvailable ? 1 : 0) + (IsGramsAvailable ? 1 : 0) + (IsFragmentAvailable ? 1 : 0);
 +
-         /// <summary>
-         /// Listings that can be crafted with, whatever they are sold for.
-         /// </summary>
-@@ -487,6 +633,7 @@ public partial class ResoldGiftsCollection : IncrementalCollection<GiftForResale
-         private readonly bool _forStars;
-         private readonly bool _forGrams;
-         private readonly bool _forFragment;
+@@ -489,0 +636,1 @@
 +        private readonly bool _hasSource;
- 
-         private string _nextOffset = string.Empty;
- 
-@@ -502,6 +649,7 @@ public ResoldGiftsCollection(IClientService clientService, IResoldGiftsPopup pop
-             _forStars = currencies.ForStars;
-             _forGrams = currencies.ForGrams;
-             _forFragment = currencies.ForFragment;
+@@ -504,0 +652,1 @@
 +            _hasSource = currencies.HasSource;
-         }
- 
-         public ResoldGiftsCollection(IClientService clientService, IResoldGiftsPopup popup, long giftId, GiftResaleCurrencies currencies)
-@@ -514,6 +662,14 @@ protected override async Task<IncrementalLoadResult> OnLoadMoreItemsAsync(uint c
-             var totalCount = 0u;
-             var hasMoreItems = false;
- 
+@@ -516,0 +665,8 @@
 +            if (!_hasSource)
 +            {
 +                _popup.UpdateItems(this, new GiftsForResale(0, Array.Empty<GiftForResale>(), Array.Empty<UpgradedGiftModelCount>(), Array.Empty<UpgradedGiftSymbolCount>(), Array.Empty<UpgradedGiftBackdropCount>(), string.Empty), _attributes.Empty());
@@ -711,42 +536,20 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +
 +            var firstPage = _nextOffset.Length == 0;
 +
-             var response = await _clientService.SendAsync(new SearchGiftsForResale(_giftId, _order, _forCrafting, _forStars, _forGrams, _forFragment, _attributes, _nextOffset, 24));
-             if (response is GiftsForResale gifts)
-             {
-@@ -523,7 +679,7 @@ protected override async Task<IncrementalLoadResult> OnLoadMoreItemsAsync(uint c
-                     totalCount++;
-                 }
- 
+@@ -526,1 +682,1 @@
 -                _popup.UpdateItems(gifts, _attributes.Empty());
 +                _popup.UpdateItems(this, gifts, firstPage && _attributes.Empty());
- 
-                 _nextOffset = gifts.NextOffset;
-                 hasMoreItems = gifts.NextOffset.Length > 0;
-@@ -544,6 +700,8 @@ public sealed partial class ResoldGiftsPopup : ModalPopup, IResoldGiftsPopup
-     {
-         private readonly IClientService _clientService;
-         private readonly INavigationService _navigationService;
+@@ -546,0 +703,2 @@
 +        private readonly IEventAggregator _aggregator;
 +        private readonly IWalletService _wallet;
- 
-         private readonly long _giftId;
-         private readonly int _resaleCount;
-@@ -552,120 +710,187 @@ public sealed partial class ResoldGiftsPopup : ModalPopup, IResoldGiftsPopup
-         private readonly GiftResaleCurrencies _currencies;
- 
-         private ResoldGiftsCollection _gifts;
+@@ -554,0 +713,2 @@
 +        private int _totalCount;
 +        private bool _loading = true;
- 
-         private ResoldGiftFilterManager _models;
-         private ResoldGiftFilterManager _backdrops;
-         private ResoldGiftFilterManager _symbols;
- 
+@@ -559,0 +720,3 @@
 +        private MenuFlyout _orderFlyout;
 +        private bool _keepOrderFlyoutOpen;
 +
-         public ResoldGiftsPopup(IClientService clientService, INavigationService navigationService, AvailableGift gift, MessageSender receiverId)
+@@ -560,0 +724,10 @@
 +            : this(clientService, navigationService, gift.Gift.Id, gift.Title, gift.ResaleCount, receiverId)
 +        {
 +        }
@@ -757,24 +560,20 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +        }
 +
 +        private ResoldGiftsPopup(IClientService clientService, INavigationService navigationService, long giftId, string title, int resaleCount, MessageSender receiverId)
-         {
-             InitializeComponent();
- 
-             _clientService = clientService;
-             _navigationService = navigationService;
+@@ -565,0 +739,2 @@
 +            _aggregator = navigationService.Session.Resolve<IEventAggregator>();
 +            _wallet = navigationService.Session.Resolve<IWalletService>();
- 
+@@ -567,2 +742,2 @@
 -            _giftId = gift.Gift.Id;
 -            _resaleCount = gift.ResaleCount;
 +            _giftId = giftId;
 +            _resaleCount = resaleCount;
-             _receiverId = receiverId;
+@@ -569,0 +745,4 @@
 +            _totalCount = resaleCount;
 +
 +            Title = title;
 +            UpdateSubtitle();
- 
+@@ -571,2 +750,5 @@
 -            Title = gift.Title;
 -            Subtitle.Text = Locale.Declension(Strings.R.Gift2ResaleCount, gift.ResaleCount);
 +            OrderIcon.Text = Icons.DollarArrowUp16;
@@ -782,15 +581,13 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            ModelButton.Content = Strings.Gift2ResaleFilterModel;
 +            BackdropButton.Content = Strings.Gift2ResaleFilterBackdrop;
 +            SymbolButton.Content = Strings.Gift2ResaleFilterSymbol;
- 
-             _currencies = new GiftResaleCurrencies(clientService, receiverId);
+@@ -575,1 +757,1 @@
 -            _gifts = new ResoldGiftsCollection(clientService, this, gift.Gift.Id, _currencies);
 +            _gifts = new ResoldGiftsCollection(clientService, this, giftId, _currencies);
-             ScrollingHost.ItemsSource = _gifts;
-             UpdateStarsOnly();
+@@ -577,0 +760,2 @@
 +            UpdateFiltersRoot();
 +            UpdateBalance();
- 
+@@ -579,9 +763,14 @@
 -            if (_resaleCount >= 18)
 -            {
 -                OrderIcon.Text = Icons.DollarArrowUp16;
@@ -814,35 +611,34 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            // The wallet holds its balance only once something restored it, and the Grams line
 +            // counts it.
 +            if (_clientService.Options.CanUseTonWallet)
-             {
+@@ -589,1 +778,1 @@
 -                FiltersRoot.Visibility = Visibility.Collapsed;
 +                RestoreWalletAsync();
-             }
+@@ -590,0 +780,1 @@
 +        }
- 
+@@ -592,1 +782,5 @@
 -            Opened += OnOpened;
 +        protected override void OnUnloaded()
 +        {
 +            _aggregator.Unsubscribe(this);
 +
 +            base.OnUnloaded();
-         }
- 
+@@ -595,1 +789,1 @@
 -        public ResoldGiftsPopup(IClientService clientService, INavigationService navigationService, UpgradedGift gift, UpgradedGiftValueInfo valueInfo, MessageSender receiverId)
 +        private async void RestoreWalletAsync()
-         {
+@@ -597,1 +791,3 @@
 -            InitializeComponent();
 +            await _wallet.RestoreAsync();
 +            UpdateBalance();
 +        }
- 
+@@ -599,2 +795,4 @@
 -            _clientService = clientService;
 -            _navigationService = navigationService;
 +        private void Handle(UpdateOwnedStarCount update)
 +        {
 +            this.BeginOnUIThread(UpdateBalance);
 +        }
- 
+@@ -602,3 +800,4 @@
 -            _giftId = gift.RegularGiftId;
 -            _resaleCount = valueInfo.TelegramListedGiftCount;
 -            _receiverId = receiverId;
@@ -850,14 +646,14 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +        {
 +            this.BeginOnUIThread(UpdateBalance);
 +        }
- 
+@@ -606,2 +805,4 @@
 -            Title = gift.Title;
 -            Subtitle.Text = Locale.Declension(Strings.R.Gift2ResaleCount, valueInfo.TelegramListedGiftCount);
 +        private void Handle(UpdateWalletState update)
 +        {
 +            this.BeginOnUIThread(UpdateBalance);
 +        }
- 
+@@ -609,4 +810,4 @@
 -            _currencies = new GiftResaleCurrencies(clientService, receiverId);
 -            _gifts = new ResoldGiftsCollection(clientService, this, gift.RegularGiftId, _currencies);
 -            ScrollingHost.ItemsSource = _gifts;
@@ -866,31 +662,30 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +        {
 +            ShowHideSkeleton();
 +        }
- 
+@@ -614,1 +815,3 @@
 -            if (valueInfo.TelegramListedGiftCount >= 18)
 +        public void UpdateItems(ResoldGiftsCollection sender, GiftsForResale gifts, bool updateFilters)
 +        {
 +            if (sender != _gifts)
-             {
+@@ -616,5 +819,1 @@
 -                OrderIcon.Text = Icons.DollarArrowUp16;
 -                OrderText.Text = Strings.ResellGiftFilterSortPriceShort;
 -                ModelButton.Content = Strings.Gift2ResaleFilterModel;
 -                BackdropButton.Content = Strings.Gift2ResaleFilterBackdrop;
 -                SymbolButton.Content = Strings.Gift2ResaleFilterSymbol;
 +                return;
-             }
+@@ -622,1 +821,4 @@
 -            else
 +
 +            // Replaced even when empty: a source that was just picked can have no listings, and the
 +            // counts of the one before must not stay.
 +            if (updateFilters)
-             {
+@@ -624,1 +826,3 @@
 -                FiltersRoot.Visibility = Visibility.Collapsed;
 +                _models = new ResoldGiftFilterManager(_clientService, this, ModelButton, gifts.Models);
 +                _backdrops = new ResoldGiftFilterManager(_clientService, this, BackdropButton, gifts.Backdrops);
 +                _symbols = new ResoldGiftFilterManager(_clientService, this, SymbolButton, gifts.Symbols);
-             }
- 
+@@ -627,1 +831,6 @@
 -            Opened += OnOpened;
 +            _loading = false;
 +            _totalCount = gifts.TotalCount;
@@ -898,17 +693,15 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            UpdateSubtitle();
 +            UpdateFiltersRoot();
 +            UpdateEmptyState();
-         }
- 
+@@ -630,1 +839,1 @@
 -        private void OnOpened(ModalPopup sender, ModalPopupOpenedEventArgs args)
 +        private void UpdateSubtitle()
-         {
+@@ -632,1 +841,3 @@
 -            ShowHideSkeleton();
 +            Subtitle.Text = _totalCount > 0
 +                ? Locale.Declension(Strings.R.Gift2ResaleCount, _totalCount)
 +                : Strings.Gift2ResaleNoCount;
-         }
- 
+@@ -635,1 +846,6 @@
 -        public void UpdateItems(GiftsForResale gifts, bool updateFilters)
 +        /// <summary>
 +        /// Shown from 12 listings on, and always while the filters are the only way to listings the
@@ -916,10 +709,10 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +        /// once shown.
 +        /// </summary>
 +        private void UpdateFiltersRoot()
-         {
+@@ -637,1 +853,1 @@
 -            if (updateFilters)
 +            if (_totalCount > 12 || _currencies.IsFragmentAvailable || _currencies.HasSourceOffByDefault)
-             {
+@@ -639,4 +855,11 @@
 -                if (gifts.Models.Count > 0)
 -                {
 -                    _models = new ResoldGiftFilterManager(_clientService, this, ModelButton, gifts.Models);
@@ -935,13 +728,13 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +                FiltersRoot.Visibility = Visibility.Collapsed;
 +            }
 +        }
- 
+@@ -644,4 +867,1 @@
 -                if (gifts.Backdrops.Count > 0)
 -                {
 -                    _backdrops = new ResoldGiftFilterManager(_clientService, this, BackdropButton, gifts.Backdrops);
 -                }
 +        private bool HasAttributeFilters => _models?.HasFilter == true || _backdrops?.HasFilter == true || _symbols?.HasFilter == true;
- 
+@@ -649,5 +869,11 @@
 -                if (gifts.Symbols.Count > 0)
 -                {
 -                    _symbols = new ResoldGiftFilterManager(_clientService, this, SymbolButton, gifts.Symbols);
@@ -958,69 +751,38 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            ClearFiltersRoot.Visibility = HasAttributeFilters && (_loading || _totalCount > 0)
 +                ? Visibility.Visible
 +                : Visibility.Collapsed;
- 
+@@ -655,1 +880,0 @@
 -            Subtitle.Text = Locale.Declension(Strings.R.Gift2ResaleCount, gifts.TotalCount);
-             ShowHideSkeleton();
-         }
- 
-         private bool _skeletonCollapsed = true;
- 
-         private void ShowHideSkeleton()
-         {
+@@ -663,1 +888,1 @@
 -            if (_skeletonCollapsed && _gifts.Count == 0)
 +            if (_skeletonCollapsed && _loading && _gifts.Count == 0)
-             {
-                 _skeletonCollapsed = false;
-                 ShowSkeleton();
-             }
+@@ -668,1 +893,1 @@
 -            else if (_skeletonCollapsed is false && _gifts.Count > 0)
 +            else if (_skeletonCollapsed is false && (_gifts.Count > 0 || !_loading))
-             {
-                 _skeletonCollapsed = true;
-                 VisualUtilities.HideSkeleton(ScrollingHost);
-@@ -705,14 +930,17 @@ private async void OnItemClick(object sender, ItemClickEventArgs e)
-                 }
- 
-                 // A gift bought for someone else is sent, and the list is done with; one bought
+@@ -708,2 +933,2 @@
 -                // for yourself only leaves the list.
 -                if (_receiverId != null)
 +                // for yourself only leaves the list, and the count with it.
 +                if (_receiverId != null && !_receiverId.IsUser(_clientService.Options.MyId))
-                 {
-                     Hide(ModalPopupResult.Primary);
-                 }
+@@ -713,1 +938,1 @@
 -                else
 +                else if (_gifts.Remove(gift))
-                 {
+@@ -715,1 +940,4 @@
 -                    _gifts.Remove(gift);
 +                    _totalCount = Math.Max(0, _totalCount - 1);
 +
 +                    UpdateSubtitle();
 +                    UpdateEmptyState();
-                 }
-             }
-         }
-@@ -738,7 +966,8 @@ private void Order_Click(object sender, RoutedEventArgs e)
-             flyout.CreateFlyoutItem(UpdateOrder, new GiftForResaleOrderPriceChangeDate(), Strings.ResellGiftFilterSortDate, Icons.CalendarArrowUp);
-             flyout.CreateFlyoutItem(UpdateOrder, new GiftForResaleOrderNumber(), Strings.ResellGiftFilterSortNumber, Icons.NumberSymbolArrowUp);
- 
+@@ -741,1 +969,2 @@
 -            if (_currencies.IsGramsAvailable || _currencies.IsStarsAvailable || _currencies.IsFragmentAvailable)
 +            // A single option shown can't be unticked, so there is nothing to choose.
 +            if (_currencies.AvailableCount > 1)
-             {
-                 flyout.CreateFlyoutSeparator();
- 
-@@ -747,9 +976,35 @@ private void Order_Click(object sender, RoutedEventArgs e)
-                 CreateCurrencyItem(flyout, GiftResaleCurrency.Fragment, Strings.GiftResaleFilterFromFragment);
-             }
- 
+@@ -749,0 +979,4 @@
 +            _orderFlyout = flyout;
 +
 +            flyout.Closing += OrderFlyout_Closing;
 +            flyout.Closed += OrderFlyout_Closed;
-             flyout.ShowAt(OrderButton, FlyoutPlacementMode.Bottom);
-         }
- 
+@@ -752,0 +986,22 @@
 +        private void OrderFlyout_Closing(FlyoutBase sender, FlyoutBaseClosingEventArgs args)
 +        {
 +            // Several options are often picked at once: a toggle leaves the menu open, an order closes it.
@@ -1043,20 +805,10 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            _keepOrderFlyoutOpen = false;
 +        }
 +
-         private void CreateCurrencyItem(MenuFlyout flyout, GiftResaleCurrency currency, string text)
-         {
-             if (!_currencies.IsAvailable(currency))
-@@ -768,11 +1023,25 @@ private void CreateCurrencyItem(MenuFlyout flyout, GiftResaleCurrency currency,
- 
-         private void ToggleCurrency(GiftResaleCurrency currency)
-         {
+@@ -770,0 +1026,2 @@
 +            _keepOrderFlyoutOpen = _orderFlyout != null;
 +
-             if (_currencies.Toggle(currency))
-             {
-                 UpdateItems(_gifts.Order, GetAttributes());
-                 UpdateStarsOnly();
-             }
+@@ -775,0 +1033,12 @@
 +
 +            // The toggle flips itself on click, the last ticked one included, which stays ticked.
 +            if (_orderFlyout != null)
@@ -1069,13 +821,7 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +                    }
 +                }
 +            }
-         }
- 
-         private void UpdateStarsOnly()
-@@ -828,30 +1097,154 @@ private void Symbol_Click(object sender, RoutedEventArgs e)
-             _symbols?.ShowAt();
-         }
- 
+@@ -830,0 +1100,34 @@
 +        private void ClearFilters_Click(object sender, RoutedEventArgs e)
 +        {
 +            ResetAttributes();
@@ -1110,31 +856,20 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            _symbols?.Reset();
 +        }
 +
-         public void UpdateAttributes()
-         {
-             UpdateItems(_gifts.Order, GetAttributes());
-         }
- 
-         public void UpdateItems(GiftForResaleOrder order, Vector<UpgradedGiftAttributeId> attributes)
-         {
+@@ -837,0 +1141,1 @@
 +            _loading = true;
-             _gifts = new ResoldGiftsCollection(_clientService, this, _giftId, order, attributes, _currencies);
-             ScrollingHost.ItemsSource = _gifts;
+@@ -840,1 +1144,1 @@
 -            ShowHideSkeleton();
 +            UpdateEmptyState();
-         }
- 
-         private Vector<UpgradedGiftAttributeId> GetAttributes()
-         {
+@@ -845,1 +1149,3 @@
 -            if (_models == null || _backdrops == null || _symbols == null)
 +            var attributes = new MutableVector<UpgradedGiftAttributeId>();
 +
 +            if (_models != null)
-             {
+@@ -847,1 +1153,1 @@
 -                return Array.Empty<UpgradedGiftAttributeId>();
 +                attributes.AddRange(_models.GetAttributes());
-             }
- 
+@@ -850,3 +1156,9 @@
 -            var attributes = new MutableVector<UpgradedGiftAttributeId>(_models.GetAttributes());
 -            attributes.AddRange(_backdrops.GetAttributes());
 -            attributes.AddRange(_symbols.GetAttributes());
@@ -1147,9 +882,7 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +            {
 +                attributes.AddRange(_symbols.GetAttributes());
 +            }
- 
-             return attributes;
-         }
+@@ -855,0 +1168,81 @@
 +
 +        #region Balance
 +
@@ -1231,5 +964,3 @@ diff --git a/Telegram/Views/Stars/Popups/ResoldGiftsPopup.xaml.cs b/Telegram/Vie
 +        }
 +
 +        #endregion
-     }
- }

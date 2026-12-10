@@ -1,30 +1,15 @@
 diff --git a/premiumbot.html b/premiumbot.html
-@@ -41,9 +41,9 @@
- <script src="/js/premiumbot-lottie.js?6"></script>
- <script src="/js/premiumbot-3d.js?11"></script>
- <script src="/js/premiumbot-fx.js?9"></script>
+@@ -44,1 +44,1 @@
 -<script src="/js/premiumbot.js?17"></script>
 +<script src="/js/premiumbot.js?18"></script>
- 
+@@ -46,1 +46,1 @@
 -    <script>ajInit({"version":504,"apiUrl":"\/api?hash=xieworld_vf2","unauth":true,"state":{"authPage":true}});</script>
 +    <script>ajInit({"version":505,"apiUrl":"\/api?hash=xieworld_vf2","unauth":true,"state":{"authPage":true}});</script>
-     <script id="aj_script">TWebApp.init('/premiumbot')
- </script>
-     <script>Aj.pageLoaded();</script>
 diff --git a/premiumbot.js b/premiumbot.js
-@@ -572,6 +572,8 @@ window.PremiumApp = window.PremiumApp || (function() {
- 
-   var curAllowsToWritePM = null;
-   var writeAccessPromise = false;
+@@ -574,0 +575,2 @@
 +  var writeAccessTimer = 0;
 +  var WRITE_ACCESS_TIMEOUT_MS = 60000;
- 
-   function getAllowsToWritePM() {
-     if (curAllowsToWritePM === null) {
-@@ -583,6 +585,15 @@ window.PremiumApp = window.PremiumApp || (function() {
-     return curAllowsToWritePM;
-   }
- 
+@@ -585,0 +588,9 @@
 +  function finishWriteAccess(resolve, granted) {
 +    if (writeAccessTimer) {
 +      clearTimeout(writeAccessTimer);
@@ -34,18 +19,10 @@ diff --git a/premiumbot.js b/premiumbot.js
 +    resolve(!!granted);
 +  }
 +
-   function requestToWritePM() {
-     var app = webApp();
-     if (!app || getAllowsToWritePM()) {
-@@ -591,17 +602,23 @@ window.PremiumApp = window.PremiumApp || (function() {
-     if (writeAccessPromise) {
-       return writeAccessPromise;
-     }
+@@ -594,1 +605,1 @@
 -    if (!app.requestWriteAccess) {
 +    if (!app.isVersionAtLeast('6.9') || typeof app.requestWriteAccess !== 'function') {
-       return Promise.resolve(false);
-     }
-     writeAccessPromise = new Promise(function(resolve) {
+@@ -598,7 +609,13 @@
 -      app.requestWriteAccess(function(granted) {
 -        writeAccessPromise = false;
 -        if (granted) {
@@ -66,40 +43,26 @@ diff --git a/premiumbot.js b/premiumbot.js
 +      } catch (error) {
 +        finishWriteAccess(resolve, false);
 +      }
-     });
-     return writeAccessPromise;
-   }
-@@ -611,20 +628,27 @@ window.PremiumApp = window.PremiumApp || (function() {
-     if (!app || !url) {
-       return;
-     }
+@@ -613,0 +631,6 @@
 +    var flow = resultFlow || inferResultFlow();
 +    if (!app.isVersionAtLeast('6.1') || unanswered[url]) {
 +      logInvoice(flow, 'open');
 +      app.openTelegramLink(url);
 +      return;
 +    }
-     if (!getAllowsToWritePM()) {
+@@ -614,0 +638,5 @@
 +      if (!app.isVersionAtLeast('6.9') || typeof app.requestWriteAccess !== 'function') {
 +        logInvoice(flow, 'open');
 +        app.openTelegramLink(url);
 +        return;
 +      }
-       requestToWritePM().then(function(granted) {
-         if (granted) {
-           openInvoice(url, resultFlow, button);
+@@ -617,0 +646,2 @@
 +        } else if (!invoiceFallback(button)) {
 +          showBanner(scriptText('pm-required'));
-         }
-       });
-       return;
-     }
+@@ -622,6 +651,0 @@
 -    var flow = resultFlow || inferResultFlow();
 -    if (!app.isVersionAtLeast('6.1') || unanswered[url]) {
 -      logInvoice(flow, 'open');
 -      app.openTelegramLink(url);
 -      return;
 -    }
-     if (invoice) {
-       if (invoice.url === url) {
-         return;

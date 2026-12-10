@@ -1,7 +1,7 @@
 diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml b/Telegram/Controls/Cells/ReceivedGiftCell.xaml
 --- 
 +++ 
-@@ -1,230 +1,239 @@
+@@ -1,52 +1,150 @@
 -﻿<UserControl x:Class="Telegram.Controls.Cells.ReceivedGiftCell"
 -             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 -             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -204,7 +204,7 @@ diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml b/Telegram/Controls/C
 +
 +                        <!--<Viewbox Height="37"
 +                                 Margin="0,-10,0,0"
-                                  VerticalAlignment="Top"
+@@ -54,177 +152,88 @@
 -                                 Margin="4" />
 -
 -        <Border x:Name="Shadow"
@@ -474,13 +474,10 @@ diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml b/Telegram/Controls/C
 diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs b/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs
 --- 
 +++ 
-@@ -18,15 +18,137 @@
- 
- namespace Telegram.Controls.Cells
- {
+@@ -21,1 +21,1 @@
 -    public sealed partial class ReceivedGiftCell : UserControl
 +    public sealed partial class ReceivedGiftCell : Control
-     {
+@@ -22,0 +23,8 @@
 +        private IClientService _clientService;
 +        private object _gift;
 +        private bool _transfer;
@@ -489,8 +486,7 @@ diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs b/Telegram/Control
 +
 +        private GlyphShadow _pinnedShadow;
 +
-         public ReceivedGiftCell()
-         {
+@@ -25,1 +33,110 @@
 -            InitializeComponent();
 +            DefaultStyleKey = typeof(ReceivedGiftCell);
 +        }
@@ -602,205 +598,95 @@ diff --git a/Telegram/Controls/Cells/ReceivedGiftCell.xaml.cs b/Telegram/Control
 +        {
 +            Pinned.Visibility = Visibility.Collapsed;
 +            _pinnedShadow?.Hide();
-         }
- 
-         public void UpdateGift(IClientService clientService, ReceivedGift gift)
-         {
+@@ -29,0 +147,5 @@
 +            if (Defer(clientService, gift))
 +            {
 +                return;
 +            }
 +
-             StarCountRoot.Visibility = Visibility.Collapsed;
- 
-             if (gift.IsSaved)
-@@ -41,7 +163,7 @@
-             }
-             else
-             {
+@@ -44,1 +166,1 @@
 -                FindName(nameof(Hidden));
 +                Hidden ??= GetTemplateChild(nameof(Hidden)) as Border;
-                 Hidden.Visibility = Visibility.Visible;
- 
-                 if (Animated.DominantColor == null)
-@@ -57,15 +179,12 @@
-                 if (gift.IsPinned)
-                 {
-                     Photo.Visibility = Visibility.Collapsed;
+@@ -60,4 +182,1 @@
 -                    Pinned.Visibility = Visibility.Visible;
 -                    Pinned.RequestedTheme = ElementTheme.Default;
 -
 -                    VisualUtilities.DropShadow(Pinned, target: Shadow);
 +                    ShowPinned(ElementTheme.Default);
-                 }
-                 else
-                 {
-                     Photo.Visibility = Visibility.Visible;
+@@ -68,1 +187,1 @@
 -                    Pinned.Visibility = Visibility.Collapsed;
 +                    HidePinned();
- 
-                     if (gift.IsPrivate)
-                     {
-@@ -116,14 +235,11 @@
- 
-                 if (gift.IsPinned)
-                 {
+@@ -119,4 +238,1 @@
 -                    Pinned.Visibility = Visibility.Visible;
 -                    Pinned.RequestedTheme = ElementTheme.Dark;
 -
 -                    VisualUtilities.DropShadow(Pinned, target: Shadow);
 +                    ShowPinned(ElementTheme.Dark);
-                 }
-                 else
-                 {
+@@ -126,1 +242,1 @@
 -                    Pinned.Visibility = Visibility.Collapsed;
 +                    HidePinned();
-                 }
- 
-                 Photo.Visibility = Visibility.Collapsed;
-@@ -146,7 +262,7 @@
-                     }
-                     else
-                     {
+@@ -149,1 +265,1 @@
 -                        FindName(nameof(ResaleStarCountRoot));
 +                        LoadResaleStarCount();
-                         Grid.SetRow(ResaleStarCountRoot, 0);
-                     }
- 
-@@ -175,6 +291,11 @@
- 
-         public void UpdateGift(IClientService clientService, SentGiftUpgraded upgraded)
-         {
+@@ -177,0 +294,5 @@
 +            if (Defer(clientService, upgraded))
 +            {
 +                return;
 +            }
 +
-             StarCountRoot.Visibility = Visibility.Collapsed;
- 
-             if (Hidden != null)
-@@ -190,7 +311,7 @@
- 
-             Pattern.Update(clientService, upgraded.Gift);
- 
+@@ -193,1 +314,1 @@
 -            Pinned.Visibility = Visibility.Collapsed;
 +            HidePinned();
- 
-             Photo.Visibility = Visibility.Collapsed;
-             Pattern.Visibility = Visibility.Visible;
-@@ -205,6 +326,11 @@
- 
-         public void UpdateGift(IClientService clientService, EmojiStatusTypeUpgradedGift upgraded)
-         {
+@@ -207,0 +329,5 @@
 +            if (Defer(clientService, upgraded))
 +            {
 +                return;
 +            }
 +
-             StarCountRoot.Visibility = Visibility.Collapsed;
- 
-             if (Hidden != null)
-@@ -222,7 +348,7 @@
- 
-             Pattern.Update(source, centerColor, edgeColor, symbolColor);
- 
+@@ -225,1 +351,1 @@
 -            Pinned.Visibility = Visibility.Collapsed;
 +            HidePinned();
- 
-             Photo.Visibility = Visibility.Collapsed;
-             Pattern.Visibility = Visibility.Visible;
-@@ -236,11 +362,16 @@
- 
-         public void UpdateGift(IClientService clientService, GiftForResale gift)
-         {
+@@ -238,0 +365,5 @@
 +            if (Defer(clientService, gift))
 +            {
 +                return;
 +            }
 +
-             StarCountRoot.Visibility = Visibility.Collapsed;
- 
-             Pattern.Update(clientService, gift.Gift);
- 
+@@ -243,1 +374,1 @@
 -            Pinned.Visibility = Visibility.Collapsed;
 +            HidePinned();
- 
-             Photo.Visibility = Visibility.Collapsed;
-             Pattern.Visibility = Visibility.Visible;
-@@ -250,7 +381,7 @@
-             var centerColor = gift.Gift.Backdrop.Colors.CenterColor.ToColor();
-             var edgeColor = gift.Gift.Backdrop.Colors.EdgeColor.ToColor();
- 
+@@ -253,1 +384,1 @@
 -            FindName(nameof(ResaleStarCountRoot));
 +            LoadResaleStarCount();
-             ResaleStarCountRoot.Background = new SolidColorBrush(edgeColor.Darken());
-             UpdateResalePrice(gift.Gift);
- 
-@@ -263,7 +394,7 @@
- 
-         public void UpdateGift(IClientService clientService, ReceivedGift gift, bool transfer)
-         {
+@@ -266,1 +397,1 @@
 -            if (gift.Gift is not SentGiftUpgraded upgraded)
 +            if (Defer(clientService, gift, transfer: true) || gift.Gift is not SentGiftUpgraded upgraded)
-             {
-                 return;
-             }
-@@ -272,7 +403,7 @@
- 
-             Pattern.Update(clientService, upgraded.Gift);
- 
+@@ -275,1 +406,1 @@
 -            Pinned.Visibility = Visibility.Collapsed;
 +            HidePinned();
- 
-             // The picker shows this beside available gifts, whose marks a container may still carry.
-             PremiumRoot?.Visibility = Visibility.Collapsed;
-@@ -286,7 +417,7 @@
-             var centerColor = upgraded.Gift.Backdrop.Colors.CenterColor.ToColor();
-             var edgeColor = upgraded.Gift.Backdrop.Colors.EdgeColor.ToColor();
- 
+@@ -289,1 +420,1 @@
 -            FindName(nameof(ResaleStarCountRoot));
 +            LoadResaleStarCount();
-             ResaleStarCountRoot.Background = new SolidColorBrush(edgeColor.Darken());
-             ResaleStarCount.Text = Strings.Gift2TransferMine;
- 
-@@ -313,8 +444,13 @@
-         /// <param name="upgrade">The price includes the upgrade: the receiver takes this gift only unique.</param>
-         public void UpdateGift(IClientService clientService, AvailableGift gift, bool resale, bool upgrade)
-         {
+@@ -315,0 +447,5 @@
 +            if (Defer(clientService, gift, resale: resale, upgrade: upgrade))
 +            {
 +                return;
 +            }
 +
-             Photo.Visibility = Visibility.Collapsed;
+@@ -317,1 +453,1 @@
 -            Pinned.Visibility = Visibility.Collapsed;
 +            HidePinned();
- 
-             StarCountParticles.Source = new ParticlesImageSource(Color.FromArgb(0x80, 0xE8, 0xAB, 0x02), Native.ParticlesType.Premium);
-             Animated.Source = new DelayedFileSource(clientService, gift.Gift.Sticker);
-@@ -326,7 +462,7 @@
-             // Gold marks what isn't for everyone right now: Premium gifts and running auctions.
-             if (!listed && (gift.Gift.IsPremium || auction != null && !soldOut))
-             {
+@@ -329,1 +465,1 @@
 -                FindName(nameof(PremiumRoot));
 +                PremiumRoot ??= GetTemplateChild(nameof(PremiumRoot)) as Border;
-                 PremiumRoot.Visibility = Visibility.Visible;
-             }
-             else
-@@ -336,7 +472,7 @@
- 
-             if (!listed && gift.Gift.NextSendDate > clientService.UnixTime)
-             {
+@@ -339,1 +475,1 @@
 -                FindName(nameof(Locked));
 +                Locked ??= GetTemplateChild(nameof(Locked)) as TextBlock;
-                 Locked.Visibility = Visibility.Visible;
-             }
-             else
 
 diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.xaml b/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.xaml
 --- 
 +++ 
-@@ -1,174 +1,174 @@
+@@ -1,13 +1,6 @@
 -﻿<messages:MessageService x:Class="Telegram.Controls.Messages.Service.MessageTonWalletTransferContent"
 -                         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 -                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -820,7 +706,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +                    xmlns:messages="using:Telegram.Controls.Messages"
 +                    xmlns:controls="using:Telegram.Controls"
 +                    xmlns:graphics="using:Telegram.Native.Graphics">
- 
+@@ -15,35 +8,28 @@
 -    <Button.Template>
 -        <ControlTemplate TargetType="Button">
 -            <Grid>
@@ -884,7 +770,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +                                                             HyperlinkFontWeight="SemiBold"
 +                                                             Padding="0,0,0,4" />
 +                            </Button>
- 
+@@ -51,11 +37,11 @@
 -        <Grid x:Name="Card"
 -              Width="202">
 -            <Grid.RowDefinitions>
@@ -907,7 +793,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +                                        CornerRadius="12"
 +                                        Margin="0,4,0,0"
 +                                        Grid.RowSpan="2" />
- 
+@@ -63,21 +49,21 @@
 -            <Border x:Name="CommentRoot"
 -                    x:Load="False"
 -                    Background="{ThemeResource MessageServiceBackgroundBrush}"
@@ -950,7 +836,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +                                                                 HyperlinkFontWeight="SemiBold"
 +                                                                 Padding="0,0,0,4" />
 +                                </Border>
- 
+@@ -85,25 +71,25 @@
 -            <Grid x:Name="Pattern"
 -                  Margin="4,8,4,4"
 -                  Padding="8,8,8,4"
@@ -1001,7 +887,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +                                                           Width="36"
 +                                                           Height="36"
 +                                                           Canvas.ZIndex="1" />
- 
+@@ -111,16 +97,16 @@
 -                <TextBlock x:Name="Amount"
 -                           TextWrapping="NoWrap"
 -                           VerticalAlignment="Center"
@@ -1034,7 +920,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +                                        <Run Text="GRAM"
 +                                             Foreground="#6DDCFF" />
 +                                    </TextBlock>
- 
+@@ -128,18 +114,19 @@
 -                <TextBlock x:Name="Domain"
 -                           TextAlignment="Center"
 -                           TextTrimming="CharacterEllipsis"
@@ -1072,7 +958,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +                                                   FontSize="10" />
 +                                    </Grid>
 +                                </Grid>
- 
+@@ -147,14 +134,14 @@
 -            <controls:Ribbon x:Name="Ribbon"
 -                             HorizontalAlignment="Right"
 -                             VerticalAlignment="Top"
@@ -1101,7 +987,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +                                        </LinearGradientBrush>
 +                                    </controls:Ribbon.Background>
 +                                </controls:Ribbon>
- 
+@@ -162,13 +149,26 @@
 -            <!-- Where the clock is drawn while the transfer is being sent: over the ribbon, which
 -                 it turns into once it has been. Its own element because the ribbon's child visual
 -                 is its text. -->
@@ -1145,19 +1031,10 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.xaml.cs b/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.xaml.cs
 --- 
 +++ 
-@@ -18,6 +18,8 @@
- using Windows.UI;
- using Windows.UI.Composition;
- using Windows.UI.Xaml;
+@@ -20,0 +21,2 @@
 +using Windows.UI.Xaml.Controls;
 +using Windows.UI.Xaml.Documents;
- using Windows.UI.Xaml.Hosting;
- using Windows.UI.Xaml.Media;
- 
-@@ -27,7 +29,49 @@
-     {
-         public MessageTonWalletTransferContent()
-         {
+@@ -30,1 +32,43 @@
 -            InitializeComponent();
 +            DefaultStyleKey = typeof(MessageTonWalletTransferContent);
 +            Click += Service_Click;
@@ -1202,13 +1079,7 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +            ClockHost = GetTemplateChild(nameof(ClockHost)) as Border;
 +
 +            Header.Click += Service_Click;
- 
-             var sheen = new WalletCardSheen();
-             if (sheen.Update(new Windows.Foundation.Size(50, 50)))
-@@ -39,9 +83,15 @@
-                 };
-             }
- 
+@@ -42,3 +86,9 @@
 -            VisualUtilities.DropShadow(Address, radius: 0, opacity: 1.0f,
 -                target: AddressShadow, color: Colors.White, offset: new Vector3(1, 0, 0));
 -        }
@@ -1221,48 +1092,24 @@ diff --git a/Telegram/Controls/Messages/Service/MessageTonWalletTransferContent.
 +        #endregion
 +
 +        private TextShadow _addressShadow;
- 
-         private readonly Color _ribbonFailedTop = Color.FromArgb(0xFF, 0xFF, 0x5B, 0x54);
-         private readonly Color _ribbonFailedBottom = Color.FromArgb(0xFF, 0xED, 0x1D, 0x27);
-@@ -82,6 +132,7 @@
-             }
- 
-             Address.Text = builder.ToString();
+@@ -84,0 +135,1 @@
 +            _addressShadow.Update(Address);
- 
-             if (message.ClientService.TryGetUser(transfer.SenderUserId, out User user))
-             {
-@@ -117,7 +168,8 @@
- 
-             if (CommentRoot == null)
-             {
+@@ -120,1 +171,2 @@
 -                FindName(nameof(CommentRoot));
 +                CommentRoot = GetTemplateChild(nameof(CommentRoot)) as Border;
 +                Comment = GetTemplateChild(nameof(Comment)) as FormattedTextBlock;
-                 Comment.TextEntityClick += OnTextEntityClick;
-             }
- 
-@@ -150,7 +202,11 @@
-             base.Recycle();
- 
-             WalletTransferFlight.BindMessage(this, 0);
+@@ -153,1 +205,5 @@
 -            Diamond.IsPaused = false;
 +
 +            if (Diamond != null)
 +            {
 +                Diamond.IsPaused = false;
 +            }
- 
-             _awaited = null;
-             _ribbonRequested = false;
 
 diff --git a/Telegram/ViewModels/Settings/SettingsPrivacyAndSecurityViewModel.cs b/Telegram/ViewModels/Settings/SettingsPrivacyAndSecurityViewModel.cs
 --- 
 +++ 
-@@ -27,6 +27,13 @@
- 
- namespace Telegram.ViewModels.Settings
- {
+@@ -29,0 +30,7 @@
 +    public enum SettingState
 +    {
 +        Unknown,
@@ -1270,241 +1117,97 @@ diff --git a/Telegram/ViewModels/Settings/SettingsPrivacyAndSecurityViewModel.cs
 +        Off
 +    }
 +
-     public partial class SettingsPrivacyAndSecurityViewModel : MultiViewModelBase, IHandle
-     {
-         private readonly IPasscodeService _passcodeService;
-@@ -124,7 +131,7 @@
-                 {
-                     BeginOnUIThread(() =>
-                     {
+@@ -127,1 +134,1 @@
 -                        HasPassword = passwordState.HasPassword;
 +                        HasPassword = passwordState.HasPassword ? SettingState.On : SettingState.Off;
-                         HasEmailAddress = passwordState.LoginEmailAddressPattern.Length > 0;
-                         EmailAddressPattern = UpdateEmailAddressPattern(passwordState.LoginEmailAddressPattern);
-                     });
-@@ -135,7 +142,7 @@
-             {
-                 if (result is Passkeys passkeys)
-                 {
+@@ -138,1 +145,1 @@
 -                    BeginOnUIThread(() => HasPasskeys = passkeys.PasskeysValue.Count > 0);
 +                    BeginOnUIThread(() => HasPasskeys = passkeys.PasskeysValue.Count > 0 ? SettingState.On : SettingState.Off);
-                 }
-             });
- 
-@@ -155,7 +162,7 @@
-                 });
-             }
- 
+@@ -158,1 +165,1 @@
 -            HasPasscode = _passcodeService.IsEnabled;
 +            HasPasscode = _passcodeService.IsEnabled ? SettingState.On : SettingState.Off;
-             return Task.CompletedTask;
-         }
- 
-@@ -218,22 +225,22 @@
-             new SettingsOptionItem<int>(730, Locale.Declension(Strings.R.Months, 24))
-         };
- 
+@@ -221,1 +228,1 @@
 -        private int _blockedUsers;
 +        private int _blockedUsers = -1;
-         public int BlockedUsers
-         {
-             get => _blockedUsers;
-             set => Set(ref _blockedUsers, value);
-         }
- 
+@@ -228,2 +235,2 @@
 -        private bool _hasPasskeys;
 -        public bool HasPasskeys
 +        private SettingState _hasPasskeys;
 +        public SettingState HasPasskeys
-         {
-             get => _hasPasskeys;
-             set => Set(ref _hasPasskeys, value);
-         }
- 
+@@ -235,2 +242,2 @@
 -        private bool _hasPassword;
 -        public bool HasPassword
 +        private SettingState _hasPassword;
 +        public SettingState HasPassword
-         {
-             get => _hasPassword;
-             set => Set(ref _hasPassword, value);
-@@ -273,14 +280,14 @@
-             return pattern.AsFormattedText();
-         }
- 
+@@ -276,2 +283,2 @@
 -        private bool _hasPasscode;
 -        public bool HasPasscode
 +        private SettingState _hasPasscode;
 +        public SettingState HasPasscode
-         {
-             get => _hasPasscode;
-             set => Set(ref _hasPasscode, value);
-         }
- 
+@@ -283,1 +290,1 @@
 -        private int _defaultTtl;
 +        private int _defaultTtl = -1;
-         public int DefaultTtl
-         {
-             get => _defaultTtl;
-@@ -345,7 +352,7 @@
-             if (!value)
-             {
-                 var confirm = await ShowPopupAsync(Strings.SuggestContactsAlert, Strings.AppName, Strings.MuteDisable, Strings.Cancel);
+@@ -348,1 +355,1 @@
 -                if (confirm != ContentDialogResult.Primary)
 +                if (confirm != ModalPopupResult.Primary)
-                 {
-                     RaisePropertyChanged(nameof(IsContactsSuggestEnabled));
-                     return;
-@@ -362,7 +369,7 @@
- 
-         public async void Passkeys()
-         {
+@@ -365,1 +372,1 @@
 -            if (HasPasskeys)
 +            if (HasPasskeys is SettingState.On)
-             {
-                 NavigationService.Navigate(typeof(SettingsPasskeysPage));
-             }
-@@ -375,12 +382,12 @@
-                 }
- 
-                 var confirm = await ShowPopupAsync(new SettingsPasskeysIntroPopup());
+@@ -378,1 +385,1 @@
 -                if (confirm == ContentDialogResult.Primary)
 +                if (confirm == ModalPopupResult.Primary)
-                 {
-                     var response = await PasskeyManager.AddLoginAsync(Window, ClientService);
-                     if (response is Passkey passkey)
-                     {
+@@ -383,1 +390,1 @@
 -                        HasPasskeys = true;
 +                        HasPasskeys = SettingState.On;
-                         NavigationService.Navigate(typeof(SettingsPasskeysPage));
-                         ShowToast(string.Format("**{0}**\n{1}", Strings.PasskeyAddedTitle, string.Format(Strings.PasskeyAddedText, passkey.Name)));
-                     }
-@@ -403,7 +410,7 @@
-                     var popup = new SettingsPasswordConfirmPopup(ClientService, passwordState);
- 
-                     var confirm = await ShowPopupAsync(popup);
+@@ -406,1 +413,1 @@
 -                    if (confirm == ContentDialogResult.Primary && !string.IsNullOrEmpty(popup.Password))
 +                    if (confirm == ModalPopupResult.Primary && !string.IsNullOrEmpty(popup.Password))
-                     {
-                         NavigationService.Navigate(typeof(SettingsPasswordPage), popup.Password);
-                     }
-@@ -411,7 +418,7 @@
-                     {
-                         var emailCode = new SettingsPasswordEmailCodePopup(ClientService, popup.RecoveryEmailAddressCodeInfo, SettingsPasswordEmailCodeType.Recovery);
- 
+@@ -414,1 +421,1 @@
 -                        if (ContentDialogResult.Primary == await ShowPopupAsync(emailCode))
 +                        if (ModalPopupResult.Primary == await ShowPopupAsync(emailCode))
-                         {
-                             ShowPopup(new SettingsPasswordDonePopup());
-                         }
-@@ -421,7 +428,7 @@
-                 {
-                     var emailCode = new SettingsPasswordEmailCodePopup(ClientService, passwordState.RecoveryEmailAddressCodeInfo, SettingsPasswordEmailCodeType.Continue);
- 
+@@ -424,1 +431,1 @@
 -                    if (ContentDialogResult.Primary == await ShowPopupAsync(emailCode))
 +                    if (ModalPopupResult.Primary == await ShowPopupAsync(emailCode))
-                     {
-                         ShowPopup(new SettingsPasswordDonePopup());
-                     }
-@@ -431,7 +438,9 @@
-                     passwordState = await NavigationService.NavigateToPasswordSetupAsync();
-                 }
- 
+@@ -434,1 +441,3 @@
 -                HasPassword = passwordState?.HasPassword ?? false;
 +                HasPassword = passwordState == null
 +                    ? SettingState.Unknown
 +                    : passwordState.HasPassword ? SettingState.On : SettingState.Off;
-             }
-         }
- 
-@@ -466,12 +475,12 @@
-                 };
- 
-                 var confirm = await ShowPopupAsync(popup);
+@@ -469,1 +478,1 @@
 -                if (confirm == ContentDialogResult.Primary)
 +                if (confirm == ModalPopupResult.Primary)
-                 {
-                     var address = new SettingsLoginEmailAddressPopup(ClientService);
- 
-                     var coconfirm = await ShowPopupAsync(address);
+@@ -474,1 +483,1 @@
 -                    if (coconfirm == ContentDialogResult.Primary)
 +                    if (coconfirm == ModalPopupResult.Primary)
-                     {
-                         ShowPopup(new SettingsLoginEmailCodePopup(ClientService, address.CodeInfo));
-                     }
-@@ -491,7 +500,7 @@
- 
-         public async void ClearPayments()
-         {
+@@ -494,1 +503,1 @@
 -            var dialog = new ContentPopup();
 +            var dialog = new ModalPopup();
-             var stack = new StackPanel();
-             var checkShipping = new CheckBox { Content = Strings.PrivacyClearShipping, IsChecked = true };
-             var checkPayment = new CheckBox { Content = Strings.PrivacyClearPayment, IsChecked = true };
-@@ -516,7 +525,7 @@
-             dialog.SecondaryButtonText = Strings.Cancel;
- 
-             var confirm = await ShowPopupAsync(dialog);
+@@ -519,1 +528,1 @@
 -            if (confirm == ContentDialogResult.Primary)
 +            if (confirm == ModalPopupResult.Primary)
-             {
-                 var info = checkShipping.IsChecked == true;
-                 var credential = checkPayment.IsChecked == true;
 
 diff --git a/Telegram/ViewModels/Wallet/WalletBackupViewModel.cs b/Telegram/ViewModels/Wallet/WalletBackupViewModel.cs
 --- 
 +++ 
-@@ -58,7 +58,7 @@
-         public async void ShowRecoveryPhrase()
-         {
-             var confirm = await ShowPopupAsync(new WalletRecoveryInfoPopup());
+@@ -61,1 +61,1 @@
 -            if (confirm != ContentDialogResult.Primary)
 +            if (confirm != ModalPopupResult.Primary)
-             {
-                 return;
-             }
-@@ -175,7 +175,7 @@
-             var popup = new WalletDisableBackupPopup(ClientService, _wallet, NavigationService, lease);
- 
-             var confirm = await ShowPopupAsync(popup);
+@@ -178,1 +178,1 @@
 -            if (confirm != ContentDialogResult.Primary)
 +            if (confirm != ModalPopupResult.Primary)
-             {
-                 return;
-             }
-@@ -264,12 +264,12 @@
-                     ? WalletPhrasePopup.ForNewPhrase(words)
-                     : WalletPhrasePopup.ForDisableBackup(words);
- 
+@@ -267,1 +267,1 @@
 -                if (await ShowPopupAsync(phrase) != ContentDialogResult.Primary)
 +                if (await ShowPopupAsync(phrase) != ModalPopupResult.Primary)
-                 {
-                     return false;
-                 }
- 
+@@ -272,1 +272,1 @@
 -                if (await ShowPopupAsync(new WalletTestPopup(words)) == ContentDialogResult.Primary)
 +                if (await ShowPopupAsync(new WalletTestPopup(words)) == ModalPopupResult.Primary)
-                 {
-                     return true;
-                 }
-@@ -330,7 +330,7 @@
-         public async void DeleteWallet()
-         {
-             var confirm = await ShowPopupAsync(Strings.WalletDeleteWalletInfo, Strings.WalletDeleteWalletTitle, Strings.WalletDeleteAnyway, Strings.Cancel, destructive: true);
+@@ -333,1 +333,1 @@
 -            if (confirm != ContentDialogResult.Primary)
 +            if (confirm != ModalPopupResult.Primary)
-             {
-                 return;
-             }
-@@ -342,16 +342,16 @@
-                 Message = Strings.WalletReplaceWalletTitle,
-                 PrimaryButtonText = Strings.WalletCreateNew,
-                 SecondaryButtonText = Strings.WalletImportExisting,
+@@ -345,1 +345,1 @@
 -                ButtonsLayout = ContentPopupButtonsLayout.Vertical
 +                ButtonsLayout = ModalPopupButtonsLayout.Vertical
-             };
- 
-             var action = await ShowPopupAsync(replace);
+@@ -349,6 +349,6 @@
 -            if (action == ContentDialogResult.None)
 -            {
 -                return;
@@ -1517,14 +1220,11 @@ diff --git a/Telegram/ViewModels/Wallet/WalletBackupViewModel.cs b/Telegram/View
 +            }
 +
 +            if (action == ModalPopupResult.Secondary)
-             {
-                 // Replacing rather than deleting: the account keeps a wallet throughout, and which
-                 // one it is changes when the imported phrase proves itself. Nothing is deleted
 
 diff --git a/Telegram/Views/Settings/Passkey/SettingsPasskeysIntroPopup.xaml b/Telegram/Views/Settings/Passkey/SettingsPasskeysIntroPopup.xaml
 --- 
 +++ 
-@@ -1,13 +1,13 @@
+@@ -1,10 +1,10 @@
 -<controls:ContentPopup x:Class="Telegram.Views.Settings.SettingsPasskeysIntroPopup"
 -                       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 -                       xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -1545,41 +1245,24 @@ diff --git a/Telegram/Views/Settings/Passkey/SettingsPasskeysIntroPopup.xaml b/T
 +                     mc:Ignorable="d"
 +                     Padding="24,12,24,12"
 +                     IsDismissButtonVisible="True">
- 
-     <Grid>
-         <Grid.RowDefinitions>
-@@ -63,4 +63,4 @@
-                                  Grid.Row="5" />
- 
-     </Grid>
+@@ -66,1 +66,1 @@
 -</controls:ContentPopup>
 +</controls:ModalPopup>
 
 diff --git a/Telegram/Views/Settings/Passkey/SettingsPasskeysIntroPopup.xaml.cs b/Telegram/Views/Settings/Passkey/SettingsPasskeysIntroPopup.xaml.cs
 --- 
 +++ 
-@@ -9,14 +9,14 @@
- 
- namespace Telegram.Views.Settings
- {
+@@ -12,1 +12,1 @@
 -    public sealed partial class SettingsPasskeysIntroPopup : ContentPopup
 +    public sealed partial class SettingsPasskeysIntroPopup : ModalPopup
-     {
-         public SettingsPasskeysIntroPopup()
-         {
-             InitializeComponent();
- 
-             PrimaryButtonText = Strings.PasskeyFeatureButton;
+@@ -19,1 +19,1 @@
 -            ButtonsLayout = ContentPopupButtonsLayout.Vertical;
 +            ButtonsLayout = ModalPopupButtonsLayout.Vertical;
-         }
-     }
- }
 
 diff --git a/Telegram/Views/Stars/Popups/SubscribeChannelPopup.xaml b/Telegram/Views/Stars/Popups/SubscribeChannelPopup.xaml
 --- 
 +++ 
-@@ -1,13 +1,13 @@
+@@ -1,10 +1,10 @@
 -﻿<controls:ContentPopup x:Class="Telegram.Views.Stars.Popups.SubscribeChannelPopup"
 -                       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 -                       xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -1600,44 +1283,20 @@ diff --git a/Telegram/Views/Stars/Popups/SubscribeChannelPopup.xaml b/Telegram/V
 +                     mc:Ignorable="d"
 +                     Padding="0"
 +                     IsDismissButtonVisible="True">
- 
-     <Grid>
-         <Grid.RowDefinitions>
-@@ -91,4 +91,4 @@
-                                  Margin="12,0,12,24"
-                                  Grid.Row="2" />
-     </Grid>
+@@ -94,1 +94,1 @@
 -</controls:ContentPopup>
 +</controls:ModalPopup>
 
 diff --git a/Telegram/Views/Stars/Popups/SubscribeChannelPopup.xaml.cs b/Telegram/Views/Stars/Popups/SubscribeChannelPopup.xaml.cs
 --- 
 +++ 
-@@ -17,7 +17,7 @@
- 
- namespace Telegram.Views.Stars.Popups
- {
+@@ -20,1 +20,1 @@
 -    public sealed partial class SubscribeChannelPopup : ContentPopup
 +    public sealed partial class SubscribeChannelPopup : ModalPopup
-     {
-         private readonly IClientService _clientService;
- 
-@@ -94,7 +94,7 @@
-                 var text = Locale.Declension(Strings.R.StarsSubscriptionCompletedText, starCount, _title);
-                 ToastPopup.Show(XamlRoot, string.Format("**{0}**\n{1}", Strings.StarsSubscriptionCompleted, text), ToastPopupIcon.Success);
- 
+@@ -97,1 +97,1 @@
 -                Hide(ContentDialogResult.Primary);
 +                Hide(ModalPopupResult.Primary);
-                 return;
-             }
-             else if (response is ErrorStarsNeeded)
-@@ -106,7 +106,7 @@
-                 ToastPopup.ShowError(XamlRoot, error);
-             }
- 
+@@ -109,1 +109,1 @@
 -            Hide(ContentDialogResult.Secondary);
 +            Hide(ModalPopupResult.Secondary);
-         }
- 
-         private void SettingsFooter_Click(object sender, TextUrlClickEventArgs e)
 

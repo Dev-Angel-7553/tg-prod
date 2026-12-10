@@ -67,26 +67,11 @@ diff --git a/Telegram/SourceFiles/chat_helpers/emoji_pack_source.cpp b/Telegram/
 +
 +} // namespace ChatHelpers
 diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
-@@ -17,7 +17,6 @@ For license and copyright information please follow this link:
- #include "boxes/share_box.h"
- #include "boxes/sticker_set_box.h"
- #include "boxes/stickers_box.h"
+@@ -20,1 +19,0 @@
 -#include "boxes/stickers_box.h"
- #include "chat_helpers/stickers_list_footer.h"
- #include "chat_helpers/stickers_lottie.h"
- #include "core/application.h"
-@@ -41,6 +40,7 @@ For license and copyright information please follow this link:
- #include "main/main_session_settings.h"
- #include "media/clip/media_clip_reader.h"
- #include "menu/menu_send.h" // SendMenu::FillSendMenu
+@@ -43,0 +43,1 @@
 +#include "settings/sections/settings_stickers.h"
- #include "storage/storage_account.h"
- #include "ui/boxes/confirm_box.h"
- #include "ui/controls/tabbed_search.h"
-@@ -334,16 +334,7 @@ StickersListWidget::StickersListWidget(
- 		setupSearch();
- 	}
- 
+@@ -337,10 +337,1 @@
 -	_settings->addClickHandler([=] {
 -		if (const auto window = _show->resolveWindow()) {
 -			// While media viewer can't show StickersBox.
@@ -98,13 +83,7 @@ diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegr
 -		}
 -	});
 +	_settings->addClickHandler([=] { openSettings(); });
- 
- 	session().downloaderTaskFinished(
- 	) | rpl::on_next([=] {
-@@ -448,17 +439,7 @@ object_ptr<TabbedSelector::InnerFooter> StickersListWidget::createFooter() {
- 	}, _footer->lifetime());
- 
- 	_footer->openSettingsRequests(
+@@ -451,11 +442,1 @@
 -	) | rpl::on_next([=] {
 -		const auto onlyFeatured = !_isMasks && _mySets.empty();
 -		_show->showBox(Box<StickersBox>(
@@ -117,31 +96,13 @@ diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegr
 -			onlyFeatured ? false : _isMasks));
 -	}, _footer->lifetime());
 +	) | rpl::on_next([=] { openSettings(); }, _footer->lifetime());
- 
- 	return result;
- }
-@@ -3080,7 +3061,9 @@ base::unique_qptr<Ui::PopupMenu> StickersListWidget::fillContextMenu(
- 	auto menu = base::make_unique_q<Ui::PopupMenu>(this, st().menu);
- 
- 	const auto document = set.stickers[sticker->index].document;
+@@ -3082,0 +3064,1 @@
 +	const auto fromSet = (set.set != nullptr);
- 	const auto send = crl::guard(this, [=](Api::SendOptions options) {
+@@ -3083,0 +3066,1 @@
 +		options.fromStickerSet = fromSet;
- 		_chosen.fire({
- 			.document = document,
- 			.options = options,
-@@ -3336,6 +3319,7 @@ void StickersListWidget::mouseReleaseEvent(QMouseEvent *e) {
- 			} else {
- 				_chosen.fire({
- 					.document = document,
+@@ -3338,0 +3322,1 @@
 +					.options = { .fromStickerSet = (set.set != nullptr) },
- 					.messageSendingFrom = messageSentAnimationInfo(
- 						sticker->section,
- 						sticker->index,
-@@ -3688,6 +3672,17 @@ void StickersListWidget::refreshSearchIndex() {
- 	}
- }
- 
+@@ -3690,0 +3675,11 @@
 +void StickersListWidget::openSettings() {
 +	if (_isMasks) {
 +		_show->showBox(
@@ -153,13 +114,7 @@ diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegr
 +	}
 +}
 +
- void StickersListWidget::refreshSettingsVisibility() {
- 	const auto visible = _features.stickersSettings
- 		&& (_section == Section::Stickers)
-@@ -4520,38 +4515,10 @@ object_ptr<Ui::BoxContent> MakeConfirmRemoveSetBox(
- 							MTP_string(set->shortName)))
- 					).send();
- 				}
+@@ -4523,32 +4518,4 @@
 -				auto writeRecent = false;
 -				auto &recent = session->data().stickers().getRecentPack();
 -				for (auto i = recent.begin(); i != recent.cend();) {
@@ -196,25 +151,17 @@ diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegr
 +					set->type(),
 +					{ setId },
 +					Data::Stickers::Removal::Uninstall);
- 			}
- 		},
- 		.confirmText = tr::lng_stickers_remove_pack_confirm(),
 diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp
-@@ -5,75 +5,74 @@ the official desktop application for the Telegram messaging service.
- For license and copyright information please follow this link:
- https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
- */
+@@ -8,2 +8,1 @@
 -#include "core/deep_links/deep_links_router.h"
 -
 +#include "api/api_cloud_password.h"
- #include "apiwrap.h"
- #include "base/binary_guard.h"
+@@ -11,0 +11,1 @@
 +#include "boxes/peers/edit_peer_color_box.h"
- #include "boxes/add_contact_box.h"
+@@ -12,0 +13,2 @@
 +#include "boxes/connection_box.h"
 +#include "boxes/edit_privacy_box.h"
- #include "boxes/gift_credits_box.h"
- #include "boxes/language_box.h"
+@@ -15,9 +16,0 @@
 -#include "boxes/stickers_box.h"
 -#include "chat_helpers/emoji_sets_manager.h"
 -#include "boxes/edit_privacy_box.h"
@@ -224,75 +171,61 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 -#include "info/bot/starref/info_bot_starref_join_widget.h"
 -#include "settings/settings_privacy_controllers.h"
 -#include "ui/chat/chat_style.h"
- #include "boxes/star_gift_box.h"
+@@ -25,3 +17,0 @@
 -#include "ui/boxes/confirm_box.h"
 -#include "ui/text/text_utilities.h"
 -#include "ui/widgets/buttons.h"
- #include "boxes/username_box.h"
+@@ -28,0 +19,3 @@
 +#include "calls/calls_box_controller.h"
 +#include "chat_helpers/emoji_sets_manager.h"
 +#include "core/deep_links/deep_links_router.h"
- #include "core/application.h"
- #include "core/click_handler_types.h"
+@@ -31,1 +24,2 @@
 -#include "data/data_user.h"
 +#include "core/core_cloud_password.h"
 +#include "data/components/passkeys.h"
- #include "data/notify/data_notify_settings.h"
+@@ -33,1 +27,4 @@
 -#include "info/info_memento.h"
 +#include "data/data_user.h"
 +#include "info/bot/earn/info_bot_earn_widget.h"
 +#include "info/bot/starref/info_bot_starref_common.h"
 +#include "info/bot/starref/info_bot_starref_join_widget.h"
- #include "info/peer_gifts/info_peer_gifts_widget.h"
- #include "info/settings/info_settings_widget.h"
- #include "info/stories/info_stories_widget.h"
+@@ -36,0 +34,1 @@
 +#include "info/info_memento.h"
- #include "lang/lang_keys.h"
+@@ -38,2 +35,0 @@
 -#include "ui/boxes/peer_qr_box.h"
 -#include "ui/layers/generic_box.h"
- #include "main/main_domain.h"
- #include "main/main_session.h"
+@@ -42,1 +38,5 @@
 -#include "storage/storage_domain.h"
 +#include "mainwindow.h"
 +#include "settings/cloud_password/settings_cloud_password_email_confirm.h"
 +#include "settings/cloud_password/settings_cloud_password_input.h"
 +#include "settings/cloud_password/settings_cloud_password_login_email.h"
 +#include "settings/cloud_password/settings_cloud_password_start.h"
- #include "settings/sections/settings_active_sessions.h"
- #include "settings/sections/settings_advanced.h"
- #include "settings/sections/settings_blocked_peers.h"
- #include "settings/sections/settings_business.h"
- #include "settings/sections/settings_calls.h"
- #include "settings/sections/settings_chat.h"
+@@ -49,3 +48,0 @@
 -#include "settings/sections/settings_passkeys.h"
 -#include "data/components/passkeys.h"
 -#include "calls/calls_box_controller.h"
- #include "settings/sections/settings_credits.h"
- #include "settings/sections/settings_folders.h"
- #include "settings/sections/settings_global_ttl.h"
+@@ -55,1 +51,0 @@
 -#include "settings/sections/settings_local_storage.h"
- #include "settings/sections/settings_information.h"
- #include "settings/sections/settings_local_passcode.h"
+@@ -57,0 +54,1 @@
 +#include "settings/sections/settings_local_storage.h"
- #include "settings/sections/settings_main.h"
+@@ -59,6 +55,0 @@
 -#include "settings/cloud_password/settings_cloud_password_email_confirm.h"
 -#include "settings/cloud_password/settings_cloud_password_input.h"
 -#include "settings/cloud_password/settings_cloud_password_start.h"
 -#include "settings/cloud_password/settings_cloud_password_login_email.h"
 -#include "api/api_cloud_password.h"
 -#include "core/core_cloud_password.h"
- #include "settings/sections/settings_notifications.h"
- #include "settings/sections/settings_notifications_type.h"
+@@ -67,3 +58,1 @@
 -#include "settings/settings_power_saving.h"
 -#include "settings/settings_search.h"
 -#include "settings/settings_experimental.h"
 +#include "settings/sections/settings_passkeys.h"
- #include "settings/sections/settings_premium.h"
+@@ -71,1 +59,0 @@
 -#include "ui/power_saving.h"
- #include "settings/sections/settings_privacy_security.h"
- #include "settings/sections/settings_shortcuts.h"
+@@ -73,0 +62,1 @@
 +#include "settings/sections/settings_stickers.h"
- #include "settings/sections/settings_websites.h"
+@@ -75,2 +64,12 @@
 -#include "boxes/connection_box.h"
 -#include "mainwindow.h"
 +#include "settings/settings_experimental.h"
@@ -307,13 +240,7 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 +#include "ui/text/text_utilities.h"
 +#include "ui/widgets/buttons.h"
 +#include "ui/power_saving.h"
- #include "window/window_controller.h"
- #include "window/window_session_controller.h"
- 
-@@ -1456,52 +1455,50 @@ void RegisterSettingsHandlers(Router &router) {
- 		.action = AliasTo{ u"settings"_q, u"power-saving"_q },
- 	});
- 
+@@ -1459,7 +1458,6 @@
 -	router.add(u"settings"_q, {
 -		.path = u"appearance/stickers-and-emoji"_q,
 -		.action = SettingsControl{
@@ -327,7 +254,7 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 +			.path = u"appearance/stickers-and-emoji"_q,
 +			.action = SettingsSection{ ::Settings::StickersId() },
 +		});
- 
+@@ -1467,12 +1465,9 @@
 -	router.add(u"settings"_q, {
 -		.path = u"appearance/stickers-and-emoji/edit"_q,
 -		.action = CodeBlock{ [](const Context &ctx) {
@@ -349,7 +276,7 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 +				u"chat/my-stickers"_q,
 +			},
 +		});
- 
+@@ -1480,12 +1475,6 @@
 -	router.add(u"settings"_q, {
 -		.path = u"appearance/stickers-and-emoji/trending"_q,
 -		.action = CodeBlock{ [](const Context &ctx) {
@@ -368,7 +295,7 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 +			.path = u"appearance/stickers-and-emoji/trending"_q,
 +			.action = SettingsSection{ ::Settings::TrendingStickersId() },
 +		});
- 
+@@ -1493,12 +1482,20 @@
 -	router.add(u"settings"_q, {
 -		.path = u"appearance/stickers-and-emoji/archived"_q,
 -		.action = CodeBlock{ [](const Context &ctx) {
@@ -401,13 +328,7 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 +			.path = u"appearance/stickers-and-emoji/emoji-packs/archived"_q,
 +			.action = SettingsSection{ ::Settings::ArchivedEmojiPacksId() },
 +		});
- 
- 	router.add(u"settings"_q, {
- 		.path = u"appearance/stickers-and-emoji/emoji"_q,
-@@ -1515,13 +1512,15 @@ void RegisterSettingsHandlers(Router &router) {
- 		}},
- 	});
- 
+@@ -1518,7 +1515,9 @@
 -	router.add(u"settings"_q, {
 -		.path = u"appearance/stickers-and-emoji/emoji/suggest"_q,
 -		.action = SettingsControl{
@@ -424,13 +345,7 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 +				u"chat/suggest-animated-emoji"_q,
 +			},
 +		});
- 
- 	router.add(u"settings"_q, {
- 		.path = u"appearance/stickers-and-emoji/emoji/quick-reaction"_q,
-@@ -1539,21 +1538,25 @@ void RegisterSettingsHandlers(Router &router) {
- 		},
- 	});
- 
+@@ -1542,7 +1541,9 @@
 -	router.add(u"settings"_q, {
 -		.path = u"appearance/stickers-and-emoji/suggest-by-emoji"_q,
 -		.action = SettingsControl{
@@ -447,7 +362,7 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 +				u"chat/suggest-by-emoji"_q,
 +			},
 +		});
- 
+@@ -1550,7 +1551,9 @@
 -	router.add(u"settings"_q, {
 -		.path = u"appearance/stickers-and-emoji/emoji/large"_q,
 -		.action = SettingsControl{
@@ -464,20 +379,11 @@ diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Tele
 +				u"chat/large-emoji"_q,
 +			},
 +		});
- 
- 	router.add(u"settings"_q, {
- 		.path = u"language"_q,
 diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
-@@ -1675,6 +1675,12 @@ void ListWidget::applyScrollTopState() {
- 	}
- }
- 
+@@ -1677,0 +1678,6 @@
 +Fn<Element*(const HistoryItem*)> ListWidget::viewLookup() const {
 +	return [list = QPointer(this)](const HistoryItem *item) {
 +		return list ? list->viewForItem(item) : nullptr;
 +	};
 +}
 +
- Element *ListWidget::viewForItem(FullMsgId itemId) const {
- 	if (const auto item = session().data().message(itemId)) {
- 		return viewForItem(item);

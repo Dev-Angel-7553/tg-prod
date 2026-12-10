@@ -1,67 +1,28 @@
 diff --git a/include/tinyasr.h b/include/tinyasr.h
-@@ -118,7 +118,7 @@ void tinyasr_set_parallel_for(tinyasr_models *m, tinyasr_parallel_for parallel_f
-  */
- /* NULL if m is NULL. */
- tinyasr_session *tinyasr_session_new(const tinyasr_models *m, const char *langs, const char *start_lang,
+@@ -121,1 +121,1 @@
 -                                     double (*clock)(void), uint32_t beam);
 +                                     double (*clock)(void), uint32_t beam, int low_cpu);
- const char *tinyasr_session_push(tinyasr_session *s, const float *pcm, size_t n);
- const char *tinyasr_session_finish(tinyasr_session *s);
- const char *tinyasr_session_lang(const tinyasr_session *s); /* the current language's code (valid while the models are loaded) */
 diff --git a/src/ffi.rs b/src/ffi.rs
-@@ -258,14 +258,15 @@ pub unsafe extern "C" fn tinyasr_lang(m: *const Models, i: u32) -> *const c_char
- 
- /// A live session. `langs`: the languages to recognize in, comma-separated ("en,ru"; null or "": all). One fixes the
- /// language; with several the recognizer picks among them, starting from `start_lang` (may be null). `clock`: a monotonic clock in seconds, or null (re-decode time is then estimated).
+@@ -261,1 +261,1 @@
 -/// `beam`: beam width of the full-context passes (0: the default, 4; 1: greedy).
 +/// `beam`: beam width of the full-context passes (0: the default, 4; 1: greedy). `low_cpu`: non-zero to save CPU on low/mid-range devices.
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn tinyasr_session_new(
-     m: *const Models,
-     lang_list: *const c_char,
-     start_lang: *const c_char,
-     clock: Option<extern "C" fn() -> f64>,
-     beam: u32,
+@@ -268,0 +269,1 @@
 +    low_cpu: i32,
- ) -> *mut CSession {
-     // SAFETY: m is null or came from tinyasr_load and outlives the session (the caller's contract).
-     let Some(m): Option<&'static Models> = (unsafe { m.as_ref() }) else {
-@@ -275,6 +276,7 @@ pub unsafe extern "C" fn tinyasr_session_new(
-     if beam > 0 {
-         opt.beam = beam as usize;
-     }
+@@ -277,0 +279,1 @@
 +    opt.low_cpu = low_cpu != 0;
-     // SAFETY: null or NUL-terminated strings.
-     opt.start_lang = unsafe { text(start_lang) }.into();
-     if let Some(c) = clock {
 diff --git a/src/kernels.rs b/src/kernels.rs
-@@ -10,10 +10,10 @@ use crate::compat::F32Ext;
- // Micro-kernel tile: MR rows x NR columns of accumulators. aarch64 has 32 vector registers
- // (4x16 = 16 accumulators); wasm SIMD / x86-64 SSE have 16 (2x16 = 8).
- const NR: usize = 16; // output columns per panel
+@@ -13,1 +13,3 @@
 -#[cfg(target_arch = "aarch64")]
 +#[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
 +const MR: usize = 2; // output rows per micro-kernel call (16 q registers: 2x16 = 8 accumulators)
 +#[cfg(not(all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))]
- const MR: usize = 6; // output rows per micro-kernel call
+@@ -15,2 +16,0 @@
 -#[cfg(not(target_arch = "aarch64"))]
 -const MR: usize = 6;
- const MB: usize = 64; // rows per cache block
- /// Rows up to which x86-64 multiplies integer weights widened in registers (more: widened once per cache block).
- #[cfg(target_arch = "x86_64")]
-@@ -150,7 +150,7 @@ fn rows(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR], out: &mut [f32], s
- }
- 
- /// out = init + rows(a) x panel, for R rows of `a` (each k long) and one panel of NR columns.
+@@ -153,1 +153,1 @@
 -#[cfg(not(target_arch = "aarch64"))]
 +#[cfg(not(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux")))))]
- #[inline(always)]
- fn kernel<const R: usize>(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR], out: &mut [[f32; NR]; R]) {
-     let rows: [&[f32]; R] = core::array::from_fn(|r| &a[r * k..(r + 1) * k]);
-@@ -166,6 +166,89 @@ fn kernel<const R: usize>(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR],
-     *out = acc;
- }
- 
+@@ -168,0 +169,83 @@
 +/// ARMv7 NEON version: R x 16 accumulators in q registers (R <= 2: 8 accumulators + 4 panel vectors + 2 broadcasts = 14 of 16 q registers).
 +#[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
 +#[inline(always)]
@@ -145,13 +106,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    }
 +}
 +
- /// NEON version: R x 16 accumulators in q registers, fused multiply-add (fmla by element).
- #[cfg(target_arch = "aarch64")]
- #[inline(always)]
-@@ -446,7 +529,23 @@ pub fn path() -> Path {
-         P.store(p as u8 + 1, Ordering::Relaxed);
-         p
-     }
+@@ -449,1 +532,17 @@
 -    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
 +    #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux"), feature = "std"))]
 +    {
@@ -170,13 +125,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux"), not(feature = "std")))]
 +    return Path::Neon;
 +    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux")), all(target_arch = "wasm32", target_feature = "simd128"))))]
-     {
-         // the integer arithmetic of the ARM kernels: x86-64 with AVX by default (its own kernels, the same results),
-         // TINYASR_INT8=scalar (portable); TINYASR_INT8=0 or no AVX: f32
-@@ -1223,6 +1322,19 @@ fn tile(path: Path, rp: usize, int4: bool, a: &[i8], sa: &[f32], w: &[u8], sw: &
-                 }
-             }
-         }
+@@ -1225,0 +1325,13 @@
 +        #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
 +        Path::Neon => {
 +            #[allow(unsafe_code)]
@@ -190,13 +139,7 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +                }
 +            }
 +        }
-         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-         Path::Wasm => {
-             #[allow(unsafe_code)]
-@@ -1549,6 +1661,277 @@ mod neon {
-     }
- }
- 
+@@ -1551,0 +1664,271 @@
 +#[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
 +#[allow(unsafe_code, clippy::needless_range_loop)]
 +mod neon_arm {
@@ -468,128 +411,59 @@ diff --git a/src/kernels.rs b/src/kernels.rs
 +    }
 +}
 +
- #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
- #[allow(unsafe_code, clippy::needless_range_loop)]
- mod wasm {
-@@ -1789,7 +2172,9 @@ impl QuantF {
-     /// (`Quant::gemm_wide`: within ~1e-4 of the f32 product relative to the row's largest term, 3-7x faster) and the
-     /// weights are stored for it alone.
-     pub fn new(n: usize, k: usize, code: impl Fn(usize, usize) -> i8, scale: impl Fn(usize) -> f32) -> QuantF {
+@@ -1792,1 +2175,3 @@
 -        let int = cfg!(target_arch = "aarch64") && matches!(path(), Path::Neon | Path::Dot | Path::Mmla) && k.is_multiple_of(16);
 +        let int = (cfg!(target_arch = "aarch64") || cfg!(all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))
 +            && matches!(path(), Path::Neon | Path::Dot | Path::Mmla)
 +            && k.is_multiple_of(16);
-         QuantF::new_as(n, k, int, code, scale)
-     }
- 
-@@ -3136,6 +3521,8 @@ mod tests {
-                     paths.push(Path::Mmla);
-                 }
-             }
+@@ -3138,0 +3524,2 @@
 +            #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
 +            paths.push(Path::Neon);
-             let mut first: Option<Vec<f32>> = None;
-             for &path in &paths {
-                 let act = pack_act(&a, m, k, g);
-@@ -3385,7 +3772,7 @@ mod tests {
-     }
- 
-     /// 16-bit activations on the integer kernels against the f32 product of the same int8 weights.
+@@ -3388,1 +3775,1 @@
 -    #[cfg(target_arch = "aarch64")]
 +    #[cfg(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))]
-     #[test]
-     fn quantf_wide_matches_f32() {
-         if path() == Path::F32 {
 diff --git a/src/lib.rs b/src/lib.rs
-@@ -213,10 +213,13 @@ pub struct Options {
-     /// Beam width of the full-context pass (re-decodes of the open sentence); 1: greedy (fastest). Streaming text is
-     /// always greedy.
-     pub beam: usize,
+@@ -215,0 +216,3 @@
 +    /// Save CPU in live sessions (for low/mid-range devices): run the end-of-turn head once per pause on a shorter
 +    /// window, count its time against the re-decode budget, and space out periodic re-decodes.
 +    pub low_cpu: bool,
- }
- 
- impl Default for Options {
-     fn default() -> Options {
+@@ -220,1 +223,1 @@
 -        Options { start_lang: String::new(), clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM }
 +        Options { start_lang: String::new(), clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM, low_cpu: false }
-     }
- }
 diff --git a/src/session.rs b/src/session.rs
-@@ -77,6 +77,9 @@ pub struct Session<'m> {
-     finished: bool,
-     ev: Vec<Event>,
-     unfinished: bool, // in a pause the end-of-turn head says the speaker goes on after
+@@ -79,0 +80,3 @@
 +    skip_stream: bool, // second-pass only (enabled dynamically when falling behind)
 +    stream_secs: f64,  // cumulative wall time spent in stream.accept()
 +    stream_aud: i64,   // cumulative samples passed to stream.accept()
-     open_ends: Vec<(f64, String)>, // sentence ends the last re-decode wrote (end s, word)
-     prev_ends: Vec<(f64, String)>, // and the one before it
- }
-@@ -123,6 +126,9 @@ impl<'m> Session<'m> {
-             finished: false,
-             ev: Vec::new(),
-             unfinished: false,
+@@ -125,0 +129,3 @@
 +            skip_stream: false,
 +            stream_secs: 0.0,
 +            stream_aud: 0,
-             open_ends: Vec::new(),
-             prev_ends: Vec::new(),
-         }
-@@ -167,8 +173,10 @@ impl<'m> Session<'m> {
-             self.frame(&rest);
-         }
-         self.finished = true;
+@@ -170,2 +176,4 @@
 -        self.stream.finish();
 -        self.redecode();
 +        if !self.skip_stream {
 +            self.stream.finish();
 +        }
 +        self.redecode(true);
-         self.close_last();
-         self.commit(true);
-         self.stoks.clear();
-@@ -236,9 +244,12 @@ impl<'m> Session<'m> {
- 
-     /// A stream in the current language over the audio from `from` on (language switch).
-     fn new_stream(&mut self, from: i64) {
+@@ -239,1 +246,0 @@
 -        self.stream = self.m.asr.stream(self.lang);
-         self.h0 = from;
-         self.stoks.clear();
+@@ -241,0 +249,4 @@
 +        if self.skip_stream {
 +            return;
 +        }
 +        self.stream = self.m.asr.stream(self.lang);
-         if self.pos > from {
-             let x = self.audio(from, self.pos).to_vec();
-             self.stoks = self.stream.accept(&x);
-@@ -297,7 +308,7 @@ impl<'m> Session<'m> {
-         }
-     }
- 
+@@ -300,1 +311,1 @@
 -    fn redecode(&mut self) {
 +    fn redecode(&mut self, final_pass: bool) {
-         // left context, by how the last sentence was cut: none after an end of utterance, 1 s after a dot inside a
-         // re-decode, 4 s after a forced cut mid-sentence
-         let a = self.aud0.max(self.open0 - self.ctx_len) / FR;
-@@ -314,8 +325,10 @@ impl<'m> Session<'m> {
-             return;
-         }
-         let t0 = self.now();
+@@ -317,2 +328,4 @@
 -        // the search on this thread: other threads sleep through its small steps (fewer cycles, a few ms later)
 -        let (tk, picked) = self.m.full(&x, &self.langs, self.opt.beam, true);
 +        // the search on this thread: other threads sleep through its small steps (fewer cycles, a few ms later);
 +        // in low_cpu mode, mid-sentence live refreshes use greedy (beam 1), while sentence-end / finish use opt.beam
 +        let beam = if self.opt.low_cpu && !final_pass { 1 } else { self.opt.beam };
 +        let (tk, picked) = self.m.full(&x, &self.langs, beam, true);
-         if let Some(l) = picked.filter(|&l| l != self.lang) {
-             // the model picked another language: the stream follows
-             self.lang = l;
-@@ -326,7 +339,15 @@ impl<'m> Session<'m> {
-             (Some(a), Some(b)) => b - a,
-             _ => x.len() as f64 / SR as f64 * self.opt.decode_rtf as f64,
-         };
+@@ -329,1 +342,9 @@
 -        self.gap = 2.0 * secs * SR as f64;
 +        if !self.skip_stream && x.len() >= SR as usize {
 +            let rtf = secs / (x.len() as f64 / SR as f64);
@@ -600,32 +474,14 @@ diff --git a/src/session.rs b/src/session.rs
 +        }
 +        let mult = if self.skip_stream { 1.5 } else if self.opt.low_cpu { 3.0 } else { 2.0 };
 +        self.gap = mult * secs * SR as f64;
-         // output frames are 40 ms = one input frame: back to the original timeline
-         let tk: Vec<Token> = tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect();
-         let all = words(&self.m.asr.pieces, &tk, 0.0);
-@@ -407,7 +428,7 @@ impl<'m> Session<'m> {
-     fn end_sentence(&mut self) {
-         let p0 = self.pos - self.quiet * FR; // where the pause began
-         if self.full_dirty || self.full_at < self.pos - FR {
+@@ -410,1 +431,1 @@
 -            self.redecode();
 +            self.redecode(true);
-         }
-         let o0 = self.open0 as f64 / SR as f64;
-         let after = self.open.last().map_or(o0, |w| w.te + 0.04);
-@@ -433,7 +454,8 @@ impl<'m> Session<'m> {
-         if self.open.last().is_none_or(|w| !open_end(&w.w, lang)) {
-             return;
-         }
+@@ -436,1 +457,2 @@
 -        let from = self.aud0.max(self.turn0).max(self.pos - 30 * SR);
 +        let eou_win = if self.opt.low_cpu { 10 * SR } else { 30 * SR };
 +        let from = self.aud0.max(self.turn0).max(self.pos - eou_win);
-         let mut turn = self.audio(from, self.pos).to_vec();
-         turn.resize(turn.len() + (PAD - self.quiet.min(PAD)) as usize * FR as usize, 0.0);
-         let Some(p) = self.m.eou(&turn, self.lang) else { return };
-@@ -449,8 +471,21 @@ impl<'m> Session<'m> {
-         f[..fr.len()].copy_from_slice(fr);
-         self.aud.extend_from_slice(&f);
-         self.pos += FR;
+@@ -452,2 +474,15 @@
 -        let new = self.stream.accept(fr);
 -        self.stoks.extend(new);
 +        if !self.skip_stream {
@@ -643,30 +499,17 @@ diff --git a/src/session.rs b/src/session.rs
 +                }
 +            }
 +        }
-         // Silero, 32 ms chunks; speech from p > vad_on until p <= vad_off
-         let (vad_on, vad_off) = (self.m.asr.vad_on, self.m.asr.vad_off);
-         self.vbuf.extend_from_slice(&f);
-@@ -472,8 +507,9 @@ impl<'m> Session<'m> {
-             let q = self.quiet + 1;
-             self.quiet = q; // end_sentence reads where the pause began
-             let head = self.m.asr.has_head();
+@@ -475,2 +510,3 @@
 -            if head && q == 6 {
 -                let from = self.aud0.max(self.turn0).max(self.pos - 30 * SR);
 +            let eou_win = if self.opt.low_cpu { 10 * SR } else { 30 * SR };
 +            if head && !self.opt.low_cpu && q == 6 {
 +                let from = self.aud0.max(self.turn0).max(self.pos - eou_win);
-                 if let Some(p) = self.m.eou(self.audio(from, self.pos), self.lang) {
-                     self.ev.push(Event::Eou { at: self.pos as f32 / SR as f32, p });
-                     if p > 0.5 {
-@@ -483,11 +519,21 @@ impl<'m> Session<'m> {
-                     }
-                 }
-             } else if head && q == 12 {
+@@ -486,1 +522,2 @@
 -                // a "not done" at 0.24 s is asked again on the longer silence (still inside the head's 0-0.5 s)
 +                // a "not done" at 0.24 s is asked again on the longer silence (still inside the head's 0-0.5 s);
 +                // in low_cpu mode this is the single EOU check per pause, and its time counts toward `self.gap`
-                 let mut end = self.eou;
-                 if !end {
+@@ -489,2 +526,11 @@
 -                    let from = self.aud0.max(self.turn0).max(self.pos - 30 * SR);
 -                    if let Some(p) = self.m.eou(self.audio(from, self.pos), self.lang) {
 +                    let from = self.aud0.max(self.turn0).max(self.pos - eou_win);
@@ -680,23 +523,13 @@ diff --git a/src/session.rs b/src/session.rs
 +                            };
 +                            self.gap += 3.0 * secs * SR as f64;
 +                        }
-                         self.ev.push(Event::Eou { at: self.pos as f32 / SR as f32, p });
-                         end = p > 0.5;
-                         self.unfinished = !end;
-@@ -510,12 +556,13 @@ impl<'m> Session<'m> {
-         if self.stoks.len() > self.ntok {
-             self.full_dirty = true; // the stream heard something even if the VAD did not say so
-         }
+@@ -513,1 +559,2 @@
 -        // at most ~1/3 of real time on re-decodes: the next one waits for 2x the audio the last one took to decode
 +        // at most ~1/3 of real time on re-decodes (1/4 in low_cpu): the next one waits for 2x (3x) the audio the last one took
 +        let refresh = if self.opt.low_cpu { REFRESH * 2 } else { REFRESH };
-         if self.full_dirty
-             && (self.pos - self.full_at) as f64 >= self.gap
+@@ -516,1 +563,1 @@
 -            && (self.quiet >= PAUSE || self.pos - self.full_at >= REFRESH)
 +            && (self.quiet >= PAUSE || self.pos - self.full_at >= refresh)
-         {
+@@ -518,1 +565,1 @@
 -            self.redecode();
 +            self.redecode(false);
-         }
-         self.display();
-     }

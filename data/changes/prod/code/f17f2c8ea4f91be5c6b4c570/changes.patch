@@ -1,25 +1,10 @@
 diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
-@@ -25,6 +25,7 @@ For license and copyright information please follow this link:
- #include "core/click_handler_types.h"
- #include "core/core_settings.h"
- #include "core/phone_click_handler.h"
+@@ -27,0 +28,1 @@
 +#include "core/shortcuts.h"
- #include "data/components/sponsored_messages.h"
- #include "data/data_changes.h"
- #include "data/data_channel.h"
-@@ -812,6 +813,8 @@ ListWidget::ListWidget(
- 	) | rpl::on_next([=](int d) {
- 		delegate->listScrollTo(_visibleTop + d, false);
- 	}, lifetime());
+@@ -814,0 +816,2 @@
 +
 +	setupHighlightedMenuShortcut();
- }
- 
- Main::Session &ListWidget::session() const {
-@@ -4554,22 +4557,65 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
- 	_widgetSelection->watch(_menu.get());
- }
- 
+@@ -4557,1 +4560,43 @@
 -void ListWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 +void ListWidget::setupHighlightedMenuShortcut() {
 +	_highlighter.highlightingValue() | rpl::on_next([=](bool active) {
@@ -64,41 +49,17 @@ diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Te
 +		QContextMenuEvent *e,
 +		bool showFromTouch,
 +		std::optional<HighlightedMenuTarget> highlighted) {
- 	if (!controllerOrNull()) {
- 		// Every entry of this menu needs a window, like in the chat preview.
- 		return;
- 	}
- 	if (e->reason() == QContextMenuEvent::Mouse) {
- 		mouseActionUpdate(e->globalPos());
- 	} else if (e->reason() == QContextMenuEvent::Keyboard
+@@ -4564,0 +4610,1 @@
 +		&& !highlighted
- 		&& _accessibilityFocusedItem) {
- 		_overItemExact = _accessibilityFocusedItem;
- 		if (const auto view = viewForItem(_accessibilityFocusedItem)) {
- 			_overElement = view;
- 		}
- 	}
- 
+@@ -4572,1 +4618,1 @@
 -	const auto link = ClickHandler::getActive();
 +	const auto link = highlighted ? nullptr : ClickHandler::getActive();
- 	if (controller()->showFrozenError()) {
- 		return;
- 	} else if (link
-@@ -4582,7 +4628,9 @@ void ListWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
- 			session().data().reactions().favoriteId())) {
- 		return;
- 	}
+@@ -4585,1 +4631,3 @@
 -	const auto overItem = _overItemExact
 +	const auto overItem = highlighted
 +		? highlighted->view->data().get()
 +		: _overItemExact
- 		? _overItemExact
- 		: _overElement
- 		? _overElement->data().get()
-@@ -4679,24 +4727,27 @@ void ListWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
- 
- 	auto request = ContextMenuRequest(controller());
- 
+@@ -4682,18 +4730,21 @@
 -	request.link = link;
 -	request.view = _overElement;
 -	request.item = overItem;
@@ -138,35 +99,16 @@ diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Te
 +			|| (_overElement
 +				&& isInsideSelection(_overElement, overItem, _overState));
 +	}
- 
- 	_menu = FillContextMenu(this, request);
- 	if (_menu->empty()) {
-@@ -4706,25 +4757,34 @@ void ListWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
- 
- 	using namespace HistoryView::Reactions;
- 	const auto desiredPosition = e->globalPos();
+@@ -4709,1 +4760,1 @@
 -	const auto reactItem = (_overElement
 +	const auto reactItem = highlighted ? overItem : (_overElement
- 		&& _overState.pointState != PointState::Outside)
- 		? _overElement->data().get()
- 		: nullptr;
+@@ -4712,0 +4764,1 @@
 +	auto reactionTop = std::optional<int>();
- 	const auto attached = reactItem
- 		? AttachSelectorToMenu(
- 			_menu.get(),
- 			controller(),
- 			desiredPosition,
- 			reactItem,
- 			[=](ChosenReaction reaction) { reactionChosen(reaction); },
+@@ -4720,1 +4772,2 @@
 -			ItemReactionsAbout(reactItem))
 +			ItemReactionsAbout(reactItem),
 +			&reactionTop)
- 		: AttachSelectorResult::Skipped;
- 	if (attached == AttachSelectorResult::Failed) {
- 		_menu = nullptr;
- 		return;
- 	}
- 	HistoryView::AttachPollOptionTabs(_menu.get(), desiredPosition);
+@@ -4727,1 +4780,8 @@
 -	if (attached == AttachSelectorResult::Attached) {
 +	if (highlighted) {
 +		HistoryView::PopupAtHighlightedMessage(
@@ -176,6 +118,3 @@ diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Te
 +			highlighted->view->hasRightLayout(),
 +			reactionTop);
 +	} else if (attached == AttachSelectorResult::Attached) {
- 		_menu->popupPrepared();
- 	} else {
- 		_menu->popup(desiredPosition);

@@ -1,0 +1,3750 @@
+diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_formatter_item.mm b/Telegram/SourceFiles/platform/mac/touchbar/items/mac_formatter_item.mm
+@@ -10,85 +10,44 @@
+ #include "base/platform/mac/base_utilities_mac.h"
+ #include "lang/lang_keys.h"
+ #include "platform/mac/touchbar/mac_touchbar_common.h"
++#include "ui/style/style_core.h"
++
++#include <array>
+ 
+ #import <AppKit/NSCustomTouchBarItem.h>
+ #import <AppKit/NSScrollView.h>
+ #import <AppKit/NSSegmentedControl.h>
+ 
+-#include <QtWidgets/QApplication>
+-#include <QtWidgets/QTextEdit>
+-
+ namespace {
+ 
+-constexpr auto kCommandBold = 0x010;
+-constexpr auto kCommandItalic = 0x011;
+-constexpr auto kCommandUnderline = 0x012;
+-constexpr auto kCommandStrikeOut = 0x013;
+-constexpr auto kCommandBlockquote = 0x014;
+-constexpr auto kCommandMonospace = 0x015;
+-constexpr auto kCommandClear = 0x016;
+-constexpr auto kCommandLink = 0x017;
+-
+ const auto kPopoverFormatter = @"popoverInputFormatter";
+ 
+-void SendKeyEvent(int command) {
+-	auto *focused = qobject_cast<QTextEdit*>(QApplication::focusWidget());
+-	if (!focused) {
+-		return;
+-	}
+-	auto key = 0;
+-	auto modifier = Qt::KeyboardModifiers(0) | Qt::ControlModifier;
+-	switch (command) {
+-	case kCommandBold:
+-		key = Qt::Key_B;
+-		break;
+-	case kCommandItalic:
+-		key = Qt::Key_I;
+-		break;
+-	case kCommandBlockquote:
+-		key = Qt::Key_Period;
+-		modifier |= Qt::ShiftModifier;
+-		break;
+-	case kCommandMonospace:
+-		key = Qt::Key_M;
+-		modifier |= Qt::ShiftModifier;
+-		break;
+-	case kCommandClear:
+-		key = Qt::Key_N;
+-		modifier |= Qt::ShiftModifier;
+-		break;
+-	case kCommandLink:
+-		key = Qt::Key_K;
+-		break;
+-	case kCommandUnderline:
+-		key = Qt::Key_U;
+-		break;
+-	case kCommandStrikeOut:
+-		key = Qt::Key_X;
+-		modifier |= Qt::ShiftModifier;
+-		break;
+-	}
+-	QApplication::postEvent(
+-		focused,
+-		new QKeyEvent(QEvent::KeyPress, key, modifier));
+-	QApplication::postEvent(
+-		focused,
+-		new QKeyEvent(QEvent::KeyRelease, key, modifier));
+-}
++constexpr auto kFormatKinds = std::array{
++	TouchBar::FormatKind::Bold,
++	TouchBar::FormatKind::Italic,
++	TouchBar::FormatKind::Underline,
++	TouchBar::FormatKind::StrikeOut,
++	TouchBar::FormatKind::Blockquote,
++	TouchBar::FormatKind::Monospace,
++	TouchBar::FormatKind::Clear,
++	TouchBar::FormatKind::Link,
++};
+ 
+ } // namespace
+ 
+ #pragma mark - TextFormatPopover
+ 
+ @implementation TextFormatPopover {
+-	rpl::lifetime _lifetime;
++	Fn<void(TouchBar::FormatKind)> _applyFormat;
+ }
+ 
+-- (id)init:(NSTouchBarItemIdentifier)identifier {
++- (id)init:(NSTouchBarItemIdentifier)identifier
++		applyFormat:(Fn<void(TouchBar::FormatKind)>)applyFormat {
+ 	self = [super initWithIdentifier:identifier];
+ 	if (!self) {
+ 		return nil;
+ 	}
++	_applyFormat = applyFormat;
+ 
+ 	self.collapsedRepresentationImage = [NSImage
+ 		imageNamed:NSImageNameTouchBarTextItalicTemplate]; // autorelease];
+@@ -134,9 +93,13 @@ - (id)init:(NSTouchBarItemIdentifier)identifier {
+ }
+ 
+ - (void)segmentClicked:(NSSegmentedControl*)sender {
+-	const auto command = int(sender.selectedSegment) + kCommandBold;
++	const auto index = int(sender.selectedSegment);
+ 	sender.selectedSegment = -1;
+-	SendKeyEvent(command);
++	if (_applyFormat
++		&& index >= 0
++		&& index < int(kFormatKinds.size())) {
++		_applyFormat(kFormatKinds[index]);
++	}
+ 
+ 	[self dismissPopover:nil];
+ }
+diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_item.mm b/Telegram/SourceFiles/platform/mac/touchbar/items/mac_pinned_chats_item.mm
+@@ -7,32 +7,23 @@
+ */
+ #include "platform/mac/touchbar/items/mac_pinned_chats_item.h"
+ 
+-#include "apiwrap.h"
++#include "base/platform/mac/base_utilities_mac.h"
++#include "base/algorithm.h"
+ #include "base/call_delayed.h"
+-#include "base/timer.h"
+-#include "base/unixtime.h"
+-#include "core/application.h"
+-#include "core/sandbox.h"
+-#include "data/data_changes.h"
+-#include "data/data_cloud_file.h"
+-#include "data/data_file_origin.h"
+-#include "data/data_folder.h"
+-#include "data/data_peer_values.h"
+-#include "data/data_session.h"
+-#include "data/data_user.h"
+-#include "history/history.h"
+-#include "main/main_session.h"
+-#include "mainwidget.h"
++#include "base/flat_map.h"
++#include "base/weak_ptr.h"
++#include "lang/lang_keys.h"
++#include "platform/mac/touchbar/items/mac_pinned_chat_accessibility.h"
+ #include "platform/mac/touchbar/mac_touchbar_common.h"
+-#include "styles/style_dialogs.h"
+ #include "ui/effects/animations.h"
++#include "ui/style/style_core.h"
+ #include "ui/empty_userpic.h"
+-#include "ui/userpic_view.h"
+ #include "ui/unread_badge_paint.h"
+-#include "window/window_controller.h"
+-#include "window/window_session_controller.h"
++
++#include "styles/style_dialogs.h"
+ 
+ #include <QtGui/QPainter>
++#include <QtWidgets/QApplication>
+ 
+ #import <AppKit/NSColor.h>
+ #import <AppKit/NSGraphicsContext.h>
+@@ -49,16 +40,21 @@
+ constexpr auto kOnlineCircleStrokeWidth = 1.5;
+ constexpr auto kUnreadBadgeSize = 15;
+ 
+-inline bool IsSelfPeer(PeerData *peer) {
+-	return peer && peer->isSelf();
++using NativeImage = std::shared_ptr<CGImage>;
++
++NativeImage Native(const QImage &image) {
++	if (auto result = image.toCGImage()) {
++		return NativeImage(result, CGImageRelease);
++	}
++	return nullptr;
+ }
+ 
+-inline bool IsRepliesPeer(PeerData *peer) {
+-	return peer && peer->isRepliesChat();
++int UserpicSize() {
++	return kCircleDiameter * style::DevicePixelRatio();
+ }
+ 
+ QImage PrepareImage() {
+-	const auto s = kCircleDiameter * style::DevicePixelRatio();
++	const auto s = UserpicSize();
+ 	auto result = QImage(QSize(s, s), QImage::Format_ARGB32_Premultiplied);
+ 	result.fill(Qt::transparent);
+ 	return result;
+@@ -82,26 +78,11 @@ QImage RepliesMessagesUserpic() {
+ 	return result;
+ }
+ 
+-QImage ArchiveUserpic(not_null<Data::Folder*> folder) {
+-	auto result = PrepareImage();
+-	auto paint = QPainter(&result);
+-
+-	folder->paintUserpic(paint, 0, 0, result.width());
+-	return result;
+-}
+-
+-QImage UnreadBadge(not_null<PeerData*> peer) {
+-	const auto history = peer->owner().history(peer->id);
+-	const auto state = history->chatListBadgesState();
+-	if (!state.unread) {
+-		return QImage();
+-	}
+-	const auto counter = (state.unreadCounter > 0)
+-		? QString::number(state.unreadCounter)
+-		: QString();
++QImage UnreadBadge(int count, bool muted) {
++	const auto counter = count ? QString::number(count) : QString();
+ 	Ui::UnreadBadgeStyle unreadSt;
+ 	unreadSt.sizeId = Ui::UnreadBadgeSize::TouchBar;
+-	unreadSt.muted = state.unreadMuted;
++	unreadSt.muted = muted;
+ 	// Use constant values to draw badge regardless of cConfigScale().
+ 	unreadSt.size = kUnreadBadgeSize * float64(style::DevicePixelRatio());
+ 	unreadSt.padding = 4 * float64(style::DevicePixelRatio());
+@@ -135,28 +116,27 @@ NSRect PeerRectByIndex(int index) {
+ 		kCircleDiameter);
+ }
+ 
+-[[nodiscard]] Data::LastseenStatus CalculateLastseenStatus(
+-		not_null<PeerData*> peer) {
+-	if (const auto user = peer->asUser()) {
+-		return user->lastseen();
+-	}
+-	return Data::LastseenStatus();
+-}
+-
+ } // namespace
+ 
+ #pragma mark - PinnedDialogsPanel
+ 
+-@interface PinnedDialogsPanel()
++@interface PinnedDialogsPanel() <PinnedChatActions>
++- (int)indexOfPeer:(TouchBar::PeerId)peerId;
+ @end // @interface PinnedDialogsPanel
+ 
+ @implementation PinnedDialogsPanel {
+ 	struct Pin {
+-		PeerData *peer = nullptr;
+-		Ui::PeerUserpicView userpicView;
++		TouchBar::PeerId peerId = 0;
++		QString name;
++		QImage userpicImage;
+ 		int index = -1;
+-		QImage userpic;
+-		QImage unreadBadge;
++		NativeImage userpic;
++		NativeImage unreadBadge;
++		int badgeCount = -1;
++		bool badgeMuted = false;
++		bool isSelf = false;
++		bool isReplies = false;
++		bool online = false;
+ 
+ 		Ui::Animations::Simple shiftAnimation;
+ 		int shift = 0;
+@@ -167,26 +147,42 @@ @implementation PinnedDialogsPanel {
+ 		bool onTop = false;
+ 
+ 		Ui::Animations::Simple onlineAnimation;
+-		Data::LastseenStatus lastseen;
+ 	};
+ 	rpl::lifetime _lifetime;
+-	Main::Session *_session;
++	TouchBar::HostCommands _commands;
++	NSMutableDictionary *_accessiblePins;
+ 
+ 	std::vector<std::unique_ptr<Pin>> _pins;
+-	QImage _savedMessages;
+-	QImage _repliesMessages;
+-	QImage _archive;
++	NativeImage _savedMessages;
++	NativeImage _repliesMessages;
++	NativeImage _archive;
++	QImage _archiveImage;
++	TouchBar::PeerId _selfPeerId;
++	uint64_t _generation;
++	bool _hasGeneration;
++	bool _invalidated;
+ 
+ 	bool _hasArchive;
+ 	bool _selfUnpinned;
+ 	bool _repliesUnpinned;
+ 
++	Fn<void()> _cancelDrag;
++
+ 	rpl::event_stream<not_null<NSEvent*>> _touches;
+ 	rpl::event_stream<not_null<NSPressGestureRecognizer*>> _gestures;
+ 
+ 	CGFloat _r, _g, _b, _a; // The online circle color.
+ }
+ 
++- (int)indexOfPeer:(TouchBar::PeerId)peerId {
++	for (auto i = 0, count = int(_pins.size()); i != count; ++i) {
++		if (_pins[i]->peerId == peerId) {
++			return i;
++		}
++	}
++	return -1;
++}
++
+ - (void)processHorizontalReorder {
+ 	// This method is a simplified version of the VerticalLayoutReorder class
+ 	// and is adapatized for horizontal use.
+@@ -197,16 +193,16 @@ - (void)processHorizontalReorder {
+ 	};
+ 
+ 	const auto currentStart = _lifetime.make_state<int>(0);
+-	const auto currentPeer = _lifetime.make_state<PeerData*>(nullptr);
++	const auto currentPeer = _lifetime.make_state<TouchBar::PeerId>(0);
+ 	const auto currentState = _lifetime.make_state<State>(State::Cancelled);
+ 	const auto currentDesiredIndex = _lifetime.make_state<int>(-1);
+ 	const auto waitForFinish = _lifetime.make_state<bool>(false);
+ 	const auto isDragging = _lifetime.make_state<bool>(false);
+ 
+-	const auto indexOf = [=](PeerData *p) {
+-		const auto i = ranges::find(_pins, p, &Pin::peer);
+-		Assert(i != end(_pins));
+-		return i - begin(_pins);
++	const auto indexOf = [=](TouchBar::PeerId peerId) {
++		const auto index = [self indexOfPeer:peerId];
++		Assert(index >= 0);
++		return index;
+ 	};
+ 
+ 	const auto setHorizontalShift = [=](const auto &pin, int shift) {
+@@ -216,20 +212,19 @@ - (void)processHorizontalReorder {
+ 
+ 			// Redraw a rectangle
+ 			// from the beginning point of the pin movement to the end point.
+-			auto rect = PeerRectByIndex(indexOf(pin->peer) + [self shift]);
++			auto rect = PeerRectByIndex(indexOf(pin->peerId) + [self shift]);
+ 			const auto absDelta = std::abs(delta);
+ 			rect.origin.x = pin->x - absDelta;
+ 			rect.size.width += absDelta * 2;
+ 			[self setNeedsDisplayInRect:rect];
+ 		}
+ 	};
+ 
+-	const auto updateShift = [=](not_null<PeerData*> peer, int indexHint) {
+-		Expects(indexHint >= 0 && indexHint < _pins.size());
+-
+-		const auto index = (_pins[indexHint]->peer->id == peer->id)
+-			? indexHint
+-			: indexOf(peer);
++	const auto updateShift = [=](TouchBar::PeerId peerId) {
++		const auto index = [self indexOfPeer:peerId];
++		if (index < 0) {
++			return;
++		}
+ 		const auto &entry = _pins[index];
+ 		entry->shift = entry->deltaShift
+ 			+ base::SafeRound(
+@@ -242,14 +237,19 @@ - (void)processHorizontalReorder {
+ 	};
+ 
+ 	const auto moveToShift = [=](int index, int shift) {
+-		Core::Sandbox::Instance().customEnterFromEventLoop([=] {
+-			auto &entry = _pins[index];
++		Expects(index >= 0 && index < int(_pins.size()));
++		const auto peerId = _pins[index]->peerId;
++		_commands.enterAppLoop([=] {
++			const auto currentIndex = [self indexOfPeer:peerId];
++			if (currentIndex < 0) {
++				return;
++			}
++			auto &entry = _pins[currentIndex];
+ 			if (entry->finalShift + entry->deltaShift == shift) {
+ 				return;
+ 			}
+-			const auto peer = entry->peer;
+ 			entry->shiftAnimation.start(
+-				[=] { updateShift(peer, index); },
++				[=] { updateShift(peerId); },
+ 				entry->finalShift,
+ 				shift - entry->deltaShift,
+ 				st::slideWrapDuration);
+@@ -258,12 +258,12 @@ - (void)processHorizontalReorder {
+ 	};
+ 
+ 	const auto cancelCurrentPeer = [=] {
+-		Expects(*currentPeer != nullptr);
++		Expects(*currentPeer != 0);
+ 
+ 		if (*currentState == State::Started) {
+ 			*currentState = State::Cancelled;
+ 		}
+-		*currentPeer = nullptr;
++		*currentPeer = 0;
+ 		for (auto i = 0, count = int(_pins.size()); i != count; ++i) {
+ 			moveToShift(i, 0);
+ 		}
+@@ -274,6 +274,7 @@ - (void)processHorizontalReorder {
+ 			cancelCurrentPeer();
+ 		}
+ 	};
++	_cancelDrag = cancelCurrent;
+ 
+ 	const auto updateOrder = [=](int index, int positionX) {
+ 		const auto shift = positionX - *currentStart;
+@@ -282,15 +283,14 @@ - (void)processHorizontalReorder {
+ 		current->shift = current->finalShift = shift;
+ 		setHorizontalShift(current, shift);
+ 
+-		const auto count = _pins.size();
+-		const auto currentWidth = current->userpic.width();
++		const auto count = int(_pins.size());
++		const auto currentWidth = UserpicSize();
+ 		const auto currentMiddle = current->x + currentWidth / 2;
+ 		*currentDesiredIndex = index;
+ 		if (shift > 0) {
+ 			auto top = current->x - shift;
+ 			for (auto next = index + 1; next != count; ++next) {
+-				const auto &entry = _pins[next];
+-				top += entry->userpic.width();
++				top += currentWidth;
+ 				if (currentMiddle < top) {
+ 					moveToShift(next, 0);
+ 				} else {
+@@ -332,9 +332,9 @@ - (void)processHorizontalReorder {
+ 		*currentDesiredIndex = index;
+ 
+ 		// Raise the pin.
+-		ranges::for_each(_pins, [=](const auto &pin) {
++		for (const auto &pin : _pins) {
+ 			pin->onTop = false;
+-		});
++		}
+ 		_pins[index]->onTop = true;
+ 
+ 		updateOrder(index, positionX);
+@@ -354,12 +354,12 @@ - (void)processHorizontalReorder {
+ 		}
+ 		const auto result = *currentDesiredIndex;
+ 		*currentState = State::Cancelled;
+-		*currentPeer = nullptr;
++		*currentPeer = 0;
+ 
+ 		const auto &current = _pins[index];
+ 		// Since the width of all elements is the same
+ 		// we can use a single value.
+-		current->finalShift += (index - result) * current->userpic.width();
++		current->finalShift += (index - result) * UserpicSize();
+ 
+ 		if (!(current->finalShift + current->deltaShift)) {
+ 			current->shift = 0;
+@@ -368,25 +368,28 @@ - (void)processHorizontalReorder {
+ 		current->horizontalShift = current->finalShift;
+ 		base::reorder(_pins, index, result);
+ 
++		auto order = std::vector<TouchBar::PeerId>();
++		order.reserve(_pins.size());
++		for (const auto &pin : _pins) {
++			order.push_back(pin->peerId);
++		}
++
+ 		*waitForFinish = true;
++		const auto generation = _generation;
+ 		// Call on end of an animation.
+-		base::call_delayed(st::slideWrapDuration, &(*localGuard), [=] {
+-			const auto guard = gsl::finally([=] {
+-				_session->data().notifyPinnedDialogsOrderUpdated();
+-				*waitForFinish = false;
++		base::call_delayed(
++			st::slideWrapDuration,
++			&(*localGuard),
++			[=] {
++				_commands.enterAppLoop([=] {
++					if (index != result
++						&& generation == _generation
++						&& _commands.reorderPinned) {
++						_commands.reorderPinned(order);
++					}
++					*waitForFinish = false;
++				});
+ 			});
+-			if (index == result) {
+-				return;
+-			}
+-			const auto &order = _session->data().pinnedChatsOrder(nullptr);
+-			const auto d = (index < result) ? 1 : -1; // Direction.
+-			for (auto i = index; i != result; i += d) {
+-				_session->data().chatsList()->pinned()->reorder(
+-					order.at(i).history(),
+-					order.at(i + d).history());
+-			}
+-			_session->api().savePinnedOrder(nullptr);
+-		});
+ 
+ 		moveToShift(result, 0);
+ 	};
+@@ -402,7 +405,7 @@ - (void)processHorizontalReorder {
+ 		if (index < 0) {
+ 			return;
+ 		}
+-		*currentPeer = _pins[index]->peer;
++		*currentPeer = _pins[index]->peerId;
+ 	};
+ 
+ 	const auto touchMoved = [=](int touchX) {
+@@ -427,9 +430,7 @@ - (void)processHorizontalReorder {
+ 	};
+ 
+ 	_gestures.events(
+-	) | rpl::filter([=] {
+-		return !(*waitForFinish);
+-	}) | rpl::on_next([=](
++	) | rpl::filter([=] { return !(*waitForFinish); }) | rpl::on_next([=](
+ 			not_null<NSPressGestureRecognizer*> gesture) {
+ 		const auto currentPosition = [gesture locationInView:self].x;
+ 
+@@ -444,9 +445,6 @@ - (void)processHorizontalReorder {
+ 		}
+ 	}, _lifetime);
+ 
+-	_session->data().pinnedDialogsOrderUpdated(
+-	) | rpl::on_next(cancelCurrent, _lifetime);
+-
+ 	_lifetime.add([=] {
+ 		for (const auto &pin : _pins) {
+ 			pin->shiftAnimation.stop();
+@@ -456,13 +454,18 @@ - (void)processHorizontalReorder {
+ 
+ }
+ 
+-- (id)init:(not_null<Main::Session*>)session
+-		destroyEvent:(rpl::producer<>)touchBarSwitches {
++- (id)init:(rpl::producer<TouchBar::PinnedSnapshot>)pinned
++		commands:(TouchBar::HostCommands)commands
++		destroyEvent:(rpl::producer<>)destroyEvent {
+ 	self = [super init];
+-	_session = session;
++	_commands = commands;
+ 	_hasArchive = _selfUnpinned = false;
+-	_savedMessages = SavedMessagesUserpic();
+-	_repliesMessages = RepliesMessagesUserpic();
++	_selfPeerId = 0;
++	_generation = 0;
++	_hasGeneration = false;
++	_invalidated = false;
++	_savedMessages = Native(SavedMessagesUserpic());
++	_repliesMessages = Native(RepliesMessagesUserpic());
+ 
+ 	auto *gesture = [[[NSPressGestureRecognizer alloc]
+ 		initWithTarget:self
+@@ -472,228 +475,202 @@ - (id)init:(not_null<Main::Session*>)session
+ 	gesture.allowableMovement = 0;
+ 	[self addGestureRecognizer:gesture];
+ 
+-	// For some reason, sometimes a parent deallocates not immediately,
+-	// but only after the user's input (mouse movement, key pressing, etc.).
+-	// So we have to use a custom event to destroy the current lifetime
+-	// manually, before it leads to crashes.
+-	std::move(
+-		touchBarSwitches
+-	) | rpl::on_next([=] {
+-		_lifetime.destroy();
+-	}, _lifetime);
++	const auto lastDialogsCount = _lifetime.make_state<int>(0);
+ 
+-	using UpdateFlag = Data::PeerUpdate::Flag;
+-
+-	const auto downloadLifetime = _lifetime.make_state<rpl::lifetime>();
+-	const auto peerChangedLifetime = _lifetime.make_state<rpl::lifetime>();
+-	const auto lastDialogsCount = _lifetime.make_state<rpl::variable<int>>(0);
+-	auto &&peers = ranges::views::all(
+-		_pins
+-	) | ranges::views::transform(&Pin::peer);
+-
+-	const auto updatePanelSize = [=] {
+-		const auto size = lastDialogsCount->current();
+-		if (self.image) {
+-			[self.image release];
+-		}
+-		// TODO: replace it with NSLayoutConstraint.
+-		self.image = [[NSImage alloc] initWithSize:NSMakeSize(
+-			size * (kCircleDiameter + kPinnedButtonsSpace)
+-				+ kPinnedButtonsLeftSkip
+-				- kPinnedButtonsSpace / 2,
+-			kCircleDiameter)];
+-	};
+-	lastDialogsCount->changes(
+-	) | rpl::on_next(updatePanelSize, _lifetime);
+-	const auto singleUserpic = [=](const auto &pin) {
+-		if (IsSelfPeer(pin->peer)) {
+-			pin->userpic = _savedMessages;
+-			return;
+-		} else if (IsRepliesPeer(pin->peer)) {
+-			pin->userpic = _repliesMessages;
++	const auto animateOnline = [=](Pin *pin) {
++		if (![NSApplication sharedApplication].active) {
++			pin->onlineAnimation.stop();
+ 			return;
+ 		}
+-		auto userpic = PrepareImage();
+-		auto p = QPainter(&userpic);
+-
+-		pin->peer->paintUserpic(p, pin->userpicView, 0, 0, userpic.width());
+-		userpic.setDevicePixelRatio(style::DevicePixelRatio());
+-		pin->userpic = std::move(userpic);
+-		const auto userpicIndex = pin->index + [self shift];
+-		[self setNeedsDisplayInRect:PeerRectByIndex(userpicIndex)];
+-	};
+-	const auto updateUserpics = [=] {
+-		ranges::for_each(_pins, singleUserpic);
+-		*lastDialogsCount = [self shift] + int(std::size(_pins));
+-	};
+-	const auto updateBadge = [=](const auto &pin) {
+-		const auto peer = pin->peer;
+-		if (IsSelfPeer(peer)) {
++		const auto online = pin->online;
++		if (pin->onlineAnimation.animating()) {
++			pin->onlineAnimation.change(
++				online ? 1. : 0.,
++				st::dialogsOnlineBadgeDuration);
+ 			return;
+ 		}
+-		pin->unreadBadge = UnreadBadge(peer);
+-
+-		const auto userpicIndex = pin->index + [self shift];
+-		[self setNeedsDisplayInRect:PeerRectByIndex(userpicIndex)];
+-	};
+-	const auto listenToDownloaderFinished = [=] {
+-		_session->downloaderTaskFinished(
+-		) | rpl::on_next([=] {
+-			const auto all = ranges::all_of(_pins, [=](const auto &pin) {
+-				return (!pin->peer->hasUserpic())
+-					|| (!Ui::PeerUserpicLoading(pin->userpicView));
+-			});
+-			if (all) {
+-				downloadLifetime->destroy();
++		const auto peerId = pin->peerId;
++		_commands.enterAppLoop([=] {
++			const auto index = [self indexOfPeer:peerId];
++			if (index < 0) {
++				return;
+ 			}
+-			updateUserpics();
+-		}, *downloadLifetime);
++			const auto s = kOnlineCircleSize + kOnlineCircleStrokeWidth;
++			_pins[index]->onlineAnimation.start(
++				[=] {
++					const auto currentIndex = [self indexOfPeer:peerId];
++					if (currentIndex < 0) {
++						return;
++					}
++					[self setNeedsDisplayInRect:NSMakeRect(
++						_pins[currentIndex]->x + kCircleDiameter - s,
++						0,
++						s,
++						s)];
++				},
++				online ? 0. : 1.,
++				online ? 1. : 0.,
++				st::dialogsOnlineBadgeDuration);
++		});
+ 	};
+-	const auto processOnline = [=](const auto &pin) {
+-		// TODO: this should be replaced
+-		// with the global application timer for online statuses.
+-		const auto onlineChanges
+-			= peerChangedLifetime->make_state<rpl::event_stream<PeerData*>>();
+-		const auto peer = pin->peer;
+-		const auto onlineTimer = peerChangedLifetime->make_state<base::Timer>(
+-			[=] { onlineChanges->fire_copy({ peer }); });
+-
+-		const auto callTimer = [=](const auto &pin) {
+-			onlineTimer->cancel();
+-			if (const auto till = pin->lastseen.onlineTill()) {
+-				const auto left = till - base::unixtime::now();
+-				if (left > 0) {
+-					onlineTimer->callOnce(std::min(86400, left)
+-						* crl::time(1000));
++
++	const auto applySnapshot = [=](TouchBar::PinnedSnapshot snapshot) {
++		if (_hasGeneration && snapshot.generation != _generation) {
++			if (_cancelDrag) {
++				_cancelDrag();
++			}
++			for (const auto &pin : _pins) {
++				pin->shiftAnimation.stop();
++				pin->onlineAnimation.stop();
++			}
++			_pins.clear();
++			[_accessiblePins removeAllObjects];
++		}
++		_hasGeneration = true;
++		_generation = snapshot.generation;
++		_selfPeerId = snapshot.selfPeerId;
++
++		auto orderChanged = (snapshot.items.size() != _pins.size());
++		if (!orderChanged) {
++			for (auto i = 0, count = int(_pins.size()); i != count; ++i) {
++				if (_pins[i]->peerId != snapshot.items[i].peerId) {
++					orderChanged = true;
++					break;
+ 				}
+ 			}
+-		};
+-		callTimer(pin);
++		}
++		if (orderChanged && _cancelDrag) {
++			_cancelDrag();
++		}
+ 
+-		using PeerUpdate = Data::PeerUpdate;
+-		auto to_peer = rpl::map([=](const PeerUpdate &update) -> PeerData* {
+-			return update.peer;
+-		});
+-		rpl::merge(
+-			_session->changes().peerUpdates(
+-				pin->peer,
+-				UpdateFlag::OnlineStatus) | to_peer,
+-			onlineChanges->events()
+-		) | rpl::on_next([=](PeerData *peer) {
+-			const auto it = ranges::find(_pins, peer, &Pin::peer);
+-			if (it == end(_pins)) {
+-				return;
+-			}
+-			const auto &pin = *it;
+-			pin->lastseen = CalculateLastseenStatus(pin->peer);
++		_hasArchive = snapshot.hasArchive;
++		if (_archiveImage != snapshot.archiveUserpic) {
++			_archiveImage = snapshot.archiveUserpic;
++			_archive = Native(_archiveImage);
++		}
+ 
+-			callTimer(pin);
++		auto previous = base::flat_map<TouchBar::PeerId, Pin*>();
++		for (const auto &pin : _pins) {
++			previous.emplace(pin->peerId, pin.get());
++		}
+ 
+-			if (![NSApplication sharedApplication].active) {
+-				pin->onlineAnimation.stop();
+-				return;
++		auto next = std::vector<std::unique_ptr<Pin>>();
++		auto collected = std::vector<Pin*>();
++		next.reserve(snapshot.items.size());
++		for (auto &item : snapshot.items) {
++			std::unique_ptr<Pin> pin;
++			auto isNew = false;
++			if (previous.contains(item.peerId)) {
++				for (auto &old : _pins) {
++					if (old && old->peerId == item.peerId) {
++						pin = std::move(old);
++						break;
++					}
++				}
+ 			}
+-			const auto now = base::unixtime::now();
+-			const auto online = pin->lastseen.isOnline(now);
+-			if (pin->onlineAnimation.animating()) {
+-				pin->onlineAnimation.change(
+-					online ? 1. : 0.,
+-					st::dialogsOnlineBadgeDuration);
+-			} else {
+-				const auto s = kOnlineCircleSize + kOnlineCircleStrokeWidth;
+-				const auto index = pin->index;
+-				Core::Sandbox::Instance().customEnterFromEventLoop([=] {
+-					_pins[index]->onlineAnimation.start(
+-						[=] {
+-							[self setNeedsDisplayInRect:NSMakeRect(
+-								_pins[index]->x + kCircleDiameter - s,
+-								0,
+-								s,
+-								s)];
+-						},
+-						online ? 0. : 1.,
+-						online ? 1. : 0.,
+-						st::dialogsOnlineBadgeDuration);
+-				});
++			if (!pin) {
++				pin = std::make_unique<Pin>();
++				isNew = true;
++			}
++			pin->peerId = item.peerId;
++			pin->name = item.name;
++			pin->index = int(next.size());
++			pin->isSelf = item.isSelf;
++			pin->isReplies = item.isReplies;
++
++			if (item.isSelf) {
++				pin->userpic = _savedMessages;
++			} else if (item.isReplies) {
++				pin->userpic = _repliesMessages;
++			} else if (pin->userpicImage != item.userpic) {
++				pin->userpicImage = item.userpic;
++				pin->userpic = Native(item.userpic);
+ 			}
+-		}, *peerChangedLifetime);
+-	};
+ 
+-	const auto updatePinnedChats = [=] {
+-		_pins = ranges::views::zip(
+-			_session->data().pinnedChatsOrder(nullptr),
+-			ranges::views::ints(0, ranges::unreachable)
+-		) | ranges::views::transform([=](const auto &pair) {
+-			const auto index = pair.second;
+-			auto peer = pair.first.history()->peer;
+-			auto view = peer->createUserpicView();
+-			return std::make_unique<Pin>(Pin{
+-				.peer = std::move(peer),
+-				.userpicView = std::move(view),
+-				.index = index,
+-				.lastseen = CalculateLastseenStatus(peer),
+-			});
+-		}) | ranges::to_vector;
+-		_selfUnpinned = ranges::none_of(peers, &PeerData::isSelf);
+-		_repliesUnpinned = ranges::none_of(peers, &PeerData::isRepliesChat);
++			if (!item.isSelf
++				&& (pin->badgeCount != item.unreadCount
++					|| pin->badgeMuted != item.unreadMuted)) {
++				if (PinnedChatButton *button
++					= _accessiblePins[@(item.peerId)]) {
++					[button setUnreadCount:item.unreadCount];
++					NSAccessibilityPostNotification(
++						button,
++						NSAccessibilityValueChangedNotification);
++				}
++				pin->badgeCount = item.unreadCount;
++				pin->badgeMuted = item.unreadMuted;
++				pin->unreadBadge = (pin->badgeCount < 0)
++					? nullptr
++					: Native(UnreadBadge(pin->badgeCount, pin->badgeMuted));
++			}
+ 
+-		peerChangedLifetime->destroy();
+-		for (const auto &pin : _pins) {
+-			const auto peer = pin->peer;
+-			const auto index = pin->index;
+-
+-			_session->changes().peerUpdates(
+-				peer,
+-				UpdateFlag::Photo
+-			) | rpl::on_next([=](const Data::PeerUpdate &update) {
+-				_pins[index]->userpicView = update.peer->createUserpicView();
+-				listenToDownloaderFinished();
+-			}, *peerChangedLifetime);
+-
+-			if (const auto user = peer->asUser()) {
+-				if (!user->isServiceUser()
+-					&& !user->isBot()
+-					&& !peer->isSelf()) {
+-					processOnline(pin);
++			if (pin->online != item.online) {
++				pin->online = item.online;
++				if (!isNew) {
++					collected.push_back(pin.get());
+ 				}
+ 			}
+ 
+-			rpl::merge(
+-				_session->changes().historyUpdates(
+-					_session->data().history(peer),
+-					Data::HistoryUpdate::Flag::UnreadView
+-				) | rpl::to_empty,
+-				_session->changes().peerFlagsValue(
+-					peer,
+-					UpdateFlag::Notifications
+-				) | rpl::to_empty
+-			) | rpl::on_next([=] {
+-				updateBadge(_pins[index]);
+-			}, *peerChangedLifetime);
+-		}
+-
+-		updateUserpics();
++			if (!isNew && orderChanged) {
++				pin->x = 0;
++				pin->finalShift = 0;
++				pin->deltaShift = 0;
++				pin->horizontalShift = 0;
++				pin->shift = 0;
++				pin->onTop = false;
++			}
++			next.push_back(std::move(pin));
++		}
++		_pins = std::move(next);
++		for (const auto pin : collected) {
++			animateOnline(pin);
++		}
++
++		_selfUnpinned = true;
++		_repliesUnpinned = true;
++		for (const auto &item : snapshot.items) {
++			if (item.isSelf) {
++				_selfUnpinned = false;
++			}
++			if (item.isReplies) {
++				_repliesUnpinned = false;
++			}
++		}
++
++		const auto dialogsCount = [self shift] + int(_pins.size());
++		if (*lastDialogsCount != dialogsCount) {
++			*lastDialogsCount = dialogsCount;
++			if (self.image) {
++				[self.image release];
++			}
++			// TODO: replace it with NSLayoutConstraint.
++			self.image = [[NSImage alloc] initWithSize:NSMakeSize(
++				dialogsCount * (kCircleDiameter + kPinnedButtonsSpace)
++					+ kPinnedButtonsLeftSkip
++					- kPinnedButtonsSpace / 2,
++				kCircleDiameter)];
++		}
++
++		[self setNeedsDisplay:YES];
++		[self accessibleOrderChanged];
+ 	};
+ 
+-	rpl::single(rpl::empty) | rpl::then(
+-		_session->data().pinnedDialogsOrderUpdated()
+-	) | rpl::on_next(updatePinnedChats, _lifetime);
+-
+-	const auto ArchiveId = Data::Folder::kId;
+-	rpl::single(
+-		_session->data().folderLoaded(ArchiveId)
+-	) | rpl::then(
+-		_session->data().chatsListChanges()
+-	) | rpl::filter([](Data::Folder *folder) {
+-		return folder && (folder->id() == ArchiveId);
+-	}) | rpl::on_next([=](Data::Folder *folder) {
+-		_hasArchive = !folder->chatsList()->empty();
+-		if (_archive.isNull()) {
+-			_archive = ArchiveUserpic(folder);
+-		}
+-		updateUserpics();
++	[self processHorizontalReorder];
++	std::move(
++		destroyEvent
++	) | rpl::on_next([=] {
++		_invalidated = true;
++		if (_cancelDrag) {
++			_cancelDrag();
++		}
++		[_accessiblePins removeAllObjects];
++		_lifetime.destroy();
+ 	}, _lifetime);
+ 
++	std::move(
++		pinned
++	) | rpl::on_next(applySnapshot, _lifetime);
++
+ 	const auto updateOnlineColor = [=] {
+ 		auto r = 0, g = 0, b = 0, a = 0;
+ 		st::dialogsOnlineBadgeFg->c.getRgb(&r, &g, &b, &a);
+@@ -710,21 +687,30 @@ - (id)init:(not_null<Main::Session*>)session
+ 	) | rpl::on_next([=] {
+ 		crl::on_main(&(*localGuard), [=] {
+ 			updateOnlineColor();
+-			if (const auto f = _session->data().folderLoaded(ArchiveId)) {
+-				_archive = ArchiveUserpic(f);
++			_archive = Native(_archiveImage);
++			_savedMessages = Native(SavedMessagesUserpic());
++			_repliesMessages = Native(RepliesMessagesUserpic());
++			for (const auto &pin : _pins) {
++				if (pin->isSelf) {
++					pin->userpic = _savedMessages;
++				} else if (pin->isReplies) {
++					pin->userpic = _repliesMessages;
++				} else {
++					pin->userpic = Native(pin->userpicImage);
++				}
++				pin->unreadBadge = (pin->badgeCount < 0)
++					? nullptr
++					: Native(UnreadBadge(pin->badgeCount, pin->badgeMuted));
+ 			}
+-			_savedMessages = SavedMessagesUserpic();
+-			_repliesMessages = RepliesMessagesUserpic();
+-			updateUserpics();
++			[self setNeedsDisplay:YES];
+ 		});
+ 	}, _lifetime);
+ 
+-	listenToDownloaderFinished();
+-	[self processHorizontalReorder];
+ 	return self;
+ }
+ 
+ - (void)dealloc {
++	[_accessiblePins release];
+ 	if (self.image) {
+ 		[self.image release];
+ 	}
+@@ -735,6 +721,75 @@ - (int)shift {
+ 	return (_hasArchive ? 1 : 0) + (_selfUnpinned ? 1 : 0);
+ }
+ 
++- (void)accessibleOrderChanged {
++	if (_accessiblePins) {
++		[self accessibilityChildren];
++		NSAccessibilityPostNotification(
++			self,
++			NSAccessibilityLayoutChangedNotification);
++	}
++}
++
++- (BOOL)isAccessibilityElement {
++	return YES;
++}
++
++- (NSString*)accessibilityRole {
++	return NSAccessibilityGroupRole;
++}
++
++- (NSArray*)accessibilityChildren {
++	if (_invalidated) {
++		return @[];
++	}
++	if (!_accessiblePins) {
++		_accessiblePins = [[NSMutableDictionary alloc] init];
++	}
++	auto *result = [NSMutableArray array];
++	auto *keep = [NSMutableSet set];
++	const auto shift = [self shift];
++	for (auto i = -shift; i < int(_pins.size()); ++i) {
++		const auto archive = (_hasArchive && i == -shift);
++		const auto peerId = archive
++			? TouchBar::PeerId(0)
++			: (i < 0 ? _selfPeerId : _pins[i]->peerId);
++		auto *key = @(peerId);
++		PinnedChatButton *button = _accessiblePins[key];
++		if (!button) {
++			button = [[[PinnedChatButton alloc] init] autorelease];
++			button.accessibilityRole = NSAccessibilityButtonRole;
++			button.accessibilityParent = self;
++			_accessiblePins[key] = button;
++		}
++		const auto name = archive
++			? tr::lng_archived_name(tr::now)
++			: (i < 0 || _pins[i]->isSelf)
++				? tr::lng_saved_messages(tr::now)
++				: _pins[i]->name;
++		button.accessibilityLabel = Platform::Q2NSString(name);
++		const auto count = (i >= 0) ? _pins[i]->badgeCount : -1;
++		[button setUnreadCount:count];
++		button.accessibilityFrameInParentSpace = PeerRectByIndex(i + shift);
++		[keep addObject:key];
++		[result addObject:button];
++	}
++	for (NSNumber *key in _accessiblePins.allKeys) {
++		if (![keep containsObject:key]) {
++			[_accessiblePins removeObjectForKey:key];
++		}
++	}
++	return result;
++}
++
++- (BOOL)pressAccessiblePin:(NSAccessibilityElement*)element {
++	const auto index = [self.accessibilityChildren
++		indexOfObjectIdenticalTo:element];
++	if (index == NSNotFound) {
++		return NO;
++	}
++	return [self activatePinAtIndex:int(index) - [self shift]];
++}
++
+ - (void)gestureHandler:(NSPressGestureRecognizer*)gesture {
+ 	_gestures.fire(std::move(gesture));
+ }
+@@ -747,48 +802,43 @@ - (int)indexFromX:(int)position {
+ }
+ 
+ - (void)performAction:(int)xPosition {
+-	const auto index = [self indexFromX:xPosition];
+-	const auto peer = (index < 0 || index >= int(std::size(_pins)))
+-		? nullptr
+-		: _pins[index]->peer;
+-	if (!peer && !_hasArchive && !_selfUnpinned) {
+-		return;
+-	}
++	[self activatePinAtIndex:[self indexFromX:xPosition]];
++}
+ 
+-	const auto active = Core::App().activePrimaryWindow();
+-	const auto controller = active ? active->sessionController() : nullptr;
+-	if (!controller) {
+-		return;
++- (BOOL)activatePinAtIndex:(int)index {
++	if (_invalidated || index < -[self shift] || index >= int(_pins.size())) {
++		return NO;
+ 	}
+-	const auto openFolder = [=] {
+-		const auto folder = _session->data().folderLoaded(Data::Folder::kId);
+-		if (folder && controller) {
+-			controller->openFolder(folder);
+-		}
+-	};
+-	Core::Sandbox::Instance().customEnterFromEventLoop([=] {
+-		if (_hasArchive && (index == (_selfUnpinned ? -2 : -1))) {
+-			openFolder();
+-		} else {
+-			controller->showPeerHistory((_selfUnpinned && index == -1)
+-				? _session->user()
+-				: peer);
++	const auto isArchive = _hasArchive
++		&& (index == (_selfUnpinned ? -2 : -1));
++	const auto isSelfPlaceholder = (_selfUnpinned && index == -1);
++	const auto peerId = isSelfPlaceholder
++		? _selfPeerId
++		: (index < 0 ? TouchBar::PeerId(0) : _pins[index]->peerId);
++	_commands.enterAppLoop([=] {
++		if (isArchive) {
++			if (_commands.openArchive) {
++				_commands.openArchive();
++			}
++		} else if (_commands.openPeer) {
++			_commands.openPeer(peerId);
+ 		}
+ 	});
++	return YES;
+ }
+ 
+-- (QImage)imageToDraw:(int)i {
++- (CGImageRef)imageToDraw:(int)i {
+ 	Expects(i < int(std::size(_pins)));
+ 	if (i < 0) {
+ 		if (_hasArchive && (i == -[self shift])) {
+-			return _archive;
++			return _archive.get();
+ 		} else if (_selfUnpinned) {
+-			return _savedMessages;
++			return _savedMessages.get();
+ 		} else if (_repliesUnpinned) {
+-			return _repliesMessages;
++			return _repliesMessages.get();
+ 		}
+ 	}
+-	return _pins[i]->userpic;
++	return _pins[i]->userpic.get();
+ }
+ 
+ - (void)drawSinglePin:(int)i rect:(NSRect)dirtyRect {
+@@ -807,17 +857,12 @@ - (void)drawSinglePin:(int)i rect:(NSRect)dirtyRect {
+ 		return;
+ 	}
+ 	CGContextRef context = [[NSGraphicsContext currentContext] CGContext];
+-	{
+-		CGImageRef image = ([self imageToDraw:i]).toCGImage();
+-		CGContextDrawImage(context, rect, image);
+-		CGImageRelease(image);
+-	}
++	CGContextDrawImage(context, rect, [self imageToDraw:i]);
+ 
+ 	if (i >= 0) {
+ 		const auto &pin = _pins[i];
+ 		const auto rectRight = NSMaxX(rect);
+-		if (!pin->unreadBadge.isNull()) {
+-			CGImageRef image = pin->unreadBadge.toCGImage();
++		if (const auto image = pin->unreadBadge.get()) {
+ 			const auto w = CGImageGetWidth(image)
+ 				/ float64(style::DevicePixelRatio());
+ 			const auto borderRect = CGRectMake(
+@@ -827,11 +872,9 @@ - (void)drawSinglePin:(int)i rect:(NSRect)dirtyRect {
+ 				CGImageGetHeight(image)
+ 					/ float64(style::DevicePixelRatio()));
+ 			CGContextDrawImage(context, borderRect, image);
+-			CGImageRelease(image);
+ 			return;
+ 		}
+-		const auto now = base::unixtime::now();
+-		const auto online = pin->lastseen.isOnline(now);
++		const auto online = pin->online;
+ 		const auto value = pin->onlineAnimation.value(online ? 1. : 0.);
+ 		if (value < 0.05) {
+ 			return;
+diff --git a/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.mm b/Telegram/SourceFiles/platform/mac/touchbar/items/mac_scrubber_item.mm
+@@ -7,72 +7,38 @@
+ */
+ #include "platform/mac/touchbar/items/mac_scrubber_item.h"
+ 
+-#include "api/api_common.h"
+-#include "api/api_sending.h"
+-#include "base/call_delayed.h"
+ #include "base/platform/mac/base_utilities_mac.h"
+-#include "ui/boxes/confirm_box.h"
+-#include "ui/painter.h"
+-#include "chat_helpers/emoji_list_widget.h"
+-#include "core/sandbox.h"
+-#include "core/application.h"
+-#include "core/core_settings.h"
+-#include "data/data_chat_participant_status.h"
+-#include "data/data_document.h"
+-#include "data/data_document_media.h"
+-#include "data/data_file_origin.h"
+-#include "data/data_forum_topic.h"
+-#include "data/data_session.h"
+-#include "data/stickers/data_stickers.h"
+-#include "history/history.h"
+-#include "lang/lang_keys.h"
+-#include "main/main_session.h"
++#include "platform/mac/touchbar/items/mac_sticker_item_view.h"
++#include "platform/mac/touchbar/items/mac_touchbar_emoji_images.h"
+ #include "platform/mac/touchbar/mac_touchbar_common.h"
+-#include "styles/style_basic.h"
++#include "ui/emoji_config.h"
++#include "ui/power_saving.h"
++
+ #include "styles/style_settings.h"
+ #include "styles/style_settings_premium.h"
+-#include "ui/widgets/fields/input_field.h"
+-#include "window/section_widget.h"
+-#include "window/window_controller.h"
+-#include "window/window_session_controller.h"
+ 
+ #import <AppKit/NSCustomTouchBarItem.h>
+ #import <AppKit/NSGestureRecognizer.h>
+ #import <AppKit/NSImage.h>
+ #import <AppKit/NSImageView.h>
+ #import <AppKit/NSPressGestureRecognizer.h>
+-#import <AppKit/NSScrollView.h>
+ #import <AppKit/NSScrubber.h>
+ #import <AppKit/NSScrubberItemView.h>
+ #import <AppKit/NSScrubberLayout.h>
+ #import <AppKit/NSSegmentedControl.h>
+ #import <AppKit/NSTextField.h>
+ 
+-#include <QtWidgets/QTextEdit>
++#include <QtWidgets/QApplication>
+ 
+ using TouchBar::kCircleDiameter;
+ using TouchBar::CreateNSImageFromStyleIcon;
+ 
+ namespace {
+ 
+ //https://developer.apple.com/design/human-interface-guidelines/macos/touch-bar/touch-bar-icons-and-images/
+-constexpr auto kIdealIconSize = 36;
+ constexpr auto kSegmentIconSize = 25;
+ constexpr auto kSegmentSize = 92;
+ 
+-constexpr auto kMaxStickerSets = 5;
+-
+-constexpr auto kGestureStateProcessed = {
+-	NSGestureRecognizerStateChanged,
+-	NSGestureRecognizerStateBegan,
+-};
+-
+-constexpr auto kGestureStateFinished = {
+-	NSGestureRecognizerStateEnded,
+-	NSGestureRecognizerStateCancelled,
+-	NSGestureRecognizerStateFailed,
+-};
+-
+ const auto kStickersScrubber = @"scrubberStickers";
+ const auto kEmojiScrubber = @"scrubberEmoji";
+ 
+@@ -90,254 +56,47 @@ inline bool IsSticker(ScrubberItemType type) {
+ 	return type == ScrubberItemType::Sticker;
+ }
+ 
+-struct PickerScrubberItem {
+-	PickerScrubberItem(QString title) : title(title) {
+-	}
+-	PickerScrubberItem(DocumentData *document) : document(document) {
+-		mediaView = document->createMediaView();
+-		setThumbnail(mediaView->getStickerSmallNow());
+-	}
+-	PickerScrubberItem(EmojiPtr emoji) : emoji(emoji) {
+-	}
+-
+-	void updateThumbnail() {
+-		if (!document || !image.isNull()) {
+-			return;
+-		}
+-		setThumbnail(mediaView->getStickerSmall());
+-	}
+-
+-	void setThumbnail(Image *sticker) {
+-		if (!sticker) {
+-			return;
+-		}
+-		const auto size = sticker->size()
+-			.scaled(kCircleDiameter, kCircleDiameter, Qt::KeepAspectRatio);
+-		image = sticker->pixSingle(
+-			size,
+-			{ .outer = { kCircleDiameter, kCircleDiameter } }).toImage();
+-	}
+-
+-	bool isStickerLoaded() const {
+-		return !image.isNull();
+-	}
+-
+-	QString title = QString();
+-
+-	DocumentData *document = nullptr;
+-	std::shared_ptr<Data::DocumentMedia> mediaView = nullptr;
+-	QImage image;
+-
+-	EmojiPtr emoji = nullptr;
+-};
+-
+-struct PickerScrubberItemsHolder {
+-	std::vector<PickerScrubberItem> stickers;
+-	std::vector<PickerScrubberItem> emoji;
+-
+-	int size(ScrubberItemType type) {
+-		return IsSticker(type) ? stickers.size() : emoji.size();
+-	}
+-
+-	auto at(int index, ScrubberItemType type) {
+-		return IsSticker(type) ? stickers[index] : emoji[index];
+-	}
+-};
+-
+ using Platform::Q2NSString;
+-using Platform::Q2NSImage;
+-
+-NSImage *CreateNSImageFromEmoji(EmojiPtr emoji) {
+-	auto image = QImage(
+-		QSize(kIdealIconSize, kIdealIconSize) * style::DevicePixelRatio(),
+-		QImage::Format_ARGB32_Premultiplied);
+-	image.setDevicePixelRatio(style::DevicePixelRatio());
+-	image.fill(Qt::black);
+-	{
+-		auto paint = QPainter(&image);
+-		auto hq = PainterHighQualityEnabler(paint);
+-		Ui::Emoji::Draw(
+-			paint,
+-			emoji,
+-			Ui::Emoji::GetSizeTouchbar(),
+-			0,
+-			0);
+-	}
+-	return Q2NSImage(image);
+-}
+-
+-auto ActiveChat(not_null<Window::Controller*> controller) {
+-	if (const auto sessionController = controller->sessionController()) {
+-		return sessionController->activeChatCurrent();
+-	}
+-	return Dialogs::Key();
+-}
+-
+-bool CanSendToActiveChat(
+-		not_null<Window::Controller*> controller,
+-			ChatRestriction right) {
+-	if (const auto topic = ActiveChat(controller).topic()) {
+-		return Data::CanSend(topic, right);
+-	} else if (const auto history = ActiveChat(controller).history()) {
+-		return Data::CanSend(history->peer, right);
+-	}
+-	return false;
+-}
+-
+-std::optional<QString> RestrictionToSend(
+-		not_null<Window::Controller*> controller,
+-		ChatRestriction right) {
+-	if (const auto peer = ActiveChat(controller).peer()) {
+-		if (const auto error = Data::RestrictionError(peer, right)) {
+-			return *error;
+-		}
+-	}
+-	return std::nullopt;
+-}
+-
+-QString TitleRecentlyUsed(const Data::StickersSets &sets) {
+-	const auto it = sets.find(Data::Stickers::CloudRecentSetId);
+-	return (it != sets.cend())
+-		? it->second->title
+-		: tr::lng_recent_stickers(tr::now);
+-}
+-
+-void AppendStickerSet(
+-		const Data::StickersSets &sets,
+-		std::vector<PickerScrubberItem> &to,
+-		uint64 setId) {
+-	const auto it = sets.find(setId);
+-	if (it == sets.cend() || it->second->stickers.isEmpty()) {
+-		return;
+-	}
+-	const auto set = it->second.get();
+-	if (set->flags & Data::StickersSetFlag::Archived) {
+-		return;
+-	}
+-	if (!(set->flags & Data::StickersSetFlag::Installed)) {
+-		return;
+-	}
+-
+-	to.emplace_back(PickerScrubberItem(set->title.isEmpty()
+-		? set->shortName
+-		: set->title));
+-	for (const auto sticker : set->stickers) {
+-		to.emplace_back(PickerScrubberItem(sticker));
+-	}
+-}
+-
+-void AppendRecentStickers(
+-		const Data::StickersSets &sets,
+-		RecentStickerPack &recentPack,
+-		std::vector<PickerScrubberItem> &to) {
+-	const auto cloudIt = sets.find(Data::Stickers::CloudRecentSetId);
+-	const auto cloudCount = (cloudIt != sets.cend())
+-		? cloudIt->second->stickers.size()
+-		: 0;
+-	if (cloudCount > 0) {
+-		to.emplace_back(PickerScrubberItem(cloudIt->second->title));
+-		for (const auto document : cloudIt->second->stickers) {
+-			if (document->owner().stickers().isFaved(document)) {
+-				continue;
+-			}
+-			to.emplace_back(PickerScrubberItem(document));
+-		}
+-	}
+-	for (const auto &recent : recentPack) {
+-		to.emplace_back(PickerScrubberItem(recent.first));
+-	}
+-}
+-
+-void AppendFavedStickers(
+-		const Data::StickersSets &sets,
+-		std::vector<PickerScrubberItem> &to) {
+-	const auto it = sets.find(Data::Stickers::FavedSetId);
+-	const auto count = (it != sets.cend())
+-		? it->second->stickers.size()
+-		: 0;
+-	if (!count) {
+-		return;
+-	}
+-	to.emplace_back(PickerScrubberItem(
+-		tr::lng_mac_touchbar_favorite_stickers(tr::now)));
+-	for (const auto document : it->second->stickers) {
+-		to.emplace_back(PickerScrubberItem(document));
+-	}
+-}
+-
+-[[nodiscard]] EmojiPack RecentEmojiSection() {
+-	const auto list = Core::App().settings().recentEmoji();
+-	auto result = EmojiPack();
+-	result.reserve(list.size());
+-	for (const auto &emoji : list) {
+-		if (const auto one = std::get_if<EmojiPtr>(&emoji.id.data)) {
+-			result.push_back(*one);
+-		}
+-	}
+-	return result;
+-}
+-
+-void AppendEmojiPacks(
+-		const Data::StickersSets &sets,
+-		std::vector<PickerScrubberItem> &to) {
+-	for (auto i = 0; i != ChatHelpers::kEmojiSectionCount; ++i) {
+-		const auto section = static_cast<Ui::Emoji::Section>(i);
+-		const auto list = (section == Ui::Emoji::Section::Recent)
+-			? RecentEmojiSection()
+-			: Ui::Emoji::GetSection(section);
+-		const auto title = (section == Ui::Emoji::Section::Recent)
+-			? TitleRecentlyUsed(sets)
+-			: ChatHelpers::EmojiCategoryTitle(i)(tr::now);
+-		to.emplace_back(title);
+-		for (const auto &emoji : list) {
+-			to.emplace_back(PickerScrubberItem(emoji));
+-		}
+-	}
+-}
+ 
+ } // namespace
+ 
+-@interface PickerScrubberItemView : NSScrubberImageItemView {
+-	@public
+-	DocumentId documentId;
+-}
+-@end // @interface PickerScrubberItemView
+-@implementation PickerScrubberItemView
+-@end // @implementation PickerScrubberItemView
+-
+ #pragma mark - PickerCustomTouchBarItem
+ 
+ @interface PickerCustomTouchBarItem : NSCustomTouchBarItem
+ 	<NSScrubberDelegate,
+ 	NSScrubberDataSource,
+ 	NSScrubberFlowLayoutDelegate>
++- (void)invalidate;
++- (rpl::producer<>)closeRequests;
++- (rpl::lifetime &)lifetime;
+ @end // @interface PickerCustomTouchBarItem
+ 
+ @implementation PickerCustomTouchBarItem {
+ 	ScrubberItemType _type;
+-	std::shared_ptr<PickerScrubberItemsHolder> _itemsDataSource;
+-	std::unique_ptr<PickerScrubberItem> _error;
+-	DocumentId _lastPreviewedSticker;
+-	Window::Controller *_controller;
+-	History *_history;
++	TouchBar::RootHost _host;
++	TouchBar::ScrubberSnapshot _snapshot;
++	bool _hasSnapshot;
++	TouchBarEmojiImages *_emojiImages;
++	NSCache *_thumbnails;
++	NSMapTable<PickerScrubberItemView*, NSNumber*> *_stickerCells;
++	NSRange _visibleStickers;
++	bool _observingVisibility;
++	uint64_t _lastPreviewedSticker;
+ 
+ 	rpl::event_stream<> _closeRequests;
+ 	rpl::lifetime _lifetime;
+ }
+ 
+ - (id)init:(ScrubberItemType)type
+-		controller:(not_null<Window::Controller*>)controller
+-		items:(std::shared_ptr<PickerScrubberItemsHolder>)items {
+-	Expects(controller->sessionController() != nullptr);
++		host:(TouchBar::RootHost)host {
+ 	self = [super initWithIdentifier:IsSticker(type)
+ 		? kStickersScrubber
+ 		: kEmojiScrubber];
+ 	if (!self) {
+ 		return self;
+ 	}
+ 	_type = type;
+-	_controller = controller;
+-	_itemsDataSource = items;
++	_host = host;
+ 
+ 	auto *scrubber = [[[NSScrubber alloc] initWithFrame:NSZeroRect]
+ 		autorelease];
+@@ -355,80 +114,184 @@ - (id)init:(ScrubberItemType)type
+ 		forItemIdentifier:kStickerItemIdentifier];
+ 	[scrubber registerClass:[NSScrubberTextItemView class]
+ 		forItemIdentifier:kPickerTitleItemIdentifier];
+-	[scrubber registerClass:[NSScrubberImageItemView class]
++	[scrubber registerClass:[PickerImageItemView class]
+ 		forItemIdentifier:kEmojiItemIdentifier];
+ 
+ 	if (IsSticker(type)) {
++		_thumbnails = [[NSCache alloc] init];
++		_thumbnails.countLimit = 64;
++		_stickerCells = [[NSMapTable weakToStrongObjectsMapTable] retain];
++		[self addObserver:self
++			forKeyPath:@"visible"
++			options:0
++			context:&_observingVisibility];
++		_observingVisibility = true;
++		PowerSaving::Changes() | rpl::on_next([=] {
++			[self updatePlayback];
++		}, _lifetime);
+ 		auto *gesture = [[[NSPressGestureRecognizer alloc]
+ 			initWithTarget:self
+ 			action:@selector(gesturePreviewHandler:)] autorelease];
+ 		gesture.allowedTouchTypes = NSTouchTypeMaskDirect;
+ 		gesture.minimumPressDuration = QApplication::startDragTime() / 1000.;
+ 		gesture.allowableMovement = 0;
+ 		[scrubber addGestureRecognizer:gesture];
+-
+-		const auto kRight = ChatRestriction::SendStickers;
+-		if (const auto error = RestrictionToSend(_controller, kRight)) {
+-			_error = std::make_unique<PickerScrubberItem>(
+-				tr::lng_restricted_send_stickers_all(tr::now));
+-		}
+ 	} else {
+-		const auto kRight = ChatRestriction::SendOther;
+-		if (const auto error = RestrictionToSend(_controller, kRight)) {
+-			_error = std::make_unique<PickerScrubberItem>(
+-				tr::lng_restricted_send_message_all(tr::now));
+-		}
++		_emojiImages = [[TouchBarEmojiImages alloc] init];
++		Ui::Emoji::Updated() | rpl::on_next([=] {
++			[_emojiImages release];
++			_emojiImages = [[TouchBarEmojiImages alloc] init];
++			[scrubber reloadData];
++		}, _lifetime);
+ 	}
+ 	_lastPreviewedSticker = 0;
+ 
+ 	self.view = scrubber;
++
++	auto snapshots = IsSticker(type)
++		? _host.stickers
++		: _host.emoji;
++	std::move(snapshots) | rpl::on_next([=](
++		TouchBar::ScrubberSnapshot snapshot) {
++		if (_hasSnapshot && snapshot.revision == _snapshot.revision) {
++			return;
++		}
++		_hasSnapshot = true;
++		_snapshot = std::move(snapshot);
++		[scrubber reloadData];
++		[self updatePlayback];
++	}, _lifetime);
++	if (IsSticker(type) && _host.commands.refreshStickers) {
++		_host.commands.refreshStickers();
++	} else if (!IsSticker(type) && _host.commands.refreshEmoji) {
++		_host.commands.refreshEmoji();
++	}
+ 	return self;
+ }
+ 
+-- (PickerScrubberItem)itemAt:(int)index {
+-	return _error ? *_error : _itemsDataSource->at(index, _type);
++- (BOOL)hasError {
++	return !_snapshot.error.isEmpty();
+ }
+ 
+-- (void)gesturePreviewHandler:(NSPressGestureRecognizer*)gesture {
+-	const auto customEnter = [=](auto &&callback) {
+-		Core::Sandbox::Instance().customEnterFromEventLoop([=] {
+-			if (_controller) {
+-				callback();
+-			}
+-		});
+-	};
++- (NSInteger)itemCount {
++	return [self hasError] ? 1 : NSInteger(_snapshot.items.size());
++}
+ 
+-	const auto checkState = [&](const auto &states) {
+-		return ranges::contains(states, gesture.state);
+-	};
++- (TouchBar::ScrubberItem)itemAt:(NSInteger)index {
++	if ([self hasError]) {
++		auto item = TouchBar::ScrubberItem();
++		item.kind = TouchBar::ScrubberKind::Title;
++		item.title = _snapshot.error;
++		return item;
++	}
++	if (index < 0 || index >= NSInteger(_snapshot.items.size())) {
++		return TouchBar::ScrubberItem();
++	}
++	return _snapshot.items[index];
++}
+ 
+-	if (checkState(kGestureStateProcessed)) {
+-		NSScrollView *scrollView = self.view;
+-		auto *container = scrollView.documentView.subviews.firstObject;
+-		if (!container) {
+-			return;
++- (BOOL)playsAtIndex:(NSInteger)index {
++	return self.visible
++		&& NSLocationInRange(index, _visibleStickers)
++		&& !On(PowerSaving::kStickersPanel);
++}
++
++- (BOOL)shouldPlayAtIndex:(NSInteger)index {
++	if (![self playsAtIndex:index]) {
++		return NO;
++	}
++	const auto item = [self itemAt:index];
++	return item.kind == TouchBar::ScrubberKind::Sticker && item.animated;
++}
++
++- (void)updatePlayback {
++	for (PickerScrubberItemView *cell in _stickerCells.keyEnumerator) {
++		const auto index = [_stickerCells objectForKey:cell].integerValue;
++		[cell setPlaying:[self shouldPlayAtIndex:index]];
++	}
++}
++
++- (void)observeValueForKeyPath:(NSString*)path
++		ofObject:(id)object
++		change:(NSDictionary*)change
++		context:(void*)context {
++	if (context == &_observingVisibility) {
++		[self updatePlayback];
++	} else {
++		[super observeValueForKeyPath:path
++			ofObject:object
++			change:change
++			context:context];
++	}
++}
++
++- (void)scrubber:(NSScrubber*)scrubber didChangeVisibleRange:(NSRange)range {
++	_visibleStickers = range;
++	[self updatePlayback];
++}
++
++- (void)stopPlayback {
++	if (_observingVisibility) {
++		[self removeObserver:self
++			forKeyPath:@"visible"
++			context:&_observingVisibility];
++		_observingVisibility = false;
++	}
++	for (PickerScrubberItemView *cell in _stickerCells.keyEnumerator) {
++		[cell setPlaying:NO];
++	}
++	[_stickerCells removeAllObjects];
++}
++
++- (void)invalidate {
++	[self stopPlayback];
++	NSScrubber *scrubber = (NSScrubber*)self.view;
++	scrubber.delegate = nil;
++	scrubber.dataSource = nil;
++	for (NSGestureRecognizer *gesture in scrubber.gestureRecognizers) {
++		gesture.target = nil;
++	}
++	_lifetime.destroy();
++}
++
++- (void)dealloc {
++	[self stopPlayback];
++	[_stickerCells release];
++	[_emojiImages release];
++	[_thumbnails release];
++	[super dealloc];
++}
++
++- (void)sendPreview:(uint64_t)documentId {
++	const auto commands = _host.commands;
++	if (commands.enterAppLoop && commands.previewSticker) {
++		commands.enterAppLoop([=] { commands.previewSticker(documentId); });
++	}
++}
++
++- (void)gesturePreviewHandler:(NSPressGestureRecognizer*)gesture {
++	if (gesture.state == NSGestureRecognizerStateChanged
++		|| gesture.state == NSGestureRecognizerStateBegan) {
++		auto *scrubber = self.view;
++		const auto point = [gesture locationInView:scrubber.superview];
++		auto *hit = [scrubber hitTest:point];
++		while (hit && hit != scrubber
++				&& ![hit isKindOfClass:[PickerScrubberItemView class]]) {
++			hit = hit.superview;
+ 		}
+-		const auto point = [gesture locationInView:container];
+-
+-		for (PickerScrubberItemView *item in container.subviews) {
+-			if (![item isMemberOfClass:[PickerScrubberItemView class]]
+-				|| (item->documentId == _lastPreviewedSticker)
+-				|| !NSPointInRect(point, item.frame)) {
+-				continue;
+-			}
+-			_lastPreviewedSticker = item->documentId;
+-			auto &owner = _controller->sessionController()->session().data();
+-			const auto doc = owner.document(item->documentId);
+-			customEnter([=] {
+-				_controller->widget()->showMediaPreview(
+-					Data::FileOrigin(),
+-					doc);
+-			});
+-			break;
++		const auto id = (hit && hit != scrubber)
++			? ((PickerScrubberItemView*)hit)->documentId
++			: uint64_t();
++		if (id == _lastPreviewedSticker) {
++			return;
+ 		}
+-	} else if (checkState(kGestureStateFinished)) {
+-		customEnter([=] { _controller->widget()->hideMediaPreview(); });
++		_lastPreviewedSticker = id;
++		[self sendPreview:id];
++	} else if (gesture.state == NSGestureRecognizerStateEnded
++		|| gesture.state == NSGestureRecognizerStateCancelled
++		|| gesture.state == NSGestureRecognizerStateFailed) {
+ 		_lastPreviewedSticker = 0;
++		[self sendPreview:0];
+ 	}
+ }
+ 
+@@ -439,24 +302,27 @@ - (void)encodeWithCoder:(nonnull NSCoder*)aCoder {
+ #pragma mark - NSScrubberDelegate
+ 
+ - (NSInteger)numberOfItemsForScrubber:(NSScrubber*)scrubber {
+-	return _error ? 1 : _itemsDataSource->size(_type);
++	return [self itemCount];
+ }
+ 
+ - (NSScrubberItemView*)scrubber:(NSScrubber*)scrubber
+ 		viewForItemAtIndex:(NSInteger)index {
+ 	const auto item = [self itemAt:index];
+-	if (const auto document = item.document) {
++	if (item.kind == TouchBar::ScrubberKind::Sticker) {
+ 		PickerScrubberItemView *itemView = [scrubber
+ 			makeItemWithIdentifier:kStickerItemIdentifier
+ 			owner:self];
+-		itemView.imageView.image = Q2NSImage(item.image);
+-		itemView->documentId = document->id;
++		[itemView showDocumentId:item.documentId
++			commands:_host.commands
++			cache:_thumbnails];
++		[_stickerCells setObject:@(index) forKey:itemView];
++		[itemView setPlaying:[self shouldPlayAtIndex:index]];
+ 		return itemView;
+-	} else if (const auto emoji = item.emoji) {
++	} else if (item.kind == TouchBar::ScrubberKind::Emoji) {
+ 		NSScrubberImageItemView *itemView = [scrubber
+ 			makeItemWithIdentifier:kEmojiItemIdentifier
+ 			owner:self];
+-		itemView.imageView.image = CreateNSImageFromEmoji(emoji);
++		[_emojiImages showByIndex:item.emojiIndex inView:itemView.imageView];
+ 		return itemView;
+ 	} else {
+ 		NSScrubberTextItemView *itemView = [scrubber
+@@ -478,48 +344,32 @@ - (NSSize)scrubber:(NSScrubber*)scrubber
+ - (void)scrubber:(NSScrubber*)scrubber
+ 		didSelectItemAtIndex:(NSInteger)index {
+ 	scrubber.selectedIndex = -1;
+-	const auto sticker = _itemsDataSource->at(index, _type);
+-	const auto document = sticker.document;
+-	const auto emoji = sticker.emoji;
+-	const auto kRight = document
+-		? ChatRestriction::SendStickers
+-		: ChatRestriction::SendOther;
+-	if (!CanSendToActiveChat(_controller, kRight) || _error) {
++	if ([self hasError]
++		|| index < 0
++		|| index >= NSInteger(_snapshot.items.size())) {
+ 		return;
+ 	}
+-	auto callback = [=] {
+-		if (document) {
+-			if (const auto error = RestrictionToSend(_controller, kRight)) {
+-				_controller->show(Ui::MakeInformBox(*error));
+-				return true;
+-			} else if (Window::ShowSendPremiumError(_controller->sessionController(), document)) {
+-				return true;
+-			}
+-			Api::SendExistingDocument(
+-				Api::MessageToSend(
+-					Api::SendAction(ActiveChat(_controller).history())),
+-				document);
+-			return true;
+-		} else if (emoji) {
+-			if (const auto error = RestrictionToSend(_controller, kRight)) {
+-				_controller->show(Ui::MakeInformBox(*error));
+-				return true;
+-			} else if (const auto inputField = qobject_cast<QTextEdit*>(
+-					QApplication::focusWidget())) {
+-				Ui::InsertEmojiAtCursor(inputField->textCursor(), emoji);
+-				Core::App().settings().incrementRecentEmoji({ emoji });
+-				return true;
+-			}
+-		}
+-		return false;
+-	};
+-
+-	if (!Core::Sandbox::Instance().customEnterFromEventLoop(
+-			std::move(callback))) {
++	const auto item = [self itemAt:index];
++	if (item.kind == TouchBar::ScrubberKind::Title) {
+ 		return;
+ 	}
+-
+-	_closeRequests.fire({});
++	const auto commands = _host.commands;
++	if (!commands.enterAppLoop) {
++		return;
++	}
++	commands.enterAppLoop([=] {
++		auto ok = false;
++		if (item.kind == TouchBar::ScrubberKind::Sticker) {
++			ok = commands.sendSticker
++				&& commands.sendSticker(item.documentId);
++		} else if (item.kind == TouchBar::ScrubberKind::Emoji) {
++			ok = commands.insertEmoji
++				&& commands.insertEmoji(item.emojiIndex);
++		}
++		if (ok) {
++			_closeRequests.fire({});
++		}
++	});
+ }
+ 
+ - (rpl::producer<>)closeRequests {
+@@ -535,23 +385,20 @@ - (void)scrubber:(NSScrubber*)scrubber
+ #pragma mark - StickerEmojiPopover
+ 
+ @implementation StickerEmojiPopover {
+-	Window::Controller *_controller;
+-	Main::Session *_session;
+-	std::shared_ptr<PickerScrubberItemsHolder> _itemsDataSource;
+-	ScrubberItemType _waitingForUpdate;
++	TouchBar::RootHost _host;
+ 
++	rpl::event_stream<> _invalidations;
+ 	rpl::lifetime _lifetime;
+ }
+ 
+-- (id)init:(not_null<Window::Controller*>)controller
+-		identifier:(NSTouchBarItemIdentifier)identifier {
++- (id)init:(TouchBar::RootHost)host
++		identifier:(NSTouchBarItemIdentifier)identifier
++		destroyEvent:(rpl::producer<>)destroyEvent {
+ 	self = [super initWithIdentifier:identifier];
+ 	if (!self) {
+ 		return nil;
+ 	}
+-	_controller = controller;
+-	_session = &controller->sessionController()->session();
+-	_waitingForUpdate = ScrubberItemType::None;
++	_host = host;
+ 
+ 	auto *segment = [[[NSSegmentedControl alloc] init] autorelease];
+ 	const auto size = kSegmentIconSize;
+@@ -573,49 +420,26 @@ - (id)init:(not_null<Window::Controller*>)controller
+ 
+ 	self.popoverTouchBar = [[[NSTouchBar alloc] init] autorelease];
+ 	self.popoverTouchBar.delegate = self;
+-
+-	controller->sessionController()->activeChatValue(
+-	) | rpl::map([](Dialogs::Key k) {
+-		const auto topic = k.topic();
+-		const auto peer = k.peer();
+-		const auto right = ChatRestriction::SendStickers;
+-		return peer
+-			&& (topic
+-				? Data::CanSend(topic, right)
+-				: Data::CanSend(peer, right));
+-	}) | rpl::distinct_until_changed(
+-	) | rpl::on_next([=](bool value) {
+-		[self dismissPopover:nil];
++	std::move(destroyEvent) | rpl::on_next([=] {
++		[self invalidate];
+ 	}, _lifetime);
+-
+-
+-	_itemsDataSource = std::make_shared<PickerScrubberItemsHolder>();
+-	const auto localGuard = _lifetime.make_state<base::has_weak_ptr>();
+-	// Workaround.
+-	// A little waiting for the sticker sets and the ending animation.
+-	base::call_delayed(st::slideDuration, &(*localGuard), [=] {
+-		[self updateStickers];
+-		[self updateEmoji];
+-	});
+-
+-	rpl::merge(
+-		rpl::merge(
+-			_session->data().stickers().updated(
+-				Data::StickersType::Stickers),
+-			_session->data().stickers().recentUpdated(
+-				Data::StickersType::Stickers)
+-		) | rpl::map_to(ScrubberItemType::Sticker),
+-		rpl::merge(
+-			Core::App().settings().recentEmojiUpdated(),
+-			Ui::Emoji::Updated()
+-		) | rpl::map_to(ScrubberItemType::Emoji)
+-	) | rpl::on_next([=](ScrubberItemType type) {
+-		_waitingForUpdate = type;
++	rpl::duplicate(_host.root) | rpl::skip(1) | rpl::on_next([=](
++			TouchBar::RootSnapshot snapshot) {
++		if (!snapshot.pickerAvailable) {
++			[self invalidate];
++		}
+ 	}, _lifetime);
+-
+ 	return self;
+ }
+ 
++- (void)invalidate {
++	[(NSSegmentedControl*)self.collapsedRepresentation setTarget:nil];
++	self.popoverTouchBar.delegate = nil;
++	_invalidations.fire({});
++	_lifetime.destroy();
++	[self dismissPopover:nil];
++}
++
+ - (NSTouchBarItem*)touchBar:(NSTouchBar*)touchBar
+ 		makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
+ 	if (!touchBar) {
+@@ -628,92 +452,49 @@ - (NSTouchBarItem*)touchBar:(NSTouchBar*)touchBar
+ 	if (isEqual(kStickersScrubber)) {
+ 		auto *item = [[[PickerCustomTouchBarItem alloc]
+ 			init:(ScrubberItemType::Sticker)
+-			controller:_controller
+-			items:_itemsDataSource] autorelease];
++			host:_host] autorelease];
+ 		auto &lifetime = [item lifetime];
++		_invalidations.events() | rpl::on_next([=] {
++			[item invalidate];
++		}, lifetime);
+ 		[item closeRequests] | rpl::on_next([=] {
+ 			[self dismissPopover:nil];
+-			[self updateStickers];
+ 		}, lifetime);
+ 		return item;
+ 	} else if (isEqual(kEmojiScrubber)) {
+-		return [[[PickerCustomTouchBarItem alloc]
++		auto *item = [[[PickerCustomTouchBarItem alloc]
+ 			init:(ScrubberItemType::Emoji)
+-			controller:_controller
+-			items:_itemsDataSource] autorelease];
++			host:_host] autorelease];
++		auto &lifetime = [item lifetime];
++		_invalidations.events() | rpl::on_next([=] {
++			[item invalidate];
++		}, lifetime);
++		[item closeRequests] | rpl::on_next([=] {
++			[self dismissPopover:nil];
++		}, lifetime);
++		return item;
+ 	}
+ 	return nil;
+ }
+ 
+ - (void)segmentClicked:(NSSegmentedControl*)sender {
++	if (sender.selectedSegment) {
++		if (_host.commands.refreshEmoji) {
++			_host.commands.refreshEmoji();
++		}
++	} else if (_host.commands.refreshStickers) {
++		_host.commands.refreshStickers();
++	}
+ 	self.popoverTouchBar.defaultItemIdentifiers = @[];
+ 	const auto identifier = sender.selectedSegment
+ 		? kEmojiScrubber
+ 		: kStickersScrubber;
+ 
+-	if (sender.selectedSegment
+-			&& _waitingForUpdate == ScrubberItemType::Emoji) {
+-		[self updateEmoji];
+-	} else if (!sender.selectedSegment
+-			&& _waitingForUpdate == ScrubberItemType::Sticker) {
+-		[self updateStickers];
+-	}
+-
+ 	self.popoverTouchBar.defaultItemIdentifiers = @[identifier];
++	auto *item = (NSCustomTouchBarItem*)[self.popoverTouchBar
++		itemForIdentifier:identifier];
++	[(NSScrubber*)item.view reloadData];
+ 	[self showPopover:nil];
+ }
+ 
+-- (void)addDownloadHandler {
+-	const auto loadingLifetime = _lifetime.make_state<rpl::lifetime>();
+-	const auto checkLoaded = [=](const auto &sticker) {
+-		return !sticker.document || sticker.isStickerLoaded();
+-	};
+-	const auto isPerformedOnMain = loadingLifetime->make_state<bool>(true);
+-	const auto localGuard = loadingLifetime->make_state<base::has_weak_ptr>();
+-	_session->downloaderTaskFinished(
+-	) | rpl::on_next(crl::guard(&(*localGuard), [=] {
+-		if (*isPerformedOnMain) {
+-			crl::on_main(&(*localGuard), [=] {
+-				for (auto &sticker : _itemsDataSource->stickers) {
+-					sticker.updateThumbnail();
+-				}
+-				if (ranges::all_of(_itemsDataSource->stickers, checkLoaded)) {
+-					loadingLifetime->destroy();
+-					return;
+-				}
+-				*isPerformedOnMain = true;
+-			});
+-		}
+-		*isPerformedOnMain = false;
+-	}), *loadingLifetime);
+-}
+-
+-- (void)updateStickers {
+-	auto &stickers = _session->data().stickers();
+-	std::vector<PickerScrubberItem> temp;
+-	AppendFavedStickers(stickers.sets(), temp);
+-	AppendRecentStickers(stickers.sets(), stickers.getRecentPack(), temp);
+-	auto count = 0;
+-	for (const auto setId : stickers.setsOrderRef()) {
+-		AppendStickerSet(stickers.sets(), temp, setId);
+-		if (++count == kMaxStickerSets) {
+-			break;
+-		}
+-	}
+-	if (!temp.size()) {
+-		temp.emplace_back(PickerScrubberItem(
+-			tr::lng_stickers_nothing_found(tr::now)));
+-	}
+-	_itemsDataSource->stickers = std::move(temp);
+-	_waitingForUpdate = ScrubberItemType::None;
+-	[self addDownloadHandler];
+-}
+-
+-- (void)updateEmoji {
+-	std::vector<PickerScrubberItem> temp;
+-	AppendEmojiPacks(_session->data().stickers().sets(), temp);
+-	_itemsDataSource->emoji = std::move(temp);
+-	_waitingForUpdate = ScrubberItemType::None;
+-}
+-
+ @end // @implementation StickerEmojiPopover
+diff --git a/Telegram/SourceFiles/platform/mac/touchbar_host_mac.mm b/Telegram/SourceFiles/platform/mac/touchbar_host_mac.mm
+@@ -0,0 +1,811 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "platform/mac/touchbar_host_mac.h"
++
++#include "apiwrap.h"
++#include "base/timer.h"
++#include "base/unixtime.h"
++#include "core/application.h"
++#include "core/sandbox.h"
++#include "data/stickers/data_stickers.h"
++#include "data/data_changes.h"
++#include "data/data_chat_participant_status.h"
++#include "data/data_folder.h"
++#include "data/data_forum_topic.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "dialogs/dialogs_key.h"
++#include "history/history.h"
++#include "main/main_session.h"
++#include "media/audio/media_audio.h"
++#include "media/audio/media_audio_capture.h"
++#include "media/player/media_player_instance.h"
++#include "media/view/media_view_playback_controls.h"
++#include "platform/mac/touchbar/mac_touchbar_common.h"
++#include "platform/mac/touchbar_picker_host_mac.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/empty_userpic.h"
++#include "ui/userpic_view.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++
++#include <rpl/deferred.h>
++
++#include "styles/style_dialogs.h"
++
++#include <QtGui/QPainter>
++#include <QtWidgets/QApplication>
++#include <QtWidgets/QTextEdit>
++
++#include <algorithm>
++#include <memory>
++#include <utility>
++#include <vector>
++
++namespace TouchBar::App {
++namespace {
++
++constexpr auto kCommandBold = 0x010;
++constexpr auto kCommandItalic = 0x011;
++constexpr auto kCommandUnderline = 0x012;
++constexpr auto kCommandStrikeOut = 0x013;
++constexpr auto kCommandBlockquote = 0x014;
++constexpr auto kCommandMonospace = 0x015;
++constexpr auto kCommandClear = 0x016;
++constexpr auto kCommandLink = 0x017;
++
++const auto kSongType = AudioMsgId::Type::Song;
++
++EnterAppLoop MakeEnterAppLoop() {
++	return [](Fn<void()> callback) {
++		Core::Sandbox::Instance().customEnterFromEventLoop([callback] {
++			callback();
++		});
++	};
++}
++
++void SendKeyEvent(int command) {
++	auto *focused = qobject_cast<QTextEdit*>(QApplication::focusWidget());
++	if (!focused) {
++		return;
++	}
++	auto key = 0;
++	auto modifier = Qt::KeyboardModifiers(0) | Qt::ControlModifier;
++	switch (command) {
++	case kCommandBold:
++		key = Qt::Key_B;
++		break;
++	case kCommandItalic:
++		key = Qt::Key_I;
++		break;
++	case kCommandBlockquote:
++		key = Qt::Key_Period;
++		modifier |= Qt::ShiftModifier;
++		break;
++	case kCommandMonospace:
++		key = Qt::Key_M;
++		modifier |= Qt::ShiftModifier;
++		break;
++	case kCommandClear:
++		key = Qt::Key_N;
++		modifier |= Qt::ShiftModifier;
++		break;
++	case kCommandLink:
++		key = Qt::Key_K;
++		break;
++	case kCommandUnderline:
++		key = Qt::Key_U;
++		break;
++	case kCommandStrikeOut:
++		key = Qt::Key_X;
++		modifier |= Qt::ShiftModifier;
++		break;
++	}
++	QApplication::postEvent(
++		focused,
++		std::make_unique<QKeyEvent>(
++			QEvent::KeyPress,
++			key,
++			modifier).release());
++	QApplication::postEvent(
++		focused,
++		std::make_unique<QKeyEvent>(
++			QEvent::KeyRelease,
++			key,
++			modifier).release());
++}
++
++int CommandForFormat(FormatKind kind) {
++	switch (kind) {
++	case FormatKind::Bold: return kCommandBold;
++	case FormatKind::Italic: return kCommandItalic;
++	case FormatKind::Underline: return kCommandUnderline;
++	case FormatKind::StrikeOut: return kCommandStrikeOut;
++	case FormatKind::Blockquote: return kCommandBlockquote;
++	case FormatKind::Monospace: return kCommandMonospace;
++	case FormatKind::Clear: return kCommandClear;
++	case FormatKind::Link: return kCommandLink;
++	}
++	return kCommandBold;
++}
++
++struct PinCache {
++	Ui::PeerUserpicView view;
++	InMemoryKey userpicKey;
++	QImage userpic;
++	Data::LastseenStatus lastseen;
++	QString name;
++	int unreadCount = -1;
++	bool unreadMuted = false;
++	bool dirty = true;
++	bool initialized = false;
++};
++
++struct State {
++	base::weak_ptr<Window::Controller> controller;
++	rpl::lifetime lifetime;
++	rpl::lifetime sessionLifetime;
++	rpl::lifetime peerLifetime;
++	rpl::lifetime activeChatLifetime;
++	rpl::variable<RootSnapshot> root;
++	rpl::variable<PinnedSnapshot> pinned;
++	rpl::variable<TrackSnapshot> track;
++	std::shared_ptr<PickerHostState> picker;
++	base::Timer onlineTimer;
++	base::flat_map<uint64_t, PinCache> pinCaches;
++	QImage savedUserpic;
++	QImage repliesUserpic;
++	QImage archiveUserpic;
++	TimeId nextOnlineTill = 0;
++	uint64_t generation = 0;
++	bool hasSession = false;
++	bool lock = false;
++	bool audio = false;
++	bool recording = false;
++	bool markdownDisabled = false;
++	bool pickerAvailable = false;
++	bool suppressPinnedRebuilds = false;
++};
++
++void RebuildPinned(const std::shared_ptr<State> &state, bool resubscribe);
++
++void RefreshRoot(const std::shared_ptr<State> &state) {
++	auto snapshot = state->root.current();
++	snapshot.mode = (state->lock || state->recording)
++		? RootSnapshot::Mode::Hidden
++		: state->audio
++		? RootSnapshot::Mode::Audio
++		: state->hasSession
++		? RootSnapshot::Mode::Main
++		: RootSnapshot::Mode::Hidden;
++	snapshot.hasSession = state->hasSession;
++	snapshot.markdownDisabled = state->markdownDisabled;
++	snapshot.pickerAvailable = state->pickerAvailable;
++	snapshot.generation = state->generation;
++	state->root = snapshot;
++}
++
++QImage PrepareUserpicImage() {
++	const auto s = int(TouchBar::kCircleDiameter * style::DevicePixelRatio());
++	auto result = QImage(QSize(s, s), QImage::Format_ARGB32_Premultiplied);
++	result.fill(Qt::transparent);
++	return result;
++}
++
++[[nodiscard]] Data::LastseenStatus CalculateLastseenStatus(
++	not_null<PeerData*> peer) {
++	if (const auto user = peer->asUser()) {
++		return user->lastseen();
++	}
++	return Data::LastseenStatus();
++}
++
++bool IsOnlineEligible(not_null<PeerData*> peer) {
++	if (const auto user = peer->asUser()) {
++		return !user->isServiceUser()
++			&& !user->isBot()
++			&& !peer->isSelf();
++	}
++	return false;
++}
++
++const QImage &SavedUserpic(State &state) {
++	if (state.savedUserpic.isNull()) {
++		auto result = PrepareUserpicImage();
++		auto paint = QPainter(&result);
++		const auto s = result.width();
++		Ui::EmptyUserpic::PaintSavedMessages(paint, 0, 0, s, s);
++		paint.end();
++		result.setDevicePixelRatio(style::DevicePixelRatio());
++		state.savedUserpic = result;
++	}
++	return state.savedUserpic;
++}
++
++const QImage &RepliesUserpic(State &state) {
++	if (state.repliesUserpic.isNull()) {
++		auto result = PrepareUserpicImage();
++		auto paint = QPainter(&result);
++		const auto s = result.width();
++		Ui::EmptyUserpic::PaintRepliesMessages(paint, 0, 0, s, s);
++		paint.end();
++		result.setDevicePixelRatio(style::DevicePixelRatio());
++		state.repliesUserpic = result;
++	}
++	return state.repliesUserpic;
++}
++
++PinnedSnapshot BuildPinnedSnapshot(State &state, Main::Session &session) {
++	PinnedSnapshot snapshot;
++	snapshot.generation = state.generation;
++	snapshot.selfPeerId = session.user()->id.value;
++	state.nextOnlineTill = 0;
++
++	auto &data = session.data();
++	if (const auto folder = data.folderLoaded(Data::Folder::kId)) {
++		snapshot.hasArchive = !folder->chatsList()->empty();
++		if (snapshot.hasArchive) {
++			if (state.archiveUserpic.isNull()) {
++				auto result = PrepareUserpicImage();
++				auto paint = QPainter(&result);
++				folder->paintUserpic(paint, 0, 0, result.width());
++				paint.end();
++				result.setDevicePixelRatio(style::DevicePixelRatio());
++				state.archiveUserpic = result;
++			}
++			snapshot.archiveUserpic = state.archiveUserpic;
++		}
++	}
++
++	const auto now = base::unixtime::now();
++	const auto order = data.pinnedChatsOrder(nullptr);
++	snapshot.items.reserve(order.size());
++	auto seen = std::vector<uint64_t>();
++	seen.reserve(order.size());
++	for (const auto &key : order) {
++		const auto history = key.history();
++		if (!history) {
++			continue;
++		}
++		const auto peer = history->peer;
++		PinnedItem item;
++		item.peerId = peer->id.value;
++		item.isSelf = peer->isSelf();
++		item.isReplies = peer->isRepliesChat();
++		seen.push_back(item.peerId);
++
++		auto &cache = state.pinCaches[item.peerId];
++		if (!cache.initialized) {
++			cache.view = peer->createUserpicView();
++			cache.initialized = true;
++			cache.dirty = true;
++		}
++		if (!cache.dirty
++			&& !item.isSelf
++			&& !item.isReplies
++			&& (cache.userpic.isNull()
++				|| cache.userpicKey != peer->userpicUniqueKey(cache.view))) {
++			cache.dirty = true;
++		}
++		if (cache.dirty) {
++			item.name = peer->name();
++			cache.name = item.name;
++			if (item.isSelf) {
++				item.userpic = SavedUserpic(state);
++			} else if (item.isReplies) {
++				item.userpic = RepliesUserpic(state);
++			} else {
++				const auto userpicKey = peer->userpicUniqueKey(cache.view);
++				if (cache.userpic.isNull()
++					|| cache.userpicKey != userpicKey) {
++					cache.userpicKey = userpicKey;
++					auto image = PrepareUserpicImage();
++					auto paint = QPainter(&image);
++					peer->paintUserpic(
++						paint,
++						cache.view,
++						0,
++						0,
++						image.width());
++					paint.end();
++					image.setDevicePixelRatio(style::DevicePixelRatio());
++					cache.userpic = image;
++				}
++				item.userpic = cache.userpic;
++			}
++			if (!item.isSelf) {
++				const auto peerHistory = peer->owner().history(peer);
++				const auto badges = peerHistory->chatListBadgesState();
++				item.unreadCount = badges.unread
++					? std::max(0, badges.unreadCounter)
++					: -1;
++				item.unreadMuted = badges.unreadMuted;
++			}
++			cache.unreadCount = item.unreadCount;
++			cache.unreadMuted = item.unreadMuted;
++			cache.dirty = false;
++		} else {
++			item.name = cache.name;
++			item.userpic = item.isSelf
++				? SavedUserpic(state)
++				: item.isReplies
++				? RepliesUserpic(state)
++				: cache.userpic;
++			item.unreadCount = cache.unreadCount;
++			item.unreadMuted = cache.unreadMuted;
++		}
++
++		cache.lastseen = CalculateLastseenStatus(peer);
++		if (IsOnlineEligible(peer)) {
++			item.online = cache.lastseen.isOnline(now);
++			const auto till = cache.lastseen.onlineTill();
++			if (till > now
++				&& (state.nextOnlineTill == 0
++					|| till < state.nextOnlineTill)) {
++				state.nextOnlineTill = till;
++			}
++		}
++
++		snapshot.items.push_back(std::move(item));
++	}
++	auto stale = std::vector<uint64_t>();
++	for (const auto &entry : state.pinCaches) {
++		if (std::find(seen.begin(), seen.end(), entry.first) == seen.end()) {
++			stale.push_back(entry.first);
++		}
++	}
++	for (const auto peerId : stale) {
++		state.pinCaches.erase(peerId);
++	}
++	return snapshot;
++}
++
++void ScheduleOnlineTimer(State &state) {
++	state.onlineTimer.cancel();
++	if (state.nextOnlineTill) {
++		const auto left = state.nextOnlineTill - base::unixtime::now();
++		if (left > 0) {
++			state.onlineTimer.callOnce(
++				crl::time(std::min(86400, left) * 1000));
++		}
++	}
++}
++
++void SetupPeerSubscriptions(
++		const std::shared_ptr<State> &state,
++		Main::Session &session) {
++	state->peerLifetime.destroy();
++	state->suppressPinnedRebuilds = true;
++	const std::weak_ptr<State> weakState = state;
++	using UpdateFlag = Data::PeerUpdate::Flag;
++
++	const auto order = session.data().pinnedChatsOrder(nullptr);
++	for (const auto &key : order) {
++		const auto history = key.history();
++		if (!history) {
++			continue;
++		}
++		const auto peer = history->peer;
++		const auto peerId = peer->id.value;
++
++		session.changes().peerUpdates(
++			peer,
++			UpdateFlag::Photo
++		) | rpl::on_next([weakState, peerId](const Data::PeerUpdate &) {
++			if (const auto locked = weakState.lock()) {
++				locked->pinCaches.erase(peerId);
++				RebuildPinned(locked, false);
++			}
++		}, state->peerLifetime);
++
++		if (IsOnlineEligible(peer)) {
++			session.changes().peerUpdates(
++				peer,
++				UpdateFlag::OnlineStatus
++			) | rpl::on_next([weakState](const Data::PeerUpdate &) {
++				if (const auto locked = weakState.lock()) {
++					RebuildPinned(locked, false);
++				}
++			}, state->peerLifetime);
++		}
++
++		rpl::merge(
++			session.changes().historyUpdates(
++				session.data().history(peer),
++				Data::HistoryUpdate::Flag::UnreadView
++			) | rpl::to_empty,
++			session.changes().peerFlagsValue(
++				peer,
++				UpdateFlag::Notifications
++			) | rpl::to_empty
++		) | rpl::on_next([weakState, peerId] {
++			if (const auto locked = weakState.lock()) {
++				locked->pinCaches[peerId].dirty = true;
++				RebuildPinned(locked, false);
++			}
++		}, state->peerLifetime);
++	}
++	state->suppressPinnedRebuilds = false;
++}
++
++void SetupSessionSubscriptions(
++		const std::shared_ptr<State> &state,
++		Main::Session &session) {
++	const std::weak_ptr<State> weakState = state;
++
++	session.data().pinnedDialogsOrderUpdated(
++	) | rpl::on_next([weakState] {
++		if (const auto locked = weakState.lock()) {
++			RebuildPinned(locked, true);
++		}
++	}, state->sessionLifetime);
++
++	session.downloaderTaskFinished(
++	) | rpl::on_next([weakState] {
++		if (const auto locked = weakState.lock()) {
++			RebuildPinned(locked, false);
++		}
++	}, state->sessionLifetime);
++
++	session.data().chatsListChanges(
++	) | rpl::filter([](Data::Folder *folder) {
++		return folder && (folder->id() == Data::Folder::kId);
++	}) | rpl::on_next([weakState](Data::Folder *) {
++		if (const auto locked = weakState.lock()) {
++			RebuildPinned(locked, false);
++		}
++	}, state->sessionLifetime);
++}
++
++void RebuildPinned(const std::shared_ptr<State> &state, bool resubscribe) {
++	if (state->suppressPinnedRebuilds) {
++		return;
++	}
++	const auto controller = state->controller.get();
++	if (!controller) {
++		return;
++	}
++	const auto sessionController = controller->sessionController();
++	if (!sessionController) {
++		return;
++	}
++	auto &session = sessionController->session();
++	state->pinned = BuildPinnedSnapshot(*state, session);
++	if (resubscribe) {
++		SetupPeerSubscriptions(state, session);
++	}
++	ScheduleOnlineTimer(*state);
++}
++
++} // namespace
++
++TrackSnapshot FromPlayerTrackState(const Media::Player::TrackState &state) {
++	TrackSnapshot result;
++	switch (state.state) {
++	case Media::Player::State::Stopped:
++		result.state = PlaybackState::Stopped;
++		break;
++	case Media::Player::State::StoppedAtEnd:
++		result.state = PlaybackState::StoppedAtEnd;
++		break;
++	case Media::Player::State::StoppedAtError:
++		result.state = PlaybackState::StoppedAtError;
++		break;
++	case Media::Player::State::StoppedAtStart:
++		result.state = PlaybackState::StoppedAtStart;
++		break;
++	case Media::Player::State::Starting:
++		result.state = PlaybackState::Starting;
++		break;
++	case Media::Player::State::Playing:
++		result.state = PlaybackState::Playing;
++		break;
++	case Media::Player::State::Stopping:
++		result.state = PlaybackState::Stopping;
++		break;
++	case Media::Player::State::Pausing:
++		result.state = PlaybackState::Pausing;
++		break;
++	case Media::Player::State::Paused:
++		result.state = PlaybackState::Paused;
++		break;
++	case Media::Player::State::PausedAtEnd:
++		result.state = PlaybackState::PausedAtEnd;
++		break;
++	case Media::Player::State::Resuming:
++		result.state = PlaybackState::Resuming;
++		break;
++	}
++	result.positionMs = state.position;
++	result.lengthMs = state.length;
++	const auto type = state.id.type();
++	if (type == AudioMsgId::Type::Song
++		|| type == AudioMsgId::Type::Voice) {
++		result.nextAvailable = Media::Player::instance()->nextAvailable(type);
++		result.previousAvailable
++			= Media::Player::instance()->previousAvailable(type);
++	}
++	return result;
++}
++
++RootHost MakeRootHost(
++		not_null<Window::Controller*> controller,
++		rpl::producer<Ui::MarkdownEnabledState> markdownState) {
++	auto state = std::make_shared<State>();
++	state->controller = base::make_weak(controller);
++	state->picker = std::make_shared<PickerHostState>(
++		base::make_weak(controller));
++	const std::weak_ptr<State> weakState = state;
++
++	state->onlineTimer.setCallback([weakState] {
++		if (const auto locked = weakState.lock()) {
++			RebuildPinned(locked, false);
++		}
++	});
++
++	controller->sessionControllerValue(
++	) | rpl::on_next([weakState](Window::SessionController *current) {
++		const auto locked = weakState.lock();
++		if (!locked) {
++			return;
++		}
++		const auto session = current ? &current->session() : nullptr;
++		if (session && session->data().stickers().setsRef().empty()) {
++			session->api().updateStickers();
++		}
++		locked->sessionLifetime.destroy();
++		locked->peerLifetime.destroy();
++		locked->activeChatLifetime.destroy();
++		locked->onlineTimer.cancel();
++		locked->pinCaches.clear();
++		locked->savedUserpic = QImage();
++		locked->repliesUserpic = QImage();
++		locked->archiveUserpic = QImage();
++		locked->hasSession = session != nullptr;
++		locked->pickerAvailable = false;
++		++locked->generation;
++		if (current) {
++			current->activeChatValue(
++			) | rpl::map([](Dialogs::Key k) {
++				const auto topic = k.topic();
++				const auto peer = k.peer();
++				const auto rights = ChatRestriction::SendStickers
++					| ChatRestriction::SendOther;
++				return topic
++					? Data::CanSendAnyOf(topic, rights)
++					: (peer && Data::CanSendAnyOf(peer, rights));
++			}) | rpl::distinct_until_changed(
++			) | rpl::on_next([weakState](bool available) {
++				if (const auto state = weakState.lock()) {
++					state->pickerAvailable = available;
++					RefreshRoot(state);
++				}
++			}, locked->activeChatLifetime);
++		}
++		RefreshRoot(locked);
++		if (session) {
++			SetupSessionSubscriptions(locked, *session);
++			RebuildPinned(locked, true);
++		} else {
++			auto empty = PinnedSnapshot();
++			empty.generation = locked->generation;
++			locked->pinned = empty;
++		}
++	}, state->lifetime);
++
++	rpl::single(Core::App().passcodeLocked(
++	)) | rpl::then(Core::App().passcodeLockChanges(
++	)) | rpl::on_next([weakState](bool lockedValue) {
++		if (const auto state = weakState.lock()) {
++			state->lock = lockedValue;
++			RefreshRoot(state);
++		}
++	}, state->lifetime);
++
++	rpl::single(
++		false
++	) | rpl::then(rpl::merge(
++		Media::Player::instance()->stops(kSongType) | rpl::map_to(false),
++		Media::Player::instance()->startsPlay(kSongType) | rpl::map_to(true)
++	)) | rpl::on_next([weakState](bool value) {
++		if (const auto state = weakState.lock()) {
++			state->audio = value;
++			RefreshRoot(state);
++		}
++	}, state->lifetime);
++
++	rpl::single(
++		false
++	) | rpl::then(Media::Capture::instance()->startedChanges(
++	)) | rpl::on_next([weakState](bool value) {
++		if (const auto state = weakState.lock()) {
++			state->recording = value;
++			RefreshRoot(state);
++		}
++	}, state->lifetime);
++
++	std::move(
++		markdownState
++	) | rpl::on_next([weakState](Ui::MarkdownEnabledState value) {
++		if (const auto state = weakState.lock()) {
++			state->markdownDisabled = value.disabled();
++			RefreshRoot(state);
++		}
++	}, state->lifetime);
++
++	style::PaletteChanged(
++	) | rpl::on_next([weakState] {
++		if (const auto state = weakState.lock()) {
++			state->pinCaches.clear();
++			state->savedUserpic = QImage();
++			state->repliesUserpic = QImage();
++			state->archiveUserpic = QImage();
++			RebuildPinned(state, false);
++		}
++	}, state->lifetime);
++
++	Media::Player::instance()->updatedNotifier(
++	) | rpl::filter([](const Media::Player::TrackState &trackState) {
++		return trackState.id.type() == kSongType;
++	}) | rpl::on_next([weakState](
++		const Media::Player::TrackState &trackState) {
++		if (const auto state = weakState.lock()) {
++			state->track = FromPlayerTrackState(trackState);
++		}
++	}, state->lifetime);
++
++	HostCommands commands;
++	commands.enterAppLoop = MakeEnterAppLoop();
++	commands.openPeer = [state](uint64_t peerId) {
++		if (!peerId) {
++			return;
++		}
++		const auto windowController = state->controller.get();
++		if (!windowController) {
++			return;
++		}
++		const auto sessionController = windowController->sessionController();
++		if (!sessionController) {
++			return;
++		}
++		const auto peer = sessionController->session().data().peerLoaded(
++			::PeerId(peerId));
++		if (!peer) {
++			return;
++		}
++		sessionController->showPeerHistory(peer);
++	};
++	commands.openArchive = [state] {
++		const auto windowController = state->controller.get();
++		if (!windowController) {
++			return;
++		}
++		const auto sessionController = windowController->sessionController();
++		if (!sessionController) {
++			return;
++		}
++		const auto folder = sessionController->session().data().folderLoaded(
++			Data::Folder::kId);
++		if (folder) {
++			sessionController->openFolder(folder);
++		}
++	};
++	commands.reorderPinned = [state](const std::vector<uint64_t> &peerIds) {
++		const auto windowController = state->controller.get();
++		if (!windowController) {
++			return;
++		}
++		const auto sessionController = windowController->sessionController();
++		if (!sessionController) {
++			return;
++		}
++		auto &session = sessionController->session();
++		auto &data = session.data();
++		auto working = data.pinnedChatsOrder(nullptr);
++		for (size_t target = 0; target < peerIds.size(); ++target) {
++			const auto peer = data.peerLoaded(::PeerId(peerIds[target]));
++			if (!peer) {
++				continue;
++			}
++			const auto wanted = peer->owner().history(peer);
++			auto position = working.size();
++			for (size_t i = 0; i < working.size(); ++i) {
++				if (working[i].history() == wanted.get()) {
++					position = i;
++					break;
++				}
++			}
++			if (position >= working.size()) {
++				continue;
++			}
++			while (position > target) {
++				data.chatsList()->pinned()->reorder(
++					working[position - 1],
++					working[position]);
++				std::swap(working[position - 1], working[position]);
++				--position;
++			}
++		}
++		session.api().savePinnedOrder(nullptr);
++		data.notifyPinnedDialogsOrderUpdated();
++	};
++	commands.playerPlayPause = [] {
++		Media::Player::instance()->playPause(kSongType);
++	};
++	commands.playerNext = [] { Media::Player::instance()->next(kSongType); };
++	commands.playerPrevious = [] {
++		Media::Player::instance()->previous(kSongType);
++	};
++	commands.playerStopAndClose = [] {
++		Media::Player::instance()->stopAndClose();
++	};
++	commands.playerSeek = [](bool finished, double fraction) {
++		if (finished) {
++			Media::Player::instance()->finishSeeking(kSongType, fraction);
++		} else {
++			Media::Player::instance()->startSeeking(kSongType);
++		}
++	};
++	commands.applyFormat = [](FormatKind kind) {
++		SendKeyEvent(CommandForFormat(kind));
++	};
++
++	auto pickerCommands = state->picker->pickerCommands();
++	pickerCommands.enterAppLoop = MakeEnterAppLoop();
++	commands.sendSticker = std::move(pickerCommands.sendSticker);
++	commands.insertEmoji = std::move(pickerCommands.insertEmoji);
++	commands.previewSticker = std::move(pickerCommands.previewSticker);
++	commands.refreshStickers = std::move(pickerCommands.refreshStickers);
++	commands.refreshEmoji = std::move(pickerCommands.refreshEmoji);
++	commands.stickerThumbnail = std::move(pickerCommands.stickerThumbnail);
++	commands.stickerFrames = std::move(pickerCommands.stickerFrames);
++	commands.stopStickerFrames = std::move(pickerCommands.stopStickerFrames);
++
++	RootHost host;
++	host.root = rpl::deferred([state] { return state->root.value(); });
++	host.audioTrack = rpl::deferred([state] { return state->track.value(); });
++	host.pinned = rpl::deferred([state] { return state->pinned.value(); });
++	host.stickers = rpl::deferred([state] {
++		return state->picker->stickers();
++	});
++	host.emoji = rpl::deferred([state] { return state->picker->emoji(); });
++	host.commands = std::move(commands);
++	return host;
++}
++
++MediaCommands MakeMediaCommands(
++		not_null<Media::View::PlaybackControls::Delegate*> delegate) {
++	auto *delegatePtr = delegate.get();
++	MediaCommands commands;
++	commands.enterAppLoop = MakeEnterAppLoop();
++	commands.play = [delegatePtr] { delegatePtr->playbackControlsPlay(); };
++	commands.pause = [delegatePtr] { delegatePtr->playbackControlsPause(); };
++	commands.seek = [delegatePtr](bool finished, int64_t positionMs) {
++		if (finished) {
++			delegatePtr->playbackControlsSeekFinished(crl::time(positionMs));
++		} else {
++			delegatePtr->playbackControlsSeekProgress(crl::time(positionMs));
++		}
++	};
++	commands.rotate = [delegatePtr] {
++		delegatePtr->playbackControlsRotate();
++	};
++	commands.toFullscreen = [delegatePtr] {
++		delegatePtr->playbackControlsToFullScreen();
++	};
++	commands.fromFullscreen = [delegatePtr] {
++		delegatePtr->playbackControlsFromFullScreen();
++	};
++	commands.toPictureInPicture = [delegatePtr] {
++		delegatePtr->playbackControlsToPictureInPicture();
++	};
++	return commands;
++}
++
++} // namespace TouchBar::App
+diff --git a/Telegram/SourceFiles/platform/mac/touchbar_picker_host_mac.mm b/Telegram/SourceFiles/platform/mac/touchbar_picker_host_mac.mm
+@@ -0,0 +1,673 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "platform/mac/touchbar_picker_host_mac.h"
++
++#include "api/api_sending.h"
++#include "chat_helpers/emoji_list_widget.h"
++#include "chat_helpers/stickers_lottie.h"
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "data/stickers/data_stickers.h"
++#include "data/data_chat_participant_status.h"
++#include "data/data_document.h"
++#include "data/data_document_media.h"
++#include "data/data_file_origin.h"
++#include "data/data_forum_topic.h"
++#include "data/data_session.h"
++#include "history/view/media/history_view_sticker_player.h"
++#include "history/history.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "platform/mac/touchbar/mac_touchbar_common.h"
++#include "ui/boxes/confirm_box.h"
++#include "ui/image/image.h"
++#include "ui/style/style_core_scale.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/emoji_config.h"
++#include "window/section_widget.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++
++#include <rpl/filter.h>
++#include <rpl/never.h>
++#include <rpl/producer.h>
++#include <rpl/take.h>
++#include <rpl/then.h>
++#include <rpl/variable.h>
++
++#include <QtWidgets/QApplication>
++#include <QtWidgets/QTextEdit>
++
++#include <map>
++#include <memory>
++#include <utility>
++#include <vector>
++
++using TouchBar::kCircleDiameter;
++
++namespace {
++
++constexpr auto kMaxStickerSets = 5;
++constexpr auto kMaxThumbnails = std::size_t{ 128 };
++constexpr auto kMaxAnimations = std::size_t{ 64 };
++
++auto ActiveChat(not_null<Window::Controller*> controller) {
++	if (const auto sessionController = controller->sessionController()) {
++		return sessionController->activeChatCurrent();
++	}
++	return Dialogs::Key();
++}
++
++bool CanSendToActiveChat(
++		not_null<Window::Controller*> controller,
++		ChatRestriction right) {
++	if (const auto topic = ActiveChat(controller).topic()) {
++		return Data::CanSend(topic, right);
++	} else if (const auto history = ActiveChat(controller).history()) {
++		return Data::CanSend(history->peer, right);
++	}
++	return false;
++}
++
++std::optional<QString> RestrictionToSend(
++		not_null<Window::Controller*> controller,
++		ChatRestriction right) {
++	if (const auto peer = ActiveChat(controller).peer()) {
++		if (const auto error = Data::RestrictionError(peer, right)) {
++			return *error;
++		}
++	}
++	return std::nullopt;
++}
++
++TouchBar::ScrubberItem MakeTitleItem(QString title) {
++	auto item = TouchBar::ScrubberItem();
++	item.kind = TouchBar::ScrubberKind::Title;
++	item.title = title;
++	return item;
++}
++
++TouchBar::ScrubberItem MakeStickerItem(DocumentData *document) {
++	auto item = TouchBar::ScrubberItem();
++	item.kind = TouchBar::ScrubberKind::Sticker;
++	if (document) {
++		item.documentId = document->id;
++		item.stickerSize = ChatHelpers::ComputeStickerSize(
++			document,
++			QSize(kCircleDiameter, kCircleDiameter));
++		if (const auto sticker = document->sticker()) {
++			item.animated = sticker->isAnimated();
++			item.webm = sticker->isWebm();
++		}
++	}
++	return item;
++}
++
++TouchBar::ScrubberItem MakeEmojiItem(EmojiPtr emoji) {
++	auto item = TouchBar::ScrubberItem();
++	item.kind = TouchBar::ScrubberKind::Emoji;
++	if (emoji) {
++		item.emojiIndex = emoji->index();
++	}
++	return item;
++}
++
++QString TitleRecentlyUsed(const Data::StickersSets &sets) {
++	const auto it = sets.find(Data::Stickers::CloudRecentSetId);
++	return (it != sets.cend())
++		? it->second->title
++		: tr::lng_recent_stickers(tr::now);
++}
++
++void AppendStickerSet(
++		const Data::StickersSets &sets,
++		std::vector<TouchBar::ScrubberItem> &to,
++		uint64 setId) {
++	const auto it = sets.find(setId);
++	if (it == sets.cend() || it->second->stickers.isEmpty()) {
++		return;
++	}
++	const auto set = it->second.get();
++	if (set->flags & Data::StickersSetFlag::Archived) {
++		return;
++	}
++	if (!(set->flags & Data::StickersSetFlag::Installed)) {
++		return;
++	}
++	to.push_back(MakeTitleItem(set->title.isEmpty()
++		? set->shortName
++		: set->title));
++	for (const auto sticker : set->stickers) {
++		to.push_back(MakeStickerItem(sticker));
++	}
++}
++
++void AppendRecentStickers(
++		const Data::StickersSets &sets,
++		RecentStickerPack &recentPack,
++		std::vector<TouchBar::ScrubberItem> &to) {
++	const auto cloudIt = sets.find(Data::Stickers::CloudRecentSetId);
++	const auto cloudCount = (cloudIt != sets.cend())
++		? cloudIt->second->stickers.size()
++		: 0;
++	if (cloudCount > 0) {
++		to.push_back(MakeTitleItem(cloudIt->second->title));
++		for (const auto document : cloudIt->second->stickers) {
++			if (document->owner().stickers().isFaved(document)) {
++				continue;
++			}
++			to.push_back(MakeStickerItem(document));
++		}
++	}
++	for (const auto &recent : recentPack) {
++		to.push_back(MakeStickerItem(recent.first));
++	}
++}
++
++void AppendFavedStickers(
++		const Data::StickersSets &sets,
++		std::vector<TouchBar::ScrubberItem> &to) {
++	const auto it = sets.find(Data::Stickers::FavedSetId);
++	const auto count = (it != sets.cend())
++		? it->second->stickers.size()
++		: 0;
++	if (!count) {
++		return;
++	}
++	to.push_back(MakeTitleItem(
++		tr::lng_mac_touchbar_favorite_stickers(tr::now)));
++	for (const auto document : it->second->stickers) {
++		to.push_back(MakeStickerItem(document));
++	}
++}
++
++[[nodiscard]] EmojiPack RecentEmojiSection() {
++	const auto list = Core::App().settings().recentEmoji();
++	auto result = EmojiPack();
++	result.reserve(list.size());
++	for (const auto &emoji : list) {
++		if (const auto one = std::get_if<EmojiPtr>(&emoji.id.data)) {
++			result.push_back(*one);
++		}
++	}
++	return result;
++}
++
++void AppendEmojiPacks(
++		const Data::StickersSets &sets,
++		std::vector<TouchBar::ScrubberItem> &to,
++		std::map<int, EmojiPtr> &byIndex) {
++	for (auto i = 0; i != ChatHelpers::kEmojiSectionCount; ++i) {
++		const auto section = static_cast<Ui::Emoji::Section>(i);
++		const auto list = (section == Ui::Emoji::Section::Recent)
++			? RecentEmojiSection()
++			: Ui::Emoji::GetSection(section);
++		const auto title = (section == Ui::Emoji::Section::Recent)
++			? TitleRecentlyUsed(sets)
++			: ChatHelpers::EmojiCategoryTitle(i)(tr::now);
++		to.push_back(MakeTitleItem(title));
++		for (const auto &emoji : list) {
++			const auto item = MakeEmojiItem(emoji);
++			byIndex[item.emojiIndex] = emoji;
++			to.push_back(item);
++		}
++	}
++}
++
++} // namespace
++
++namespace TouchBar::App {
++
++struct PickerHostState::Impl {
++	base::weak_ptr<Window::Controller> controller;
++	rpl::lifetime lifetime;
++	rpl::variable<ScrubberSnapshot> stickersVar;
++	rpl::variable<ScrubberSnapshot> emojiVar;
++	uint64_t revision = 0;
++	Window::SessionController *lastSessionController = nullptr;
++	std::map<int, EmojiPtr> emojiByIndex;
++
++	struct ThumbnailState {
++		rpl::variable<QImage> image;
++		rpl::lifetime lifetime;
++	};
++	std::map<DocumentId, std::shared_ptr<ThumbnailState>> thumbnails;
++
++	struct AnimationState {
++		rpl::variable<QImage> frame;
++		std::shared_ptr<Data::DocumentMedia> media;
++		std::unique_ptr<HistoryView::StickerPlayer> player;
++		int subscribers = 0;
++		DocumentData *document = nullptr;
++		QSize size;
++		rpl::lifetime waiting;
++	};
++	std::map<DocumentId, std::shared_ptr<AnimationState>> animations;
++
++	[[nodiscard]] Main::Session *sessionPtr() const {
++		const auto controllerPtr = controller.get();
++		if (!controllerPtr) {
++			return nullptr;
++		}
++		const auto sessionController = controllerPtr->sessionController();
++		return sessionController ? &sessionController->session() : nullptr;
++	}
++
++	void resetOnSessionChange(Window::SessionController *sessionController) {
++		if (sessionController == lastSessionController) {
++			return;
++		}
++		lastSessionController = sessionController;
++		thumbnails.clear();
++		animations.clear();
++		emojiByIndex.clear();
++		auto stickers = ScrubberSnapshot();
++		stickers.revision = ++revision;
++		stickersVar = stickers;
++		auto emoji = ScrubberSnapshot();
++		emoji.revision = ++revision;
++		emojiVar = emoji;
++	}
++
++	void refreshStickers() {
++		const auto controllerPtr = controller.get();
++		const auto session = sessionPtr();
++		if (!controllerPtr || !session) {
++			return;
++		}
++		auto snapshot = ScrubberSnapshot();
++		const auto kRight = ChatRestriction::SendStickers;
++		if (RestrictionToSend(controllerPtr, kRight)) {
++			snapshot.error = tr::lng_restricted_send_stickers_all(tr::now);
++		} else {
++			auto &stickers = session->data().stickers();
++			AppendFavedStickers(stickers.sets(), snapshot.items);
++			AppendRecentStickers(
++				stickers.sets(),
++				stickers.getRecentPack(),
++				snapshot.items);
++			auto count = 0;
++			for (const auto setId : stickers.setsOrderRef()) {
++				AppendStickerSet(stickers.sets(), snapshot.items, setId);
++				if (++count == kMaxStickerSets) {
++					break;
++				}
++			}
++			if (snapshot.items.empty()) {
++				snapshot.items.push_back(MakeTitleItem(
++					tr::lng_stickers_nothing_found(tr::now)));
++			}
++		}
++		snapshot.revision = ++revision;
++		stickersVar = snapshot;
++	}
++
++	void refreshEmoji() {
++		const auto controllerPtr = controller.get();
++		const auto session = sessionPtr();
++		if (!controllerPtr || !session) {
++			return;
++		}
++		auto snapshot = ScrubberSnapshot();
++		const auto kRight = ChatRestriction::SendOther;
++		if (RestrictionToSend(controllerPtr, kRight)) {
++			snapshot.error = tr::lng_restricted_send_message_all(tr::now);
++		} else {
++			emojiByIndex.clear();
++			AppendEmojiPacks(
++				session->data().stickers().sets(),
++				snapshot.items,
++				emojiByIndex);
++		}
++		snapshot.revision = ++revision;
++		emojiVar = snapshot;
++	}
++
++	bool sendSticker(DocumentId documentId) {
++		const auto controllerPtr = controller.get();
++		if (!controllerPtr || !documentId) {
++			return false;
++		}
++		const auto sessionController = controllerPtr->sessionController();
++		if (!sessionController) {
++			return false;
++		}
++		const auto kRight = ChatRestriction::SendStickers;
++		if (!CanSendToActiveChat(controllerPtr, kRight)) {
++			return false;
++		}
++		const auto document = sessionController->session()
++			.data()
++			.document(documentId)
++			.get();
++		if (const auto error = RestrictionToSend(controllerPtr, kRight)) {
++			controllerPtr->show(Ui::MakeInformBox(*error));
++			return true;
++		} else if (Window::ShowSendPremiumError(
++				sessionController,
++				document)) {
++			return true;
++		}
++		const auto history = ActiveChat(controllerPtr).history();
++		if (!history) {
++			return false;
++		}
++		Api::SendExistingDocument(
++			Api::MessageToSend(Api::SendAction(history)),
++			document);
++		return true;
++	}
++
++	bool insertEmoji(int emojiIndex) {
++		const auto controllerPtr = controller.get();
++		if (!controllerPtr || emojiIndex < 0) {
++			return false;
++		}
++		const auto it = emojiByIndex.find(emojiIndex);
++		if (it == emojiByIndex.cend() || !it->second) {
++			return false;
++		}
++		const auto emoji = it->second;
++		const auto kRight = ChatRestriction::SendOther;
++		if (const auto error = RestrictionToSend(controllerPtr, kRight)) {
++			controllerPtr->show(Ui::MakeInformBox(*error));
++			return true;
++		} else if (const auto inputField = qobject_cast<QTextEdit*>(
++				QApplication::focusWidget())) {
++			Ui::InsertEmojiAtCursor(inputField->textCursor(), emoji);
++			Core::App().settings().incrementRecentEmoji({ emoji });
++			return true;
++		}
++		return false;
++	}
++
++	void previewSticker(DocumentId documentId) {
++		const auto controllerPtr = controller.get();
++		if (!controllerPtr || !controllerPtr->sessionController()) {
++			return;
++		}
++		if (!documentId) {
++			controllerPtr->widget()->hideMediaPreview();
++			return;
++		}
++		auto &session = controllerPtr->sessionController()->session();
++		controllerPtr->widget()->showMediaPreview(
++			Data::FileOrigin(),
++			session.data().document(documentId));
++	}
++
++	void trimThumbnails() {
++		while (thumbnails.size() > kMaxThumbnails) {
++			thumbnails.erase(thumbnails.begin());
++		}
++	}
++
++	void trimAnimations() {
++		while (animations.size() > kMaxAnimations) {
++			auto it = animations.begin();
++			while (it != animations.cend()
++				&& it->second->subscribers > 0) {
++				++it;
++			}
++			if (it == animations.cend()) {
++				break;
++			}
++			animations.erase(it);
++		}
++	}
++
++	static bool ApplyThumbnail(
++			const std::shared_ptr<ThumbnailState> &state,
++			Image *image) {
++		if (!image) {
++			return false;
++		}
++		const auto size = image->size().scaled(
++			kCircleDiameter,
++			kCircleDiameter,
++			Qt::KeepAspectRatio);
++		const auto pixmap = image->pixSingle(
++			size,
++			{ .outer = { kCircleDiameter, kCircleDiameter } });
++		state->image = pixmap.toImage();
++		return true;
++	}
++
++	[[nodiscard]] static rpl::producer<QImage> ThumbnailProducer(
++			const std::shared_ptr<ThumbnailState> &state) {
++		return rpl::make_producer<QImage>([state](const auto &consumer) {
++			auto lifetime = rpl::lifetime();
++			lifetime.make_state<std::shared_ptr<ThumbnailState>>(state);
++			lifetime.add(state->image.value().start_existing(consumer));
++			return lifetime;
++		});
++	}
++
++	[[nodiscard]] rpl::producer<QImage> stickerThumbnail(
++			DocumentId documentId) {
++		const auto session = sessionPtr();
++		if (!session || !documentId) {
++			return rpl::never<QImage>();
++		}
++		const auto existing = thumbnails.find(documentId);
++		if (existing != thumbnails.cend()) {
++			trimThumbnails();
++			return ThumbnailProducer(existing->second);
++		}
++		const auto state = std::make_shared<ThumbnailState>();
++		const auto document = session->data().document(documentId).get();
++		const auto media = document->createMediaView();
++		if (!ApplyThumbnail(state, media->getStickerSmallNow())) {
++			const std::weak_ptr<ThumbnailState> weakState = state;
++			document->session().downloaderTaskFinished()
++			| rpl::on_next([weakState, media] {
++				if (const auto locked = weakState.lock()) {
++					if (ApplyThumbnail(locked, media->getStickerSmall())) {
++						locked->lifetime.destroy();
++					}
++				}
++			}, state->lifetime);
++		}
++		thumbnails[documentId] = state;
++		trimThumbnails();
++		return ThumbnailProducer(state);
++	}
++
++	static void PresentFrame(
++			const std::shared_ptr<AnimationState> &state) {
++		if (!state->player || !state->player->ready()) {
++			return;
++		}
++		const auto frame = state->player->frame(
++			state->size,
++			Qt::transparent,
++			false,
++			crl::now(),
++			false);
++		if (!frame.image.isNull()) {
++			state->frame = frame.image;
++		}
++		state->player->markFrameShown();
++	}
++
++	static void StartPlayer(
++			const std::shared_ptr<AnimationState> &state) {
++		if (state->subscribers <= 0) {
++			return;
++		}
++		const auto document = state->document;
++		if (!document || !state->media) {
++			return;
++		}
++		state->size = ChatHelpers::ComputeStickerSize(
++			document,
++			QSize(kCircleDiameter, kCircleDiameter));
++		if (state->size.isEmpty()) {
++			return;
++		}
++		const auto sticker = document->sticker();
++		if (!sticker) {
++			return;
++		}
++		if (sticker->isWebm()) {
++			state->player = std::make_unique<HistoryView::WebmPlayer>(
++				document->location(),
++				state->media->bytes(),
++				state->size);
++		} else {
++			state->player = std::make_unique<HistoryView::LottiePlayer>(
++				std::make_unique<Lottie::SinglePlayer>(
++					Lottie::ReadContent(
++						state->media->bytes(),
++						document->filepath()),
++					Lottie::FrameRequest{
++						state->size * style::DevicePixelRatio() }));
++		}
++		const std::weak_ptr<AnimationState> weakState = state;
++		state->player->setRepaintCallback([weakState] {
++			if (const auto locked = weakState.lock()) {
++				PresentFrame(locked);
++			}
++		});
++		PresentFrame(state);
++	}
++
++	[[nodiscard]] rpl::producer<QImage> stickerFrames(DocumentId documentId) {
++		const auto session = sessionPtr();
++		if (!session || !documentId) {
++			return rpl::never<QImage>();
++		}
++		const auto existing = animations.find(documentId);
++		if (existing != animations.cend()) {
++			const auto state = existing->second;
++			++state->subscribers;
++			if (!state->player
++				&& state->media
++				&& state->media->loaded()) {
++				StartPlayer(state);
++			}
++			trimAnimations();
++			return state->frame.value();
++		}
++		const auto document = session->data().document(documentId).get();
++		const auto sticker = document->sticker();
++		if (!sticker || !sticker->isAnimated()) {
++			return rpl::never<QImage>();
++		}
++		const auto state = std::make_shared<AnimationState>();
++		state->subscribers = 1;
++		state->document = document;
++		state->media = document->createMediaView();
++		state->media->automaticLoad(document->stickerSetOrigin(), nullptr);
++		animations[documentId] = state;
++		trimAnimations();
++		const std::weak_ptr<AnimationState> weakState = state;
++		rpl::single(
++			rpl::empty
++		) | rpl::then(
++			document->session().downloaderTaskFinished()
++		) | rpl::filter([weakState] {
++			const auto locked = weakState.lock();
++			return locked && locked->media && locked->media->loaded();
++		}
++		) | rpl::take(
++			1
++		) | rpl::on_next([weakState] {
++			if (const auto locked = weakState.lock()) {
++				StartPlayer(locked);
++			}
++		}, state->waiting);
++		return state->frame.value();
++	}
++
++	void stopStickerFrames(DocumentId documentId) {
++		const auto it = animations.find(documentId);
++		if (it != animations.cend()) {
++			const auto state = it->second;
++			if (state->subscribers > 0) {
++				--state->subscribers;
++			}
++			if (state->subscribers == 0) {
++				state->player.reset();
++			}
++		}
++	}
++};
++
++PickerHostState::PickerHostState(
++	base::weak_ptr<Window::Controller> controller)
++: _impl(std::make_shared<Impl>()) {
++	_impl->controller = controller;
++	if (const auto controllerPtr = controller.get()) {
++		const std::weak_ptr<Impl> weak = _impl;
++		controllerPtr->sessionControllerValue()
++		| rpl::on_next([weak](Window::SessionController *sessionController) {
++			if (const auto impl = weak.lock()) {
++				impl->resetOnSessionChange(sessionController);
++			}
++		}, _impl->lifetime);
++	}
++}
++
++PickerHostState::~PickerHostState() = default;
++
++rpl::producer<ScrubberSnapshot> PickerHostState::stickers() const {
++	return _impl->stickersVar.value();
++}
++
++rpl::producer<ScrubberSnapshot> PickerHostState::emoji() const {
++	return _impl->emojiVar.value();
++}
++
++HostCommands PickerHostState::pickerCommands() {
++	auto commands = HostCommands();
++	const std::weak_ptr<Impl> weak = _impl;
++	commands.sendSticker = [weak](DocumentId documentId) {
++		const auto impl = weak.lock();
++		return impl ? impl->sendSticker(documentId) : false;
++	};
++	commands.insertEmoji = [weak](int emojiIndex) {
++		const auto impl = weak.lock();
++		return impl ? impl->insertEmoji(emojiIndex) : false;
++	};
++	commands.previewSticker = [weak](DocumentId documentId) {
++		if (const auto impl = weak.lock()) {
++			impl->previewSticker(documentId);
++		}
++	};
++	commands.refreshStickers = [weak] {
++		if (const auto impl = weak.lock()) {
++			impl->refreshStickers();
++		}
++	};
++	commands.refreshEmoji = [weak] {
++		if (const auto impl = weak.lock()) {
++			impl->refreshEmoji();
++		}
++	};
++	commands.stickerThumbnail = [weak](DocumentId documentId) {
++		const auto impl = weak.lock();
++		return impl
++			? impl->stickerThumbnail(documentId)
++			: rpl::never<QImage>();
++	};
++	commands.stickerFrames = [weak](DocumentId documentId) {
++		const auto impl = weak.lock();
++		return impl
++			? impl->stickerFrames(documentId)
++			: rpl::never<QImage>();
++	};
++	commands.stopStickerFrames = [weak](DocumentId documentId) {
++		if (const auto impl = weak.lock()) {
++			impl->stopStickerFrames(documentId);
++		}
++	};
++	return commands;
++}
++
++} // namespace TouchBar::App
+diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.cpp b/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.cpp
+@@ -36,11 +36,6 @@ enum class SourceKind : uchar {
+ 	Other,
+ };
+ 
+-struct ParsedAction {
+-	TonConnectAction action;
+-	bool credited = false;
+-};
+-
+ [[nodiscard]] SourceKind SourceKindOf(const std::string &kind) {
+ 	struct Known {
+ 		std::string_view name;
+@@ -166,7 +161,7 @@ struct ParsedAction {
+ 	Unexpected("Kind in ActionKindOf.");
+ }
+ 
+-[[nodiscard]] std::optional<ParsedAction> ParseAction(
++[[nodiscard]] std::optional<TonConnectAction> ParseAction(
+ 		const engine::SendEmulationAction &action,
+ 		const QString &own) {
+ 	const auto kind = SourceKindOf(action.kind);
+@@ -177,27 +172,19 @@ struct ParsedAction {
+ 	const auto source = DetailsAddress(details, u"source"_q);
+ 	const auto destination = DetailsAddress(details, u"destination"_q);
+ 	if (kind == SourceKind::ContractDeploy) {
+-		return ParsedAction{
+-			.action = {
+-				.kind = TonConnectActionKind::DeployContract,
+-				.counterparty = destination,
+-			},
++		return TonConnectAction{
++			.kind = TonConnectActionKind::DeployContract,
++			.counterparty = destination,
+ 		};
+ 	}
+ 	const auto side = SideOf(source, destination, own);
+-	const auto amount = DetailsNano(details);
+-	const auto basic = (kind == SourceKind::Transfer)
+-		|| (kind == SourceKind::CallContract);
+-	return ParsedAction{
+-		.action = {
+-			.kind = ActionKindOf(kind, side, details),
+-			.side = side,
+-			.amountNano = amount,
+-			.counterparty = ((side == TonConnectActionSide::Incoming)
+-				? source
+-				: destination),
+-		},
+-		.credited = basic && amount && (destination == own),
++	return TonConnectAction{
++		.kind = ActionKindOf(kind, side, details),
++		.side = side,
++		.amountNano = DetailsNano(details),
++		.counterparty = ((side == TonConnectActionSide::Incoming)
++			? source
++			: destination),
+ 	};
+ }
+ 
+@@ -219,38 +206,18 @@ struct ParsedAction {
+ 
+ TonConnectEmulation ParseTonConnectEmulation(
+ 		const engine::SendEmulation &emulation,
+-		const QString &walletAddress,
+-		int64 requestTotalNano) {
+-	constexpr auto kMax = std::numeric_limits<int64>::max();
+-	constexpr auto kMin = std::numeric_limits<int64>::min();
++		const QString &walletAddress) {
+ 	auto result = TonConnectEmulation{ .status = TrustStatus(emulation) };
+ 	const auto own = CanonicalAddress(walletAddress);
+-	auto valid = !own.isEmpty();
+-	auto credited = int64(0);
+-	if (valid) {
++	if (!own.isEmpty()) {
+ 		for (const auto &action : emulation.actions) {
+-			auto parsed = ParseAction(action, own);
+-			if (!parsed) {
+-				continue;
+-			} else if (parsed->credited) {
+-				const auto amount = *parsed->action.amountNano;
+-				if (amount > kMax - credited) {
+-					valid = false;
+-				} else {
+-					credited += amount;
+-				}
++			if (auto parsed = ParseAction(action, own)) {
++				result.actions.push_back(std::move(*parsed));
+ 			}
+-			result.actions.push_back(std::move(parsed->action));
+ 		}
+ 	}
+-	if ((requestTotalNano < 0 && credited > kMax + requestTotalNano)
+-		|| (requestTotalNano > 0 && credited < kMin + requestTotalNano)) {
+-		valid = false;
+-	} else if (valid) {
+-		result.netNano = credited - requestTotalNano;
+-	}
+ 	if (result.status == TonConnectEmulationStatus::Shown
+-		&& (!valid || result.actions.empty())) {
++		&& result.actions.empty()) {
+ 		result.status = TonConnectEmulationStatus::Empty;
+ 	}
+ 	return result;
+diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.h b/Telegram/SourceFiles/wallet/wallet_ton_connect_emulation.h
+@@ -57,7 +57,6 @@ enum class TonConnectEmulationStatus : uchar {
+ 
+ struct TonConnectEmulation {
+ 	std::vector<TonConnectAction> actions;
+-	int64 netNano = 0;
+ 	TonConnectEmulationStatus status = TonConnectEmulationStatus::Empty;
+ 
+ 	friend bool operator==(
+@@ -67,7 +66,6 @@ struct TonConnectEmulation {
+ 
+ [[nodiscard]] TonConnectEmulation ParseTonConnectEmulation(
+ 	const wallet_engine::SendEmulation &emulation,
+-	const QString &walletAddress,
+-	int64 requestTotalNano);
++	const QString &walletAddress);
+ 
+ } // namespace Wallet
+diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_request_box.cpp b/Telegram/SourceFiles/wallet/wallet_ton_connect_request_box.cpp
+@@ -45,6 +45,7 @@ using ActionSide = TonConnectActionSide;
+ using EmulationStatus = TonConnectEmulationStatus;
+ using SignDataType = TonConnectSignDataType;
+ 
++constexpr auto kPressGuard = crl::time(800);
+ constexpr auto kPayloadShown = 1024;
+ constexpr auto kFieldDepthShown = 8;
+ constexpr auto kMinus = QChar(0x2212);
+@@ -601,13 +602,9 @@ void FillSheet(
+ 	const auto destinations = now.transfer
+ 		? CollectDestinations(*now.transfer)
+ 		: Destinations();
+-	const auto shown = ShownEmulation(now);
+ 	body->add(
+ 		MakeTransferCard(body, context.session, {
+ 			.totalNano = now.transfer ? now.transfer->totalNano : int64(0),
+-			.netNano = (shown
+-				? std::make_optional(shown->netNano)
+-				: std::nullopt),
+ 			.destination = ((destinations.distinct == 1)
+ 				? destinations.first
+ 				: QString()),
+@@ -695,6 +692,12 @@ void FillEmulatedDetails(
+ 			style::margins(),
+ 			style::margins());
+ 	}
++	body->add(
++		object_ptr<Ui::FlatLabel>(
++			body,
++			tr::lng_wallet_connect_request_preview_about(),
++			st::walletCommentCaptionLabel),
++		st::walletCommentCaptionMargin);
+ 	const auto &messages = transfer.messages;
+ 	if (ranges::none_of(messages, HasContent)) {
+ 		return;
+@@ -1038,19 +1041,17 @@ void TonConnectRequestBox(
+ 		.confirm = args.confirm,
+ 		.decline = args.decline,
+ 	};
+-	if (args.pressGuard > 0) {
+-		state->guarded = true;
+-		box->setCloseByOutsideClick(false);
+-		box->setAttribute(Qt::WA_TransparentForMouseEvents);
+-		base::call_delayed(args.pressGuard, box, [=] {
+-			state->guarded = false;
+-			box->setCloseByOutsideClick(true);
+-			box->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+-			if (state->built) {
+-				Update(state, *state->built, anim::type::normal);
+-			}
+-		});
+-	}
++	state->guarded = true;
++	box->setCloseByOutsideClick(false);
++	box->setAttribute(Qt::WA_TransparentForMouseEvents);
++	base::call_delayed(kPressGuard, box, [=] {
++		state->guarded = false;
++		box->setCloseByOutsideClick(true);
++		box->setAttribute(Qt::WA_TransparentForMouseEvents, false);
++		if (state->built) {
++			Update(state, *state->built, anim::type::normal);
++		}
++	});
+ 	std::move(
+ 		args.state
+ 	) | rpl::on_next([=](const TonConnectRequestBoxState &now) {

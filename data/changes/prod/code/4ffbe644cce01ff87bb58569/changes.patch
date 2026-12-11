@@ -1,0 +1,3380 @@
+diff --git a/Telegram.Native.Widgets/SurfaceRenderer.cpp b/Telegram.Native.Widgets/SurfaceRenderer.cpp
+@@ -5,1 +5,1 @@
+-#include "twidget/json.h"
++#include "wire.h"
+@@ -10,1 +9,0 @@
+-using twidget::Json;
+@@ -23,0 +23,44 @@
++
++        std::string_view View(TgwBytes bytes)
++        {
++            return { reinterpret_cast<const char*>(bytes.data), bytes.size };
++        }
++
++        std::string String(TgwBytes bytes)
++        {
++            return std::string(View(bytes));
++        }
++
++        TgwBytes Bytes(std::string_view text)
++        {
++            return { reinterpret_cast<const uint8_t*>(text.data()), text.size() };
++        }
++
++        // Appends to a std::string.
++        TgwSink Sink(std::string& out)
++        {
++            return { &out, [](void* context, TgwBytes bytes) { static_cast<std::string*>(context)->append(View(bytes)); } };
++        }
++
++        double nowMs()
++        {
++            return tgw_clock() * 1000;
++        }
++
++        // The engine calls these from Rust, which an exception must not reach.
++        template <class R, class Call> R Guard(R fallback, Call&& call) noexcept
++        {
++            try
++            {
++                return call();
++            }
++            catch (...)
++            {
++                return fallback;
++            }
++        }
++
++        twlite::D2DBackend& Backend(void* context)
++        {
++            return *static_cast<twlite::D2DBackend*>(context);
++        }
+@@ -26,1 +69,1 @@
+-    double SurfaceRenderer::nowMs()
++    TgwBackend SurfaceRenderer::backend(twlite::D2DBackend* self)
+@@ -28,1 +71,48 @@
+-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
++        TgwBackend backend{};
++        backend.context = self;
++        backend.create_font = [](void* context, TgwBytes families, float size, int32_t weight, int32_t italic, TgwBytes features, TgwFontMetrics* metrics)
++        {
++            return Guard(0, [&]
++            {
++                twlite::FontMetrics m;
++                int font = Backend(context).create_font(String(families), size, weight, italic != 0, String(features), m);
++                *metrics = { m.ascent, m.descent, m.height, m.x_height, m.zero_width, m.em_ascent, m.em_descent };
++                return font;
++            });
++        };
++        backend.delete_font = [](void* context, int32_t font)
++        {
++            Guard(0, [&] { Backend(context).delete_font(font); return 0; });
++        };
++        backend.text_width = [](void* context, int32_t font, TgwBytes text)
++        {
++            return Guard(0.0f, [&] { return Backend(context).text_width(font, String(text)); });
++        };
++        backend.load_image = [](void* context, int32_t id, TgwBytes url, float* width, float* height)
++        {
++            return Guard(0, [&] { return Backend(context).load_image(id, String(url), *width, *height) ? 1 : 0; });
++        };
++        backend.canvas_run = [](void* context, int32_t id, int32_t width, int32_t height, TgwBytes batch)
++        {
++            Guard(0, [&]
++            {
++                std::vector<twlite::CanvasOp> ops;
++                if (twlite::wire::decode(View(batch), {}, ops)) Backend(context).canvas_run(id, width, height, ops);
++                return 0;
++            });
++        };
++        backend.canvas_read = [](void* context, int32_t id, int32_t x, int32_t y, int32_t width, int32_t height, TgwSink pixels)
++        {
++            return Guard(0, [&]
++            {
++                std::vector<uint8_t> rgba;
++                if (!Backend(context).canvas_read(id, x, y, width, height, rgba)) return 0;
++                pixels.put(pixels.context, { rgba.data(), rgba.size() });
++                return 1;
++            });
++        };
++        backend.canvas_release = [](void* context, int32_t id)
++        {
++            Guard(0, [&] { Backend(context).canvas_release(id); return 0; });
++        };
++        return backend;
+@@ -31,1 +121,1 @@
+-    SurfaceRenderer::SurfaceRenderer(const std::string& theme, double width, double dpr, CompositionSurfaceBrush brush, ContainerVisual root)
++    SurfaceRenderer::SurfaceRenderer(bool dark, double width, double dpr, CompositionSurfaceBrush brush, ContainerVisual root)
+@@ -39,1 +128,0 @@
+-        m_core = std::make_unique<twlite::Renderer>(width, dpr, theme == "dark", m_backend);
+@@ -44,1 +132,0 @@
+-            m_core->set_compositing(true);
+@@ -45,0 +134,8 @@
++
++        auto calls = backend(&m_backend);
++        m_document = tgw_document_create(width, dpr, dark, m_root != nullptr, &calls);
++        if (!m_document)
++        {
++            throw winrt::hresult_error(E_FAIL);
++        }
++
+@@ -51,0 +148,6 @@
++        tgw_link_free(m_link);
++    }
++
++    void SurfaceRenderer::connect(TgwLink* link)
++    {
++        m_link = link;
+@@ -56,1 +158,1 @@
+-        if (onMessage) onMessage("{\"type\":\"ready\"}");
++        dispatch({ { {}, "{\"type\":\"ready\"}" } });
+@@ -60,1 +162,1 @@
+-    void SurfaceRenderer::send(const std::string& json)
++    void SurfaceRenderer::send(std::string_view json)
+@@ -62,1 +164,1 @@
+-        if (json.rfind("{\"type\":\"requestFrame\"", 0) == 0)
++        if (json.starts_with("{\"type\":\"requestFrame\""))
+@@ -68,1 +170,1 @@
+-        if (json.rfind("{\"type\":\"frozen\"", 0) == 0)
++        if (json.starts_with("{\"type\":\"frozen\""))
+@@ -74,8 +176,1 @@
+-        auto msg = Json::parse(json);
+-        if (!msg)
+-        {
+-            if (onDiag) onDiag("renderer-violation", "bad message");
+-            return;
+-        }
+-
+-        run([&](std::vector<Json>& out)
++        run([&](const TgwOutput& output, TgwState& state)
+@@ -83,11 +178,4 @@
+-            try
+-            {
+-                out = m_core->receive(*msg);
+-            }
+-            catch (const std::exception& e)
+-            {
+-                if (onDiag) onDiag("renderer", std::string("receive: ") + e.what());
+-            }
+-            m_lastBuildMs = m_core->stats().parse_ms;
+-            m_builds = m_core->stats().builds;
+-            m_patched = m_core->stats().patched;
++            tgw_document_receive(m_document, Bytes(json), &output, &state);
++            m_lastBuildMs = state.parse_ms;
++            m_builds = state.builds;
++            m_patched = state.patched;
+@@ -97,1 +185,1 @@
+-    template <class Call> void SurfaceRenderer::run(Call call)
++    template <class Call> std::optional<TgwState> SurfaceRenderer::call(Call&& call)
+@@ -99,5 +187,2 @@
+-        std::vector<Json> out;
+-        bool dirty, ticking;
+-        double wake;
+-        std::optional<twlite::Renderer::EditorSpec> editor;
+-        bool editorChanged;
++        std::vector<Output> said;
++        TgwState state{};
+@@ -106,6 +191,6 @@
+-            if (m_destroyed) return;
+-            call(out);
+-            dirty = m_core->dirty();
+-            ticking = m_core->wants_tick();
+-            wake = m_core->next_tick_in();
+-            editorChanged = takeEditor(editor);
++            if (m_destroyed) return std::nullopt;
++
++            TgwOutput output{ &said,
++                [](void* context, TgwBytes json) { static_cast<std::vector<Output>*>(context)->push_back({ {}, String(json) }); },
++                [](void* context, TgwBytes kind, TgwBytes detail) { static_cast<std::vector<Output>*>(context)->push_back({ String(kind), String(detail) }); } };
++            call(output, state);
+@@ -114,5 +199,3 @@
+-        if (editorChanged && onEditor) onEditor(std::move(editor));
+-        dispatch(std::move(out));
+-        setWake(wake);
+-        setTicking(ticking);
+-        if (dirty) schedulePaint();
++        dispatch(said);
++        setWake(state.next_tick);
++        return state;
+@@ -121,1 +204,1 @@
+-    bool SurfaceRenderer::takeEditor(std::optional<twlite::Renderer::EditorSpec>& spec)
++    template <class Call> void SurfaceRenderer::run(Call&& call)
+@@ -123,5 +206,1 @@
+-        const twlite::Renderer::EditorSpec* current = m_core->editor();
+-        uint64_t generation = current ? current->generation : 0;
+-        if (generation == m_editorGeneration) return false;
+-        m_editorGeneration = generation;
+-        if (current)
++        if (auto state = this->call(std::forward<Call>(call)))
+@@ -129,2 +208,2 @@
+-            spec = *current;
+-            spec->font_family = winrt::to_string(m_backend.resolve_family(current->font_family));
++            setTicking(state->ticking);
++            if (state->dirty) schedulePaint();
+@@ -132,1 +210,0 @@
+-        return true;
+@@ -150,1 +228,1 @@
+-    void SurfaceRenderer::setTheme(const std::string& theme)
++    void SurfaceRenderer::setTheme(bool dark)
+@@ -152,1 +230,1 @@
+-        run([&](std::vector<Json>& out) { m_core->set_theme(theme == "dark", out); });
++        run([&](const TgwOutput& output, TgwState& state) { tgw_document_set_theme(m_document, dark, &output, &state); });
+@@ -157,1 +235,1 @@
+-        run([&](std::vector<Json>& out) { m_core->set_width(width, out); });
++        run([&](const TgwOutput& output, TgwState& state) { tgw_document_set_width(m_document, width, &output, &state); });
+@@ -163,1 +241,1 @@
+-        run([&](std::vector<Json>& out)
++        run([&](const TgwOutput& output, TgwState& state)
+@@ -165,5 +243,1 @@
+-            out = m_core->touch(action, x, y, pointer, primary, mouse, modifiers, button);
+-            for (const Json& msg : out)
+-            {
+-                if (msg["type"].asString() == "gesture") claim = (msg["x"].asBool() ? 1 : 0) | (msg["y"].asBool() ? 2 : 0) | (msg["hold"].asBool() ? 4 : 0);
+-            }
++            claim = tgw_document_touch(m_document, action, x, y, pointer, primary, mouse, modifiers, button, &output, &state);
+@@ -171,8 +244,0 @@
+-
+-        // The core's arbiter drops the claim there too, but its gesture message reports the element's. The renderer gets
+-        // no `arbitrate` message, so its leading edge is the left one.
+-        if (claim > 0 && !mouse && x < twidget::gesture::EDGE_STRIP_PX)
+-        {
+-            claim = 0;
+-        }
+-
+@@ -183,0 +250,1 @@
++        std::string text;
+@@ -185,1 +252,2 @@
+-        return m_destroyed ? std::string() : m_core->selected_text();
++        if (!m_destroyed) tgw_document_selected_text(m_document, Sink(text));
++        return text;
+@@ -191,1 +259,1 @@
+-        run([&](std::vector<Json>&) { had = m_core->clear_selection(); });
++        run([&](const TgwOutput& output, TgwState& state) { had = tgw_document_clear_selection(m_document, &output, &state); });
+@@ -197,21 +265,1 @@
+-        run([&](std::vector<Json>& out) { out = m_core->hover(action, x, y, modifiers); });
+-    }
+-
+-    void SurfaceRenderer::wheel(double x, double y, double dx, double dy, int mode, int modifiers)
+-    {
+-        run([&](std::vector<Json>& out) { out = m_core->wheel(x, y, dx, dy, mode, modifiers); });
+-    }
+-
+-    void SurfaceRenderer::key(const std::string& type, const std::string& key, const std::string& code, bool repeat, int modifiers)
+-    {
+-        run([&](std::vector<Json>& out) { out = m_core->key(type, key, code, repeat, modifiers); });
+-    }
+-
+-    void SurfaceRenderer::edit(uint64_t generation, const std::string& text)
+-    {
+-        run([&](std::vector<Json>& out) { out = m_core->edit(generation, text); });
+-    }
+-
+-    void SurfaceRenderer::endEditing()
+-    {
+-        run([&](std::vector<Json>& out) { out = m_core->end_editing(); });
++        run([&](const TgwOutput& output, TgwState& state) { tgw_document_hover(m_document, action, x, y, modifiers, &output, &state); });
+@@ -253,1 +301,2 @@
+-        m_core.reset();
++        tgw_document_free(m_document);
++        m_document = nullptr;
+@@ -262,1 +311,1 @@
+-    void SurfaceRenderer::dispatch(std::vector<Json> messages)
++    void SurfaceRenderer::dispatch(const std::vector<Output>& output)
+@@ -264,2 +313,3 @@
+-        if (!onMessage) return;
+-        for (const Json& msg : messages)
++        const TgwLink* link = m_link;
++        if (!link) return;
++        for (const Output& said : output)
+@@ -267,2 +317,2 @@
+-            if (msg["type"].asString() == "violation" && onDiag) onDiag("renderer-violation", msg["detail"].asString());
+-            onMessage(msg.dump());
++            if (said.kind.empty()) tgw_link_message(link, Bytes(said.text));
++            else tgw_link_diag(link, Bytes(said.kind), Bytes(said.text));
+@@ -305,2 +355,4 @@
+-        uint32_t w = m_core->px_width();
+-        uint32_t h = m_core->px_height();
++        TgwState state{};
++        tgw_document_state(m_document, &state);
++        uint32_t w = state.width;
++        uint32_t h = state.height;
+@@ -309,1 +361,1 @@
+-        double cssHeight = m_core->viewport_height();
++        double cssHeight = state.viewport_height;
+@@ -319,1 +371,5 @@
+-        twlite::DisplayList list = m_core->paint();
++        std::string bytes;
++        uint64_t version = tgw_document_paint(m_document, Sink(bytes));
++        twlite::DisplayList list;
++        // Nothing to decode: the document failed, and the frame on screen stays.
++        if (!twlite::wire::decode(bytes, {}, list)) return;
+@@ -364,3 +420,7 @@
+-            const twlite::Composition& composition = m_core->composition();
+-            bool recompose = m_root && composition.version != m_compositionVersion;
+-            if (recompose) applyComposition(composition);
++            bool recompose = m_root && version != m_compositionVersion;
++            std::vector<twlite::Layer> layers;
++            if (recompose)
++            {
++                layers = layersOf();
++                applyComposition(layers);
++            }
+@@ -389,2 +449,2 @@
+-                pruneLayers(composition);
+-                m_compositionVersion = composition.version;
++                pruneLayers(layers);
++                m_compositionVersion = version;
+@@ -395,1 +455,1 @@
+-            if (onDiag) onDiag("renderer", std::format("paint failed: 0x{:08X}", uint32_t(e.code().value)));
++            dispatch({ { "renderer", std::format("paint failed: 0x{:08X}", uint32_t(e.code().value)) } });
+@@ -459,0 +520,31 @@
++    std::vector<twlite::Layer> SurfaceRenderer::layersOf() const
++    {
++        std::vector<twlite::Layer> layers;
++        tgw_document_layers(m_document, &layers, [](void* context, const TgwLayer* source)
++        {
++            auto& layer = static_cast<std::vector<twlite::Layer>*>(context)->emplace_back();
++            auto rect = [](const float* r) { return twlite::Rect{ r[0], r[1], r[2], r[3] }; };
++            const float* q = source->clip_radii;
++            layer.id = source->id;
++            layer.parent = source->parent;
++            layer.bounds = rect(source->bounds);
++            layer.content_version = source->content_version;
++            layer.raster_scale = source->raster_scale;
++            layer.has_clip = source->has_clip;
++            layer.clip = rect(source->clip);
++            layer.clip_radii = { q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7] };
++            layer.track_version = source->track_version;
++            layer.track.start = source->track_start;
++            layer.track.duration = source->track_duration;
++            layer.track.repeat = source->track_repeat;
++            layer.track.keys.reserve(source->key_count);
++            for (size_t i = 0; i < source->key_count; i++)
++            {
++                const TgwLayerKey& key = source->keys[i];
++                const float* m = key.matrix;
++                layer.track.keys.push_back({ key.t, { m[0], m[1], m[2], m[3], m[4], m[5] }, key.opacity });
++            }
++        });
++        return layers;
++    }
++
+@@ -461,1 +552,1 @@
+-    void SurfaceRenderer::applyComposition(const twlite::Composition& composition)
++    void SurfaceRenderer::applyComposition(const std::vector<twlite::Layer>& layers)
+@@ -464,1 +555,1 @@
+-        for (const twlite::Layer& source : composition.layers)
++        for (const twlite::Layer& source : layers)
+@@ -523,1 +614,1 @@
+-        for (const twlite::Layer& source : composition.layers)
++        for (const twlite::Layer& source : layers)
+@@ -533,1 +624,1 @@
+-    void SurfaceRenderer::pruneLayers(const twlite::Composition& composition)
++    void SurfaceRenderer::pruneLayers(const std::vector<twlite::Layer>& layers)
+@@ -536,1 +627,1 @@
+-        for (const twlite::Layer& source : composition.layers) alive.insert(source.id);
++        for (const twlite::Layer& source : layers) alive.insert(source.id);
+@@ -556,0 +648,5 @@
++        std::string bytes;
++        tgw_document_layer_content(m_document, source.id, Sink(bytes));
++        twlite::DisplayList content;
++        if (!twlite::wire::decode(bytes, {}, content)) return false;
++
+@@ -573,1 +669,1 @@
+-        m_backend.paint(source.content, ctx.get());
++        m_backend.paint(content, ctx.get());
+@@ -600,1 +696,1 @@
+-        auto keys = twlite::resume_track(source.track, twlite::Renderer::clock() - source.track.start, duration);
++        auto keys = twlite::resume_track(source.track, tgw_clock() - source.track.start, duration);
+@@ -706,1 +802,1 @@
+-            if (frame && onMessage) onMessage("{\"type\":\"frame\",\"time\":" + Json::number(nowMs()) + "}");
++            if (frame) dispatch({ { {}, std::format("{{\"type\":\"frame\",\"time\":{}}}", nowMs()) } });
+@@ -710,18 +806,2 @@
+-                std::vector<Json> out;
+-                bool dirty = false, ticking = false;
+-                double wake;
+-                std::optional<twlite::Renderer::EditorSpec> editor;
+-                bool editorChanged;
+-                {
+-                    std::lock_guard l(m_mutex);
+-                    if (m_destroyed) return;
+-                    out = m_core->tick();
+-                    dirty = m_core->dirty();
+-                    ticking = m_core->wants_tick();
+-                    wake = m_core->next_tick_in();
+-                    // An animation can move the control under the editor.
+-                    editorChanged = takeEditor(editor);
+-                }
+-                if (editorChanged && onEditor) onEditor(std::move(editor));
+-                dispatch(std::move(out));
+-                setWake(wake);
++                auto state = call([&](const TgwOutput& output, TgwState& after) { tgw_document_tick(m_document, &output, &after); });
++                if (!state) return;
+@@ -730,1 +810,1 @@
+-                    m_ticking = ticking;
++                    m_ticking = state->ticking;
+@@ -732,1 +812,1 @@
+-                paint = paint || dirty;
++                paint = paint || state->dirty;
+
+diff --git a/Telegram.Native.Widgets/SurfaceRenderer.h b/Telegram.Native.Widgets/SurfaceRenderer.h
+@@ -1,4 +1,2 @@
+-// The Renderer contract of WidgetHost on the litehtml core (apps/renderer-litehtml/src/renderer.h),
+-// painted by Direct2D straight onto a CompositionDrawingSurface. It is the desktop core's
+-// LitehtmlRenderer (packages/desktop/renderer) without the C ABI and without the CPU raster: the
+-// display list goes to the GPU surface instead of into an RGBA buffer.
++// The widget's document, laid out by the engine (telegram_widgets.h) and painted by Direct2D straight
++// onto a CompositionDrawingSurface.
+@@ -6,3 +4,3 @@
+-// Threading, as in LitehtmlRenderer: the core is not locked on its side, so every call into it
+-// goes through one mutex here. The host thread (messages), the clock thread (frames and paints)
+-// and the UI thread (pointers) take turns. Messages to the host are dispatched outside the lock.
++// Threading: the document takes one call at a time, so every one goes through one mutex here. The
++// widget's thread (messages), the clock thread (frames and paints) and the UI thread (pointers) take
++// turns. What the document says back is dispatched outside the lock.
+@@ -12,0 +11,1 @@
++#include "compositor.h"
+@@ -14,2 +13,1 @@
+-#include "renderer.h"
+-#include "twidget/renderer.h"
++#include "telegram_widgets.h"
+@@ -18,0 +17,1 @@
++#include <string_view>
+@@ -22,1 +21,1 @@
+-    class SurfaceRenderer final : public twidget::Renderer
++    class SurfaceRenderer final
+@@ -25,3 +24,3 @@
+-        // `root` shows `brush`, which holds a drawing surface; the core's compositor layers become its children. Null: the core
+-        // paints every frame into the surface instead.
+-        SurfaceRenderer(const std::string& theme, double width, double dpr, winrt::UIComposition::CompositionSurfaceBrush brush,
++        // `root` shows `brush`, which holds a drawing surface; the document's compositor layers become its children. Null: the
++        // document paints every frame into the surface instead.
++        SurfaceRenderer(bool dark, double width, double dpr, winrt::UIComposition::CompositionSurfaceBrush brush,
+@@ -29,1 +28,1 @@
+-        ~SurfaceRenderer() override;
++        ~SurfaceRenderer();
+@@ -31,6 +30,7 @@
+-        // Renderer (host thread)
+-        void load() override;
+-        void send(const std::string& json) override;
+-        void setTheme(const std::string& theme) override;
+-        void setWidth(double width) override;
+-        void destroy() override;
++        // The engine's calls (TgwRenderer), on the widget's thread.
++        void connect(TgwLink* link);
++        void load();
++        void send(std::string_view json);
++        void setTheme(bool dark);
++        void setWidth(double width);
++        void destroy();
+@@ -42,2 +41,0 @@
+-        void wheel(double x, double y, double dx, double dy, int mode, int modifiers);
+-        void key(const std::string& type, const std::string& key, const std::string& code, bool repeat, int modifiers);
+@@ -49,7 +46,0 @@
+-        // The app's editor changed the text of editor `generation`, or let go of the keyboard.
+-        void edit(uint64_t generation, const std::string& text);
+-        void endEditing();
+-
+-        // The text control to cover with an editor (twlite::Renderer::editor()), or none; any thread,
+-        // outside the lock. Its font_family is the DirectWrite family the document draws it with.
+-        std::function<void(std::optional<twlite::Renderer::EditorSpec>)> onEditor;
+@@ -66,1 +57,1 @@
+-        // The ops the widget loaded with are applied (WidgetDiagnostics::rendered); any thread, the first call counts.
++        // The ops the widget loaded with are applied (TgwHost::rendered); any thread, the first call counts.
+@@ -80,1 +71,1 @@
+-        // One compositor layer of the core (compositor.h): a sprite showing the layer's content,
++        // One compositor layer of the document (compositor.h): a sprite showing the layer's content,
+@@ -83,1 +74,1 @@
+-        // by component, as the core baked them.
++        // by component, as the document baked them.
+@@ -102,2 +93,2 @@
+-        void applyComposition(const twlite::Composition& composition);
+-        void pruneLayers(const twlite::Composition& composition);
++        void applyComposition(const std::vector<twlite::Layer>& layers);
++        void pruneLayers(const std::vector<twlite::Layer>& layers);
+@@ -107,2 +97,0 @@
+-        // Under m_mutex: true when the editor changed since it was last handed out, with the new one in `spec`.
+-        bool takeEditor(std::optional<twlite::Renderer::EditorSpec>& spec);
+@@ -110,3 +99,11 @@
+-        void dispatch(std::vector<twidget::Json> messages);
+-        // Runs `call` on the core under the lock, then sends what it returned, repaints and keeps ticking as it asks.
+-        template <class Call> void run(Call call);
++        // What the document said during a call: messages, and diagnostics with their kind.
++        struct Output
++        {
++            std::string kind;
++            std::string text;
++        };
++        void dispatch(const std::vector<Output>& output);
++        // Runs `call` on the document under the lock and returns the state it left, or none once destroyed.
++        template <class Call> std::optional<TgwState> call(Call&& call);
++        // call(), then repaints and keeps ticking as the document asks.
++        template <class Call> void run(Call&& call);
+@@ -132,1 +129,5 @@
+-        static double nowMs();
++
++        // The layers of the last paint, without their content.
++        std::vector<twlite::Layer> layersOf() const;
++        // The fonts, images and canvases the document asks for.
++        static TgwBackend backend(twlite::D2DBackend* self);
+@@ -136,1 +137,2 @@
+-        std::unique_ptr<twlite::Renderer> m_core;
++        TgwDocument* m_document = nullptr;
++        std::atomic<TgwLink*> m_link{ nullptr };
+@@ -149,1 +151,1 @@
+-        std::mutex m_mutex; // every call into m_core, the surfaces and the layer visuals
++        std::mutex m_mutex; // every call into m_document, the surfaces and the layer visuals
+@@ -154,1 +155,0 @@
+-        uint64_t m_editorGeneration = 0; // of the spec last handed to onEditor, 0 for none
+@@ -161,2 +162,2 @@
+-        bool m_ticking = false; // the core animates or holds coalesced moves
+-        // Not ticking, the core still needs a tick here: an animation event, or a layer's track ending.
++        bool m_ticking = false; // the document animates or holds coalesced moves
++        // Not ticking, the document still needs a tick here: an animation event, or a layer's track ending.
+
+diff --git a/Telegram.Native.Widgets/WidgetTypes.cpp b/Telegram.Native.Widgets/WidgetTypes.cpp
+@@ -19,2 +18,0 @@
+-#include <cmath>
+-
+@@ -23,1 +21,1 @@
+-    twidget::WidgetTheme WidgetTheme::ToHost() const
++    TgwBytes EngineText::Text(hstring const& value)
+@@ -25,23 +23,2 @@
+-        twidget::WidgetTheme theme;
+-        theme.colorScheme = to_string(m_colorScheme);
+-
+-        for (auto const& pair : m_params)
+-        {
+-            theme.params.emplace(to_string(pair.Key()), to_string(pair.Value()));
+-        }
+-
+-        auto text = [](hstring const& value) { return value.empty() ? std::optional<std::string>() : to_string(value); };
+-        auto number = [](double value) { return std::isnan(value) ? std::optional<double>() : value; };
+-
+-        theme.button.bg = text(m_buttonBackground);
+-        theme.button.text = text(m_buttonForeground);
+-        theme.button.radius = text(m_buttonRadius);
+-        theme.button.font = text(m_buttonFont);
+-        theme.button.padding = text(m_buttonPadding);
+-        theme.button.height = text(m_buttonHeight);
+-        theme.button.pressedOpacity = number(m_buttonPressedOpacity);
+-        theme.button.disabledOpacity = number(m_buttonDisabledOpacity);
+-        theme.text.fontSize = number(m_textFontSize);
+-        theme.text.lineHeight = number(m_textLineHeight);
+-        theme.text.padding = text(m_textPadding);
+-        return theme;
++        auto const& text = m_strings.emplace_back(to_string(value));
++        return { reinterpret_cast<const uint8_t*>(text.data()), text.size() };
+@@ -50,1 +27,1 @@
+-    twidget::WidgetData WidgetOptions::ToData() const
++    TgwBytes EngineText::Optional(hstring const& value)
+@@ -52,1 +29,1 @@
+-        return implementation::ToData(m_chatData, m_publicData);
++        return value.empty() ? TgwBytes{} : Text(value);
+@@ -55,1 +32,1 @@
+-    twidget::WidgetContext WidgetOptions::ToContext() const
++    void EngineText::Map(Windows::Foundation::Collections::IMap<hstring, hstring> const& map, const TgwPair*& pairs, size_t& count)
+@@ -57,10 +34,2 @@
+-        auto text = [](hstring const& value) { return value.empty() ? std::optional<std::string>() : to_string(value); };
+-
+-        twidget::WidgetContext context;
+-        context.isCopy = m_isCopy;
+-        context.canQuery = m_canQuery;
+-        context.backgroundQuery = m_backgroundQuery;
+-        context.chatType = to_string(m_chatType);
+-        context.wallet = m_wallet;
+-
+-        if (m_viewerId > 0)
++        auto& list = m_pairs.emplace_back();
++        for (auto const& pair : map)
+@@ -68,7 +37,1 @@
+-            twidget::WidgetViewer viewer;
+-            viewer.id = m_viewerId;
+-            viewer.firstName = text(m_viewerFirstName);
+-            viewer.lastName = text(m_viewerLastName);
+-            viewer.username = text(m_viewerUsername);
+-            viewer.isPremium = m_viewerIsPremium;
+-            context.viewer = std::move(viewer);
++            list.push_back({ Text(pair.Key()), Text(pair.Value()) });
+@@ -77,1 +40,2 @@
+-        return context;
++        pairs = list.data();
++        count = list.size();
+@@ -80,5 +44,1 @@
+-    WidgetWalletCall::WidgetWalletCall(twidget::WalletCall const& call, WidgetResponder::Respond respond)
+-        : m_method(call.method == twidget::WalletCall::Method::SignData ? Telegram::Native::Widgets::WidgetWalletMethod::SignData : Telegram::Native::Widgets::WidgetWalletMethod::SendTransaction)
+-        , m_json(to_hstring(call.method == twidget::WalletCall::Method::SignData ? call.payload.toJson().dump() : call.transaction.toJson().dump()))
+-        , m_data(to_hstring(call.data))
+-        , m_responder(std::move(respond))
++    TgwTheme WidgetTheme::ToEngine(EngineText& text) const
+@@ -85,0 +46,41 @@
++        TgwTheme theme{};
++        theme.dark = m_colorScheme == L"dark";
++        text.Map(m_params, theme.params, theme.param_count);
++        theme.button_background = text.Optional(m_buttonBackground);
++        theme.button_text = text.Optional(m_buttonForeground);
++        theme.button_radius = text.Optional(m_buttonRadius);
++        theme.button_font = text.Optional(m_buttonFont);
++        theme.button_padding = text.Optional(m_buttonPadding);
++        theme.button_height = text.Optional(m_buttonHeight);
++        theme.button_pressed_opacity = m_buttonPressedOpacity;
++        theme.button_disabled_opacity = m_buttonDisabledOpacity;
++        theme.text_font_size = m_textFontSize;
++        theme.text_line_height = m_textLineHeight;
++        theme.text_padding = text.Optional(m_textPadding);
++        return theme;
++    }
++
++    TgwOptions WidgetOptions::ToEngine(EngineText& text) const
++    {
++        TgwOptions options{};
++        options.width = m_width;
++        options.dpr = m_dpr;
++        options.locale = text.Optional(m_locale);
++        options.stopped_label = text.Optional(m_stoppedLabel);
++        text.Map(m_local, options.local_storage, options.local_storage_count);
++        text.Map(m_session, options.session_storage, options.session_storage_count);
++        // "" is how the bot clears a field, and none for the widget either way.
++        options.chat_data = text.Optional(m_chatData);
++        options.public_data = text.Optional(m_publicData);
++        options.safe_area = implementation::ToEngine(m_contentSafeArea);
++        options.is_copy = m_isCopy;
++        options.can_query = m_canQuery;
++        options.background_query = m_backgroundQuery;
++        options.has_wallet = m_wallet;
++        options.chat_type = text.Text(m_chatType);
++        options.viewer_id = m_viewerId;
++        options.viewer_first_name = text.Optional(m_viewerFirstName);
++        options.viewer_last_name = text.Optional(m_viewerLastName);
++        options.viewer_username = text.Optional(m_viewerUsername);
++        options.viewer_is_premium = m_viewerIsPremium;
++        return options;
+@@ -90,2 +91,1 @@
+-        twidget::WidgetRequestOutcome outcome;
+-        if (!result.empty())
++        if (result.empty())
+@@ -93,1 +93,6 @@
+-            outcome.answer.result = to_string(result);
++            Settle(TGW_ANSWERED);
++        }
++        else
++        {
++            auto text = to_string(result);
++            Settle(TGW_ANSWERED, &text);
+@@ -95,2 +99,0 @@
+-
+-        Settle(outcome);
+@@ -101,1 +104,1 @@
+-        // The glue turns Rejected and BadRequest into FAILED for a plain request.
++        // The engine turns Rejected and BadRequest into FAILED for a plain request.
+@@ -104,5 +107,5 @@
+-        case Telegram::Native::Widgets::WidgetRequestFailure::Timeout: Settle({ twidget::WidgetRequestFailure::Timeout, {} }); break;
+-        case Telegram::Native::Widgets::WidgetRequestFailure::RateLimited: Settle({ twidget::WidgetRequestFailure::RateLimited, {} }); break;
+-        case Telegram::Native::Widgets::WidgetRequestFailure::Rejected: Settle({ twidget::WidgetRequestFailure::Rejected, {} }); break;
+-        case Telegram::Native::Widgets::WidgetRequestFailure::BadRequest: Settle({ twidget::WidgetRequestFailure::BadRequest, {} }); break;
+-        default: Settle({ twidget::WidgetRequestFailure::Failed, {} }); break;
++        case Telegram::Native::Widgets::WidgetRequestFailure::Timeout: Settle(TGW_TIMEOUT); break;
++        case Telegram::Native::Widgets::WidgetRequestFailure::RateLimited: Settle(TGW_RATE_LIMITED); break;
++        case Telegram::Native::Widgets::WidgetRequestFailure::Rejected: Settle(TGW_REJECTED); break;
++        case Telegram::Native::Widgets::WidgetRequestFailure::BadRequest: Settle(TGW_BAD_REQUEST); break;
++        default: Settle(TGW_FAILED); break;
+@@ -112,1 +115,1 @@
+-    void WidgetResponder::Settle(const twidget::WidgetRequestOutcome& outcome)
++    void WidgetResponder::Settle(int32_t failure, const std::string* result)
+@@ -123,19 +126,1 @@
+-            respond(outcome);
+-        }
+-    }
+-
+-    twidget::WidgetData ToData(hstring const& chatData, hstring const& publicData)
+-    {
+-        // "" is how the bot clears a field, and none for the widget either way.
+-        twidget::WidgetData data;
+-        if (!chatData.empty()) data.chatData = to_string(chatData);
+-        if (!publicData.empty()) data.publicData = to_string(publicData);
+-        return data;
+-    }
+-
+-    twidget::StorageArea ToStorageArea(Windows::Foundation::Collections::IMap<hstring, hstring> const& map)
+-    {
+-        twidget::StorageArea area;
+-        for (auto const& pair : map)
+-        {
+-            area.emplace(to_string(pair.Key()), to_string(pair.Value()));
++            respond(failure, result);
+@@ -143,2 +127,0 @@
+-
+-        return area;
+@@ -147,1 +130,1 @@
+-    twidget::WidgetContentSafeArea ToContentSafeArea(Telegram::Native::Widgets::WidgetContentSafeArea const& area)
++    TgwSafeArea ToEngine(Telegram::Native::Widgets::WidgetContentSafeArea const& area)
+
+diff --git a/Telegram.Native.Widgets/WidgetTypes.h b/Telegram.Native.Widgets/WidgetTypes.h
+@@ -9,1 +9,1 @@
+-#include "twidget/widget_host.h"
++#include "telegram_widgets.h"
+@@ -10,0 +11,1 @@
++#include <deque>
+@@ -14,0 +16,15 @@
++    // The UTF-8 of what is passed to the engine, for the length of a call.
++    class EngineText
++    {
++    public:
++        TgwBytes Text(hstring const& value);
++        // Null for an empty string.
++        TgwBytes Optional(hstring const& value);
++        void Map(Windows::Foundation::Collections::IMap<hstring, hstring> const& map, const TgwPair*& pairs, size_t& count);
++
++    private:
++        // Deques, whose elements stay where they are.
++        std::deque<std::string> m_strings;
++        std::deque<std::vector<TgwPair>> m_pairs;
++    };
++
+@@ -46,1 +62,1 @@
+-        twidget::WidgetTheme ToHost() const;
++        TgwTheme ToEngine(EngineText& text) const;
+@@ -108,2 +124,2 @@
+-        twidget::WidgetData ToData() const;
+-        twidget::WidgetContext ToContext() const;
++        // All but the HTML and the theme.
++        TgwOptions ToEngine(EngineText& text) const;
+@@ -151,1 +167,2 @@
+-        using Respond = std::function<void(const twidget::WidgetRequestOutcome&)>;
++        // A TgwFailure, and the result or null for none.
++        using Respond = std::function<void(int32_t failure, const std::string* result)>;
+@@ -159,1 +176,1 @@
+-        ~WidgetResponder() { Settle({ twidget::WidgetRequestFailure::Failed, {} }); }
++        ~WidgetResponder() { Settle(TGW_FAILED); }
+@@ -165,1 +182,1 @@
+-        void Settle(const twidget::WidgetRequestOutcome& outcome);
++        void Settle(int32_t failure, const std::string* result = nullptr);
+@@ -191,1 +208,4 @@
+-        WidgetWalletCall(twidget::WalletCall const& call, WidgetResponder::Respond respond);
++        WidgetWalletCall(Telegram::Native::Widgets::WidgetWalletMethod method, hstring json, hstring data, WidgetResponder::Respond respond)
++            : m_method(method), m_json(std::move(json)), m_data(std::move(data)), m_responder(std::move(respond))
++        {
++        }
+@@ -206,3 +226,1 @@
+-    twidget::WidgetData ToData(hstring const& chatData, hstring const& publicData);
+-    twidget::StorageArea ToStorageArea(Windows::Foundation::Collections::IMap<hstring, hstring> const& map);
+-    twidget::WidgetContentSafeArea ToContentSafeArea(Telegram::Native::Widgets::WidgetContentSafeArea const& area);
++    TgwSafeArea ToEngine(Telegram::Native::Widgets::WidgetContentSafeArea const& area);
+
+diff --git a/Telegram.Native.Widgets/WidgetView.cpp b/Telegram.Native.Widgets/WidgetView.cpp
+@@ -8,2 +8,2 @@
+-#include "twidget/icu_intl.h"
+-#include "twidget/resources.h"
++#include "twidget/engine_platform.h"
++#include "twidget/json.h"
+@@ -22,1 +22,1 @@
+-    // Hosts are built one at a time. A list realizes several widgets at once, and building them side by
++    // Widgets are built one at a time. A list realizes several widgets at once, and building them side by
+@@ -25,1 +25,2 @@
+-    std::shared_ptr<twidget::SandboxResources> s_resources;
++    // Never freed: a widget may be built from them until the process ends.
++    TgwResources* s_resources = nullptr;
+@@ -27,1 +28,37 @@
+-    // A handler that throws must not take the host thread down with it.
++    // The diagnostics worth counting, in the order Summary lists them.
++    constexpr const char* s_diagnosticKinds[] = { "unsupported", "url-blocked", "renderer-violation", "renderer", "bridge-rejected", "activation-blocked", "storage-rejected", "data-rejected", "request-blocked" };
++
++    std::string_view View(TgwBytes bytes)
++    {
++        return { reinterpret_cast<const char*>(bytes.data), bytes.size };
++    }
++
++    TgwBytes Bytes(std::string_view text)
++    {
++        return { reinterpret_cast<const uint8_t*>(text.data()), text.size() };
++    }
++
++    winrt::hstring Text(TgwBytes bytes)
++    {
++        return winrt::to_hstring(View(bytes));
++    }
++
++    // Nothing may be thrown into the engine.
++    template <class Call>
++    void Guard(Call&& call) noexcept
++    {
++        try
++        {
++            call();
++        }
++        catch (...)
++        {
++        }
++    }
++
++    ::Widgets::SurfaceRenderer* Renderer(void* renderer)
++    {
++        return static_cast<::Widgets::SurfaceRenderer*>(renderer);
++    }
++
++    // A handler that throws must not take the engine down with it.
+@@ -45,1 +82,10 @@
+-        auto resources = twidget::SandboxResources::fromDirectory(to_string(directory));
++        static const TgwPlatform platform{ twidget::platform::threadCpuSeconds, twidget::platform::timeZoneOffset, twidget::platform::randomBytes };
++        tgw_init(&platform);
++
++        std::string error;
++        auto resources = tgw_resources_load(Bytes(to_string(directory)), { &error, [](void* context, TgwBytes bytes) { static_cast<std::string*>(context)->append(View(bytes)); } });
++        if (!resources)
++        {
++            throw hresult_error(E_FAIL, to_hstring(error));
++        }
++
+@@ -47,1 +93,1 @@
+-        s_resources = std::move(resources);
++        s_resources = resources;
+@@ -54,1 +100,1 @@
+-        std::shared_ptr<twidget::SandboxResources> resources;
++        const TgwResources* resources;
+@@ -77,0 +124,1 @@
++        m_brush = brush;
+@@ -82,7 +129,2 @@
+-        m_args = std::make_unique<HostArgs>();
+-        m_args->html.assign(reinterpret_cast<const char*>(html.data()), html.size());
+-        m_args->theme = get_self<WidgetTheme>(theme)->ToHost();
+-        m_args->width = options.Width();
+-        m_args->resources = std::move(resources);
+-        m_args->stoppedLabel = to_string(options.StoppedLabel());
+-        m_args->brush = brush;
++        // Intl from the system's ICU, in the chat's language when the widget names none.
++        m_intl = std::make_unique<twidget::IcuIntl>(options.Locale().empty() ? std::string("en-US") : to_string(options.Locale()));
+@@ -90,8 +132,4 @@
+-        auto& hostOptions = m_args->options;
+-        hostOptions.devicePixelRatio = m_dpr;
+-        // What profile 1 sets on every platform (docs/integration.md, "Policy and features").
+-        hostOptions.features = { "webAnimations" };
+-        if (!options.Locale().empty()) hostOptions.locale = to_string(options.Locale());
+-        hostOptions.storage.local = ToStorageArea(options.LocalStorage());
+-        hostOptions.storage.session = ToStorageArea(options.SessionStorage());
+-        hostOptions.contentSafeArea = ToContentSafeArea(options.ContentSafeArea());
++        EngineText text;
++        auto engineOptions = get_self<WidgetOptions>(options)->ToEngine(text);
++        engineOptions.html = { html.data(), html.size() };
++        engineOptions.theme = get_self<WidgetTheme>(theme)->ToEngine(text);
+@@ -99,3 +137,8 @@
+-        auto self = get_self<WidgetOptions>(options);
+-        hostOptions.data = self->ToData();
+-        hostOptions.context = self->ToContext();
++        auto host = Host();
++        m_widget = tgw_widget_create(resources, &engineOptions, &host);
++        if (!m_widget)
++        {
++            throw hresult_error(E_FAIL);
++        }
++
++        m_handle->widget = m_widget;
+@@ -109,1 +152,1 @@
+-    void WidgetView::Create(HostArgs args)
++    TgwHost WidgetView::Host()
+@@ -111,2 +154,11 @@
+-        auto brush = args.brush;
+-        auto factory = [this, brush](std::shared_ptr<twidget::SandboxResources>, const std::string& scheme, double width) -> std::unique_ptr<twidget::Renderer>
++        using Self = WidgetView*;
++        TgwHost host{};
++        host.context = this;
++        host.renderer.create = [](void* context, int32_t dark, double width) { return Self(context)->CreateRenderer(dark, width); };
++        host.renderer.connect = [](void* renderer, TgwLink* link) { Renderer(renderer)->connect(link); };
++        host.renderer.load = [](void* renderer) { Guard([&] { Renderer(renderer)->load(); }); };
++        host.renderer.send = [](void* renderer, TgwBytes json) { Guard([&] { Renderer(renderer)->send(View(json)); }); };
++        host.renderer.set_theme = [](void* renderer, int32_t dark) { Guard([&] { Renderer(renderer)->setTheme(dark); }); };
++        host.renderer.set_width = [](void* renderer, double width) { Guard([&] { Renderer(renderer)->setWidth(width); }); };
++        host.renderer.destroy = [](void* renderer) { Guard([&] { Renderer(renderer)->destroy(); }); };
++        host.renderer.release = [](void* context, void* renderer)
+@@ -114,2 +165,0 @@
+-            auto renderer = std::make_unique<::Widgets::SurfaceRenderer>(scheme, width, m_dpr, brush, ContainerVisual(m_visual));
+-            if (m_ui)
+@@ -117,4 +167,2 @@
+-                renderer->postToUi = [queue = m_ui](std::function<void()> install)
+-                {
+-                    return queue.TryEnqueue(UIDispatching::DispatcherQueuePriority::High, [install = std::move(install)] { install(); });
+-                };
++                std::lock_guard guard(Self(context)->m_lock);
++                Self(context)->m_renderer = nullptr;
+@@ -122,13 +170,1 @@
+-            renderer->onPresented = [this](double height, bool keepsBottom)
+-            {
+-                m_keepsBottom = keepsBottom;
+-                m_height = height;
+-                Raise(m_changed, *this, nullptr);
+-            };
+-            renderer->onSettled = [this]
+-            {
+-                m_loaded = true;
+-                Raise(m_changed, *this, nullptr);
+-            };
+-            m_renderer = renderer.get();
+-            return renderer;
++            Guard([&] { delete Renderer(renderer); });
+@@ -136,2 +172,1 @@
+-
+-        std::unique_lock create(s_createLock);
++        host.intl = [](void* context, TgwBytes request, TgwSink answer)
+@@ -139,3 +174,1 @@
+-            // Closed while waiting for its turn: nothing to build.
+-            std::lock_guard guard(m_lock);
+-            if (m_closing)
++            Guard([&]
+@@ -143,6 +176,10 @@
+-                return;
+-            }
+-        }
+-
+-        std::unique_ptr<twidget::WidgetHost> host;
+-        try
++                if (auto json = twidget::Json::parse(std::string(View(request))))
++                {
++                    answer.put(answer.context, Bytes(Self(context)->m_intl->format(*json)));
++                }
++            });
++        };
++        host.log = [](void* context, TgwBytes level, TgwBytes text) { Guard([&] { Self(context)->OnLog(View(level), View(text)); }); };
++        host.diag = [](void* context, TgwBytes kind, TgwBytes detail) { Guard([&] { Self(context)->OnDiag(View(kind), View(detail)); }); };
++        host.stats = [](void* context, const TgwStats* stats) { Guard([&] { Self(context)->OnStats(*stats); }); };
++        host.loaded = [](void* context)
+@@ -150,5 +187,15 @@
+-            // Intl from the system's ICU, in the chat's language when the widget names none.
+-            auto intl = std::make_shared<twidget::IcuIntl>(args.options.locale.empty() ? std::string("en-US") : args.options.locale);
+-            host = std::make_unique<twidget::WidgetHost>(std::move(args.html), std::move(args.theme), args.width, args.options, args.resources, factory, std::move(intl));
+-        }
+-        catch (const std::exception& e)
++            std::lock_guard guard(Self(context)->m_diagnosticsLock);
++            Self(context)->m_diagnostics.loadedMs = Self(context)->Elapsed();
++        };
++        host.rendered = [](void* context) { Guard([&] { Self(context)->OnRendered(); }); };
++        host.died = [](void* context, TgwBytes reason) { Guard([&] { Self(context)->OnDied(View(reason)); }); };
++        host.action = [](void* context, int32_t kind, TgwBytes url, TgwBytes hapticKind, TgwBytes hapticValue) { Guard([&] { Self(context)->OnAction(kind, url, hapticKind, hapticValue); }); };
++        host.copy_text = [](void* context, TgwBytes text) { Guard([&] { Raise(Self(context)->m_copyTextRequested, *Self(context), Text(text)); }); };
++        host.storage = [](void* context, TgwBytes area, const TgwPair* values, size_t count) { Guard([&] { Self(context)->OnStorage(area, values, count); }); };
++        // Called before the ops of the same task, so the renderer has it when it paints their height.
++        host.resize_anchor = [](void* context, int32_t bottom)
++        {
++            std::lock_guard guard(Self(context)->m_lock);
++            if (auto renderer = Self(context)->m_renderer) renderer->setKeepsBottom(bottom);
++        };
++        host.watch_public_data = [](void* context, int32_t on)
+@@ -156,1 +203,1 @@
+-            // Reported as a death: the bubble shows the stopped state, as for a widget that crashed.
++            Guard([&]
+@@ -158,7 +205,17 @@
+-                std::lock_guard guard(m_errorLock);
+-                m_error = std::string("dead: ") + e.what();
+-            }
+-            m_dead = true;
+-            Raise(m_changed, *this, nullptr);
+-            return;
+-        }
++                if (Self(context)->m_watchesPublicData.exchange(on) != bool(on)) Raise(Self(context)->m_changed, *Self(context), nullptr);
++            });
++        };
++        host.request = [](void* context, int64_t id, TgwBytes data, int32_t wallet)
++        {
++            int32_t taken = 0;
++            Guard([&] { taken = Self(context)->OnRequest(id, data, wallet); });
++            return taken;
++        };
++        host.wallet = [](void* context, int64_t id, int32_t signData, TgwBytes json, TgwBytes data)
++        {
++            int32_t taken = 0;
++            Guard([&] { taken = Self(context)->OnWallet(id, signData, json, data); });
++            return taken;
++        };
++        return host;
++    }
+@@ -166,1 +223,5 @@
+-        if (!args.stoppedLabel.empty())
++    void* WidgetView::CreateRenderer(bool dark, double width)
++    {
++        std::unique_ptr<::Widgets::SurfaceRenderer> renderer;
++        Guard([&] { renderer = std::make_unique<::Widgets::SurfaceRenderer>(dark, width, m_dpr, m_brush, ContainerVisual(m_visual)); });
++        if (!renderer)
+@@ -168,1 +229,1 @@
+-            host->stoppedLabel = args.stoppedLabel;
++            return nullptr;
+@@ -171,3 +232,1 @@
+-        // The anchor is in the diagnostics before the size report of the same task's ops (WidgetDiagnostics::resizeAnchor),
+-        // so the renderer has it when it paints that height. The renderer lives as long as the host and its callbacks.
+-        host->onChange = [this, renderer = m_renderer](const twidget::WidgetDiagnostics& diagnostics)
++        if (m_ui)
+@@ -175,2 +234,1 @@
+-            renderer->setKeepsBottom(diagnostics.resizeAnchor == "bottom");
+-            if (diagnostics.rendered)
++            renderer->postToUi = [queue = m_ui](std::function<void()> install)
+@@ -178,3 +236,8 @@
+-                renderer->settle();
+-            }
+-            OnHostChanged(diagnostics);
++                return queue.TryEnqueue(UIDispatching::DispatcherQueuePriority::High, [install = std::move(install)] { install(); });
++            };
++        }
++        renderer->onPresented = [this](double height, bool keepsBottom)
++        {
++            m_keepsBottom = keepsBottom;
++            m_height = height;
++            Raise(m_changed, *this, nullptr);
+@@ -182,4 +245,1 @@
+-        host->onAction = [this](const twidget::WidgetAction& action) { OnAction(action); };
+-        host->onStorageCommit = [this](const std::string& area, const std::map<std::string, std::string>& values) { OnStorageCommit(area, values); };
+-        host->onCopyText = [this](const std::string& text) { Raise(m_copyTextRequested, *this, to_hstring(text)); };
+-        host->onWatchPublicData = [this](bool on)
++        renderer->onSettled = [this]
+@@ -187,1 +247,1 @@
+-            m_watchesPublicData = on;
++            m_loaded = true;
+@@ -191,8 +251,5 @@
+-        // Left unset, the host refuses every request as unsupported, which is right for a view nobody answers for.
+-        if (m_requestReceived)
+-        {
+-            host->onRequest = [this](const twidget::WidgetRequest& request, std::function<void(const twidget::WidgetRequestOutcome&)> respond)
+-            {
+-                Raise(m_requestReceived, *this, make<WidgetRequest>(to_hstring(request.data), request.wallet, std::move(respond)));
+-            };
+-        }
++        std::lock_guard guard(m_lock);
++        renderer->setVisible(m_visible);
++        m_renderer = renderer.get();
++        return renderer.release();
++    }
+@@ -200,1 +257,3 @@
+-        if (m_walletRequested)
++    void WidgetView::Create()
++    {
++        std::lock_guard create(s_createLock);
+@@ -202,1 +261,3 @@
+-            host->onWallet = [this](const twidget::WalletCall& call, std::function<void(const twidget::WidgetRequestOutcome&)> respond)
++            // Closed while waiting for its turn: nothing to build.
++            std::lock_guard guard(m_lock);
++            if (m_closing)
+@@ -204,2 +265,2 @@
+-                Raise(m_walletRequested, *this, make<WidgetWalletCall>(call, std::move(respond)));
+-            };
++                return;
++            }
+@@ -208,2 +269,5 @@
+-        std::unique_lock lock(m_lock);
+-        if (m_closing)
++        tgw_widget_start(m_widget);
++    }
++
++    void WidgetView::Close()
++    {
+@@ -211,3 +275,2 @@
+-            lock.unlock();
+-            host->destroy();
+-            return;
++            std::lock_guard guard(m_lock);
++            m_closing = true;
+@@ -216,1 +279,1 @@
+-        if (!m_visible)
++        if (m_creator.joinable())
+@@ -218,2 +281,1 @@
+-            host->setVisible(false);
+-            m_renderer->setVisible(false);
++            m_creator.join();
+@@ -222,1 +283,0 @@
+-        if (m_pendingTheme)
+@@ -224,1 +285,2 @@
+-            host->setTheme(*m_pendingTheme);
++            std::lock_guard guard(m_handle->lock);
++            m_handle->widget = nullptr;
+@@ -227,1 +289,1 @@
+-        if (m_pendingData)
++        TgwWidget* widget;
+@@ -229,1 +291,2 @@
+-            host->setData(*m_pendingData);
++            std::lock_guard guard(m_lock);
++            widget = std::exchange(m_widget, nullptr);
+@@ -232,1 +295,12 @@
+-        if (m_pendingSafeArea)
++        // Joins the engine's threads, so nothing calls back after it: not under m_lock, which they may be waiting for.
++        tgw_widget_free(widget);
++    }
++
++    double WidgetView::Elapsed() const
++    {
++        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m_createdAt).count();
++    }
++
++    void WidgetView::OnLog(std::string_view level, std::string_view text)
++    {
++        if (level != "error")
+@@ -234,1 +308,1 @@
+-            host->setContentSafeArea(*m_pendingSafeArea);
++            return;
+@@ -237,1 +310,0 @@
+-        if (m_pendingWidth)
+@@ -239,1 +312,10 @@
+-            host->onHostThread([this, width = *m_pendingWidth] { m_renderer->setWidth(width); });
++            std::lock_guard guard(m_diagnosticsLock);
++            m_diagnostics.errors++;
++
++            if (m_dead || !text.starts_with("Uncaught "))
++            {
++                return;
++            }
++
++            m_diagnostics.error = text;
++            m_diagnostics.tasksAtError = m_diagnostics.stats.tasks;
+@@ -242,2 +324,1 @@
+-        m_host = std::move(host);
+-        m_host->start();
++        Raise(m_changed, *this, nullptr);
+@@ -246,1 +327,1 @@
+-    void WidgetView::Close()
++    void WidgetView::OnDiag(std::string_view kind, std::string_view detail)
+@@ -247,0 +329,1 @@
++        if (std::find(std::begin(s_diagnosticKinds), std::end(s_diagnosticKinds), kind) == std::end(s_diagnosticKinds))
+@@ -249,2 +331,1 @@
+-            std::lock_guard guard(m_lock);
+-            m_closing = true;
++            return;
+@@ -253,2 +334,3 @@
+-        // A host still being built is destroyed by Create itself once it sees m_closing.
+-        if (m_creator.joinable())
++        std::lock_guard guard(m_diagnosticsLock);
++        auto it = m_diagnostics.diags.find(kind);
++        if (it == m_diagnostics.diags.end())
+@@ -256,1 +338,1 @@
+-            m_creator.join();
++            m_diagnostics.diags.emplace(kind, std::pair(1, std::string(detail.substr(0, 120))));
+@@ -258,2 +340,1 @@
+-
+-        std::unique_ptr<twidget::WidgetHost> host;
++        else
+@@ -261,3 +342,1 @@
+-            std::lock_guard guard(m_lock);
+-            host = std::move(m_host);
+-            m_renderer = nullptr;
++            it->second.first++;
+@@ -264,0 +344,1 @@
++    }
+@@ -266,1 +346,2 @@
+-        if (host)
++    void WidgetView::OnStats(const TgwStats& stats)
++    {
+@@ -268,2 +349,10 @@
+-            // destroy() joins the host, engine and clock threads, so nothing calls back after it.
+-            host->destroy();
++            std::lock_guard guard(m_diagnosticsLock);
++            m_diagnostics.stats = stats;
++
++            // An error stands until a later task completes without one.
++            if (m_dead || m_diagnostics.error.empty() || stats.tasks <= int64_t(m_diagnostics.tasksAtError) + 1)
++            {
++                return;
++            }
++
++            m_diagnostics.error.clear();
+@@ -270,0 +360,2 @@
++
++        Raise(m_changed, *this, nullptr);
+@@ -273,2 +364,2 @@
+-    // The height is the renderer's to report, once its frame is up (onPresented).
+-    void WidgetView::OnHostChanged(const twidget::WidgetDiagnostics& d)
++    // The bubble shows the stopped state.
++    void WidgetView::OnDied(std::string_view reason)
+@@ -276,2 +366,0 @@
+-        bool changed = false;
+-        if (d.dead.has_value() != m_dead)
+@@ -279,2 +368,5 @@
+-            m_dead = d.dead.has_value();
+-            changed = true;
++            std::lock_guard guard(m_lock);
++            if (m_closing)
++            {
++                return;
++            }
+@@ -283,1 +374,0 @@
+-        std::string error = d.dead ? "dead: " + *d.dead : d.lastError.value_or("");
+@@ -285,6 +376,3 @@
+-            std::lock_guard guard(m_errorLock);
+-            if (error != m_error)
+-            {
+-                m_error = std::move(error);
+-                changed = true;
+-            }
++            std::lock_guard guard(m_diagnosticsLock);
++            m_diagnostics.error = std::format("dead: {}", reason);
++            m_dead = true;
+@@ -293,1 +381,5 @@
+-        if (changed)
++        Raise(m_changed, *this, nullptr);
++    }
++
++    void WidgetView::OnRendered()
++    {
+@@ -295,1 +387,8 @@
+-            Raise(m_changed, *this, nullptr);
++            std::lock_guard guard(m_diagnosticsLock);
++            m_diagnostics.renderedMs = Elapsed();
++        }
++
++        std::lock_guard guard(m_lock);
++        if (m_renderer)
++        {
++            m_renderer->settle();
+@@ -299,1 +398,1 @@
+-    void WidgetView::OnAction(const twidget::WidgetAction& action)
++    void WidgetView::OnAction(int32_t kind, TgwBytes url, TgwBytes hapticKind, TgwBytes hapticValue)
+@@ -302,1 +401,1 @@
+-        switch (action.kind)
++        switch (kind)
+@@ -304,3 +403,3 @@
+-        case twidget::WidgetAction::OpenLink: args.Kind = WidgetActionKind::OpenLink; break;
+-        case twidget::WidgetAction::OpenTelegramLink: args.Kind = WidgetActionKind::OpenTelegramLink; break;
+-        case twidget::WidgetAction::Haptic: args.Kind = WidgetActionKind::Haptic; break;
++        case TGW_OPEN_LINK: args.Kind = WidgetActionKind::OpenLink; break;
++        case TGW_OPEN_TELEGRAM_LINK: args.Kind = WidgetActionKind::OpenTelegramLink; break;
++        case TGW_HAPTIC: args.Kind = WidgetActionKind::Haptic; break;
+@@ -310,3 +409,3 @@
+-        args.Url = to_hstring(action.url);
+-        args.HapticKind = to_hstring(action.hapticKind);
+-        args.HapticValue = to_hstring(action.hapticValue);
++        args.Url = Text(url);
++        args.HapticKind = Text(hapticKind);
++        args.HapticValue = Text(hapticValue);
+@@ -316,1 +415,1 @@
+-    void WidgetView::OnStorageCommit(const std::string& area, const std::map<std::string, std::string>& values)
++    void WidgetView::OnStorage(TgwBytes area, const TgwPair* values, size_t count)
+@@ -320,1 +419,23 @@
+-        for (auto const& [key, value] : values)
++        for (size_t i = 0; i < count; i++)
++        {
++            map.Insert(Text(values[i].key), Text(values[i].value));
++        }
++
++        Raise(m_storageCommitted, *this, make<WidgetStorageCommit>(Text(area), map.GetView()));
++    }
++
++    // A view nobody answers for refuses every request.
++    bool WidgetView::OnRequest(int64_t id, TgwBytes data, bool wallet)
++    {
++        if (!m_requestReceived)
++        {
++            return false;
++        }
++
++        Raise(m_requestReceived, *this, make<WidgetRequest>(Text(data), wallet, Responder(id)));
++        return true;
++    }
++
++    bool WidgetView::OnWallet(int64_t id, bool signData, TgwBytes json, TgwBytes data)
++    {
++        if (!m_walletRequested)
+@@ -322,1 +443,1 @@
+-            map.Insert(to_hstring(key), to_hstring(value));
++            return false;
+@@ -325,1 +446,15 @@
+-        Raise(m_storageCommitted, *this, make<WidgetStorageCommit>(to_hstring(area), map.GetView()));
++        auto method = signData ? WidgetWalletMethod::SignData : WidgetWalletMethod::SendTransaction;
++        Raise(m_walletRequested, *this, make<WidgetWalletCall>(method, Text(json), Text(data), Responder(id)));
++        return true;
++    }
++
++    WidgetResponder::Respond WidgetView::Responder(int64_t id) const
++    {
++        return [handle = m_handle, id](int32_t failure, const std::string* result)
++        {
++            std::lock_guard guard(handle->lock);
++            if (handle->widget)
++            {
++                tgw_widget_answer(handle->widget, id, failure, result ? Bytes(*result) : TgwBytes{});
++            }
++        };
+@@ -330,2 +465,2 @@
+-        std::lock_guard guard(m_errorLock);
+-        return to_hstring(m_error);
++        std::lock_guard guard(m_diagnosticsLock);
++        return to_hstring(m_diagnostics.error);
+@@ -335,0 +471,6 @@
++        Diagnostics d;
++        {
++            std::lock_guard guard(m_diagnosticsLock);
++            d = m_diagnostics;
++        }
++
+@@ -337,1 +478,1 @@
+-        if (!m_host)
++        if (m_closing)
+@@ -339,1 +480,1 @@
+-            return m_closing ? L"closed" : L"starting";
++            return L"closed";
+@@ -342,2 +483,1 @@
+-        auto d = m_host->diagnostics();
+-        auto ms = [](const std::optional<double>& v) { return v ? std::format("{:.0f} ms", *v) : std::string("-"); };
++        auto ms = [](double value) { return value > 0 ? std::format("{:.0f} ms", value) : std::string("-"); };
+@@ -346,1 +486,1 @@
+-            ms(d.loadedMs), ms(d.firstContentMs), d.height, d.stats.jsMs, d.stats.tasks, d.stats.ops, d.stats.queries, d.stats.memoryBytes / 1048576.0);
++            ms(d.loadedMs), ms(d.renderedMs), m_height.load(), d.stats.js_ms, d.stats.tasks, d.stats.ops, d.stats.queries, d.stats.memory_bytes / 1048576.0);
+@@ -354,1 +494,1 @@
+-        if (d.stats.throttledTasks > 0)
++        if (d.stats.throttled > 0)
+@@ -356,1 +496,1 @@
+-            text += std::format(" | throttled {}", d.stats.throttledTasks);
++            text += std::format(" | throttled {}", d.stats.throttled);
+@@ -359,2 +499,1 @@
+-        int errors = 0;
+-        for (auto const& log : d.logs)
++        if (d.errors > 0)
+@@ -362,1 +501,1 @@
+-            if (log.first == "error") errors++;
++            text += std::format(" | errors {}", d.errors);
+@@ -365,6 +504,1 @@
+-        if (errors > 0)
+-        {
+-            text += std::format(" | errors {}", errors);
+-        }
+-
+-        for (const char* kind : { "unsupported", "url-blocked", "renderer-violation", "renderer", "bridge-rejected", "activation-blocked", "storage-rejected", "data-rejected", "request-blocked" })
++        for (const char* kind : s_diagnosticKinds)
+@@ -375,2 +509,2 @@
+-                auto const& [count, details] = it->second;
+-                text += std::format(" | {} {}: {}", kind, count, details.empty() ? "" : details.front().substr(0, 120));
++                auto const& [count, detail] = it->second;
++                text += std::format(" | {} {}: {}", kind, count, detail);
+@@ -385,1 +519,1 @@
+-        if (m_args && !m_creator.joinable())
++        if (!m_creator.joinable())
+@@ -387,1 +521,1 @@
+-            m_creator = std::thread([this, args = std::move(m_args)]() mutable { Create(std::move(*args)); });
++            m_creator = std::thread([this] { Create(); });
+@@ -393,1 +527,2 @@
+-        auto value = get_self<WidgetTheme>(theme)->ToHost();
++        EngineText text;
++        auto value = get_self<WidgetTheme>(theme)->ToEngine(text);
+@@ -396,2 +531,1 @@
+-        if (m_host) m_host->setTheme(value);
+-        else m_pendingTheme = std::move(value);
++        if (m_widget) tgw_widget_set_theme(m_widget, &value);
+@@ -403,3 +537,1 @@
+-        // WidgetHost has no width of its own: the renderer reports the new size to it as it would after a batch.
+-        if (m_host && m_renderer) m_host->onHostThread([this, width] { m_renderer->setWidth(width); });
+-        else m_pendingWidth = width;
++        if (m_widget) tgw_widget_set_width(m_widget, width);
+@@ -412,5 +544,2 @@
+-        if (m_host)
+-        {
+-            m_host->setVisible(visible);
+-            m_renderer->setVisible(visible);
+-        }
++        if (m_widget) tgw_widget_set_visible(m_widget, visible);
++        if (m_renderer) m_renderer->setVisible(visible);
+@@ -421,1 +550,4 @@
+-        auto data = ToData(chatData, publicData);
++        // "" is how the bot clears a field, and none for the widget either way.
++        EngineText text;
++        auto chat = text.Optional(chatData);
++        auto shared = text.Optional(publicData);
+@@ -424,2 +556,1 @@
+-        if (m_host) m_host->setData(data);
+-        else m_pendingData = std::move(data);
++        if (m_widget) tgw_widget_set_data(m_widget, chat, shared);
+@@ -430,1 +561,1 @@
+-        auto value = ToContentSafeArea(area);
++        auto value = ToEngine(area);
+@@ -433,2 +564,1 @@
+-        if (m_host) m_host->setContentSafeArea(value);
+-        else m_pendingSafeArea = value;
++        if (m_widget) tgw_widget_set_safe_area(m_widget, &value);
+@@ -440,2 +570,1 @@
+-        // The renderer decides the claim inside touch(); WidgetHost::onGestureClaim reports the same one later, on the host thread.
+-        return m_host && m_renderer ? m_renderer->touch(action, x, y, pointerId, primary, mouse, modifiers, button) : -1;
++        return m_renderer ? m_renderer->touch(action, x, y, pointerId, primary, mouse, modifiers, button) : -1;
+@@ -447,1 +576,1 @@
+-        if (m_host && m_renderer) m_renderer->hover(action, x, y, modifiers);
++        if (m_renderer) m_renderer->hover(action, x, y, modifiers);
+
+diff --git a/Telegram.Native.Widgets/WidgetView.h b/Telegram.Native.Widgets/WidgetView.h
+@@ -7,1 +7,5 @@
+-#include "twidget/widget_host.h"
++#include "telegram_widgets.h"
++#include "twidget/icu_intl.h"
++
++#include <map>
++#include <string_view>
+@@ -53,2 +57,2 @@
+-        // What the host is built from, held from the constructor to Start().
+-        struct HostArgs
++        // The engine's widget, for the answers of requests, which can outlive the view.
++        struct Handle
+@@ -56,7 +60,2 @@
+-            std::string html;
+-            twidget::WidgetTheme theme;
+-            double width = 0;
+-            twidget::WidgetHostOptions options;
+-            std::shared_ptr<twidget::SandboxResources> resources;
+-            std::string stoppedLabel;
+-            UIComposition::CompositionSurfaceBrush brush{ nullptr };
++            std::mutex lock;
++            TgwWidget* widget = nullptr;
+@@ -65,1 +64,1 @@
+-        // On m_creator: building a host loads the validator's runtime and bundle and starts its threads,
++        // On m_creator: building a widget loads the validator's runtime and bundle and starts its threads,
+@@ -67,4 +66,15 @@
+-        void Create(HostArgs args);
+-        void OnHostChanged(const twidget::WidgetDiagnostics& diagnostics);
+-        void OnAction(const twidget::WidgetAction& action);
+-        void OnStorageCommit(const std::string& area, const std::map<std::string, std::string>& values);
++        void Create();
++        // The engine's callbacks (TgwHost).
++        TgwHost Host();
++        void* CreateRenderer(bool dark, double width);
++        void OnLog(std::string_view level, std::string_view text);
++        void OnDiag(std::string_view kind, std::string_view detail);
++        void OnStats(const TgwStats& stats);
++        void OnDied(std::string_view reason);
++        void OnRendered();
++        void OnAction(int32_t kind, TgwBytes url, TgwBytes hapticKind, TgwBytes hapticValue);
++        void OnStorage(TgwBytes area, const TgwPair* values, size_t count);
++        bool OnRequest(int64_t id, TgwBytes data, bool wallet);
++        bool OnWallet(int64_t id, bool signData, TgwBytes json, TgwBytes data);
++        WidgetResponder::Respond Responder(int64_t id) const;
++        double Elapsed() const;
+@@ -76,1 +86,2 @@
+-        std::unique_ptr<HostArgs> m_args;
++        UIComposition::CompositionSurfaceBrush m_brush{ nullptr };
++        std::unique_ptr<twidget::IcuIntl> m_intl;
+@@ -79,2 +90,1 @@
+-        // m_host, m_renderer and what was asked of them before they existed. Every call into them holds it,
+-        // so Close cannot destroy them in the middle of one.
++        // Every call into m_widget and m_renderer holds it, so Close cannot destroy them in the middle of one.
+@@ -82,2 +92,2 @@
+-        std::unique_ptr<twidget::WidgetHost> m_host;
+-        // Owned by m_host, built by its factory.
++        TgwWidget* m_widget = nullptr;
++        // The engine's, built and released by its callbacks.
+@@ -84,0 +95,1 @@
++        std::shared_ptr<Handle> m_handle = std::make_shared<Handle>();
+@@ -87,4 +97,0 @@
+-        std::optional<double> m_pendingWidth;
+-        std::optional<twidget::WidgetTheme> m_pendingTheme;
+-        std::optional<twidget::WidgetData> m_pendingData;
+-        std::optional<twidget::WidgetContentSafeArea> m_pendingSafeArea;
+@@ -97,2 +104,16 @@
+-        std::mutex m_errorLock;
+-        std::string m_error;
++
++        // What the engine reported.
++        struct Diagnostics
++        {
++            std::string error;
++            int tasksAtError = 0;
++            int errors = 0;
++            double loadedMs = 0;
++            double renderedMs = 0;
++            TgwStats stats{};
++            // Each kind's count and first detail.
++            std::map<std::string, std::pair<int, std::string>, std::less<>> diags;
++        };
++        std::mutex m_diagnosticsLock;
++        Diagnostics m_diagnostics;
++        std::chrono::steady_clock::time_point m_createdAt = std::chrono::steady_clock::now();
+
+diff --git a/Telegram.Rust/widgets/include/telegram_widgets.h b/Telegram.Rust/widgets/include/telegram_widgets.h
+@@ -0,0 +1,243 @@
++// The C interface of the widget engine (Telegram.Rust\widgets): the sandbox a widget's scripts run in, the validator
++// its page goes through, and the renderer that lays the page out, whose display lists the caller draws.
++//
++// Strings are UTF-8 with their length, borrowed for the call, never NUL-terminated. Callbacks may come from any thread,
++// and must not throw.
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// A null `data` is none where a value is optional, else empty.
++typedef struct TgwBytes {
++    const uint8_t* data;
++    size_t size;
++} TgwBytes;
++
++typedef struct TgwPair {
++    TgwBytes key;
++    TgwBytes value;
++} TgwPair;
++
++// Where bytes go: `put` copies them before it returns.
++typedef struct TgwSink {
++    void* context;
++    void (*put)(void* context, TgwBytes bytes);
++} TgwSink;
++
++// What only the OS answers, once for the process.
++typedef struct TgwPlatform {
++    double (*thread_cpu_seconds)(void);
++    int32_t (*time_zone_offset)(int64_t epoch_seconds);
++    void (*random)(uint8_t* out, size_t size);
++} TgwPlatform;
++
++void tgw_init(const TgwPlatform* platform);
++
++// The JavaScript bundles in `directory`; null, with the reason in `error`, when one is missing.
++typedef struct TgwResources TgwResources;
++TgwResources* tgw_resources_load(TgwBytes directory, TgwSink error);
++void tgw_resources_free(TgwResources* resources);
++
++// ---- The renderer's document. One thread at a time, which is the caller's lock to hold. ----
++
++typedef struct TgwFontMetrics {
++    float ascent, descent, height, x_height, zero_width, em_ascent, em_descent;
++} TgwFontMetrics;
++
++// Fonts, images and canvases, called inside the calls below.
++typedef struct TgwBackend {
++    void* context;
++    int32_t (*create_font)(void* context, TgwBytes families, float size, int32_t weight, int32_t italic, TgwBytes features, TgwFontMetrics* metrics);
++    void (*delete_font)(void* context, int32_t font);
++    float (*text_width)(void* context, int32_t font, TgwBytes text);
++    int32_t (*load_image)(void* context, int32_t id, TgwBytes url, float* width, float* height);
++    // `ops`: a batch in twidget's wire form.
++    void (*canvas_run)(void* context, int32_t id, int32_t width, int32_t height, TgwBytes ops);
++    // Straight-alpha RGBA into `pixels`; nonzero when it was read.
++    int32_t (*canvas_read)(void* context, int32_t id, int32_t x, int32_t y, int32_t width, int32_t height, TgwSink pixels);
++    void (*canvas_release)(void* context, int32_t id);
++} TgwBackend;
++
++// The document after a call.
++typedef struct TgwState {
++    uint32_t width, height;     // physical px
++    double viewport_height;     // CSS px
++    double next_tick;           // seconds until a tick is due while not ticking; infinity for never
++    double parse_ms;
++    int32_t builds, patched;
++    int32_t dirty;              // a paint is due
++    int32_t ticking;            // a tick is due on every frame
++} TgwState;
++
++// What a call leaves for the widget: hand each to the link, outside the lock and in order.
++typedef struct TgwOutput {
++    void* context;
++    void (*message)(void* context, TgwBytes json);
++    void (*diag)(void* context, TgwBytes kind, TgwBytes detail);
++} TgwOutput;
++
++typedef struct TgwDocument TgwDocument;
++TgwDocument* tgw_document_create(double width, double dpr, int32_t dark, int32_t compositing, const TgwBackend* backend);
++void tgw_document_free(TgwDocument* document);
++
++void tgw_document_state(TgwDocument* document, TgwState* state);
++void tgw_document_receive(TgwDocument* document, TgwBytes json, const TgwOutput* output, TgwState* state);
++void tgw_document_set_theme(TgwDocument* document, int32_t dark, const TgwOutput* output, TgwState* state);
++void tgw_document_set_width(TgwDocument* document, double width, const TgwOutput* output, TgwState* state);
++void tgw_document_tick(TgwDocument* document, const TgwOutput* output, TgwState* state);
++// Returns the gesture claim of a primary press, bit0 horizontal drags, bit1 vertical, bit2 holds; -1 for anything else.
++int32_t tgw_document_touch(TgwDocument* document, int32_t action, double x, double y, int32_t pointer, int32_t primary, int32_t mouse,
++    int32_t modifiers, int32_t button, const TgwOutput* output, TgwState* state);
++void tgw_document_hover(TgwDocument* document, int32_t action, double x, double y, int32_t modifiers, const TgwOutput* output, TgwState* state);
++void tgw_document_selected_text(TgwDocument* document, TgwSink text);
++// Nonzero when there was a selection.
++int32_t tgw_document_clear_selection(TgwDocument* document, const TgwOutput* output, TgwState* state);
++
++// The display list in twidget's wire form; returns the version of the composition over it.
++uint64_t tgw_document_paint(TgwDocument* document, TgwSink list);
++
++typedef struct TgwLayerKey {
++    float t;
++    float matrix[6];
++    float opacity;
++} TgwLayerKey;
++
++// twlite::Layer but its content.
++typedef struct TgwLayer {
++    int64_t id;
++    int64_t parent;
++    float bounds[4];
++    uint64_t content_version;
++    float raster_scale;
++    int32_t has_clip;
++    float clip[4];
++    float clip_radii[8];
++    uint64_t track_version;
++    double track_start, track_duration;
++    int32_t track_repeat;
++    const TgwLayerKey* keys;
++    size_t key_count;
++} TgwLayer;
++
++// Each layer of the last paint, bottom first, valid for its call.
++void tgw_document_layers(TgwDocument* document, void* context, void (*layer)(void* context, const TgwLayer* layer));
++// A layer's display list in twidget's wire form.
++void tgw_document_layer_content(TgwDocument* document, int64_t id, TgwSink list);
++
++// The clock the tracks start on, in seconds.
++double tgw_clock(void);
++
++// ---- A widget ----
++
++// The renderer's way to the widget, from any thread; nothing once the widget is gone.
++typedef struct TgwLink TgwLink;
++void tgw_link_message(const TgwLink* link, TgwBytes json);
++void tgw_link_diag(const TgwLink* link, TgwBytes kind, TgwBytes detail);
++void tgw_link_free(TgwLink* link);
++
++// The widget's renderer, which the caller writes over a document. Called on the widget's own thread, but `create`,
++// during tgw_widget_start, and `release`, during tgw_widget_free, on theirs.
++typedef struct TgwRenderer {
++    // The caller's renderer, or null when it could not be made.
++    void* (*create)(void* context, int32_t dark, double width);
++    void (*connect)(void* renderer, TgwLink* link);
++    void (*load)(void* renderer);
++    void (*send)(void* renderer, TgwBytes json);
++    void (*set_theme)(void* renderer, int32_t dark);
++    void (*set_width)(void* renderer, double width);
++    void (*destroy)(void* renderer);
++    void (*release)(void* context, void* renderer);
++} TgwRenderer;
++
++typedef struct TgwStats {
++    double js_ms;
++    int32_t tasks, ops, queries, throttled;
++    uint64_t memory_bytes;
++} TgwStats;
++
++enum TgwActionKind { TGW_READY = 0, TGW_OPEN_LINK = 1, TGW_OPEN_TELEGRAM_LINK = 2, TGW_HAPTIC = 3 };
++
++// What the widget tells its host.
++typedef struct TgwHost {
++    void* context;
++    TgwRenderer renderer;
++    // The answer to an Intl request (JSON).
++    void (*intl)(void* context, TgwBytes request, TgwSink answer);
++    void (*log)(void* context, TgwBytes level, TgwBytes text);
++    void (*diag)(void* context, TgwBytes kind, TgwBytes detail);
++    void (*stats)(void* context, const TgwStats* stats);
++    void (*loaded)(void* context);
++    // The renderer applied everything the widget loaded with.
++    void (*rendered)(void* context);
++    void (*died)(void* context, TgwBytes reason);
++    void (*action)(void* context, int32_t kind, TgwBytes url, TgwBytes haptic_kind, TgwBytes haptic_value);
++    void (*copy_text)(void* context, TgwBytes text);
++    // The new content of an area, "local" or "session".
++    void (*storage)(void* context, TgwBytes area, const TgwPair* values, size_t count);
++    void (*resize_anchor)(void* context, int32_t bottom);
++    void (*watch_public_data)(void* context, int32_t on);
++    // Answered with tgw_widget_answer, unless it returns zero: nobody answers requests here.
++    int32_t (*request)(void* context, int64_t id, TgwBytes data, int32_t wallet);
++    int32_t (*wallet)(void* context, int64_t id, int32_t sign_data, TgwBytes json, TgwBytes data);
++} TgwHost;
++
++// NaN and null are unset.
++typedef struct TgwTheme {
++    int32_t dark;
++    const TgwPair* params;
++    size_t param_count;
++    TgwBytes button_background, button_text, button_radius, button_font, button_padding, button_height;
++    double button_pressed_opacity, button_disabled_opacity;
++    double text_font_size, text_line_height;
++    TgwBytes text_padding;
++} TgwTheme;
++
++typedef struct TgwSafeArea {
++    double top, right, bottom, left, corner_left, corner_right;
++} TgwSafeArea;
++
++typedef struct TgwOptions {
++    TgwBytes html;
++    TgwTheme theme;
++    double width, dpr;
++    TgwBytes locale;            // null for the default
++    TgwBytes stopped_label;     // null for the default
++    const TgwPair* local_storage;
++    size_t local_storage_count;
++    const TgwPair* session_storage;
++    size_t session_storage_count;
++    TgwBytes chat_data, public_data;
++    TgwSafeArea safe_area;
++    int32_t is_copy, can_query, background_query, has_wallet;
++    TgwBytes chat_type;
++    int64_t viewer_id;          // 0 for none
++    TgwBytes viewer_first_name, viewer_last_name, viewer_username;
++    int32_t viewer_is_premium;
++} TgwOptions;
++
++typedef struct TgwWidget TgwWidget;
++// Builds nothing yet: what is set before tgw_widget_start waits for it.
++TgwWidget* tgw_widget_create(const TgwResources* resources, const TgwOptions* options, const TgwHost* host);
++// Once; a widget that cannot be built dies.
++void tgw_widget_start(TgwWidget* widget);
++// Ends the widget and joins its threads: no callback comes after it. Never from one of them.
++void tgw_widget_free(TgwWidget* widget);
++
++void tgw_widget_set_theme(TgwWidget* widget, const TgwTheme* theme);
++void tgw_widget_set_width(TgwWidget* widget, double width);
++void tgw_widget_set_visible(TgwWidget* widget, int32_t visible);
++void tgw_widget_set_data(TgwWidget* widget, TgwBytes chat_data, TgwBytes public_data);
++void tgw_widget_set_safe_area(TgwWidget* widget, const TgwSafeArea* area);
++
++enum TgwFailure { TGW_ANSWERED = 0, TGW_TIMEOUT = 1, TGW_RATE_LIMITED = 2, TGW_FAILED = 3, TGW_REJECTED = 4, TGW_BAD_REQUEST = 5 };
++// The outcome of a request or a wallet call, once, from any thread; `result` null for none.
++void tgw_widget_answer(TgwWidget* widget, int64_t id, int32_t failure, TgwBytes result);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/Telegram.Rust/widgets/src/document.rs b/Telegram.Rust/widgets/src/document.rs
+@@ -0,0 +1,493 @@
++//! The renderer's document: laid out here, drawn by the caller.
++
++use std::ffi::c_void;
++use std::sync::{Arc, OnceLock};
++
++use twidget_compositor::Layer;
++use twidget_document::{DocumentEngine, Process};
++use twidget_gesture::EDGE_STRIP_PX;
++use twidget_json::Json;
++use twidget_renderer::{Backend, Clock, Renderer};
++use twidget_wire::{CanvasOp, Command, FontMetrics};
++
++use crate::ffi::{TgwBytes, TgwSink, guard};
++
++#[repr(C)]
++pub struct TgwFontMetrics {
++    pub ascent: f32,
++    pub descent: f32,
++    pub height: f32,
++    pub x_height: f32,
++    pub zero_width: f32,
++    pub em_ascent: f32,
++    pub em_descent: f32,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug)]
++pub struct TgwBackend {
++    pub context: *mut c_void,
++    pub create_font: unsafe extern "C" fn(
++        context: *mut c_void,
++        families: TgwBytes,
++        size: f32,
++        weight: i32,
++        italic: i32,
++        features: TgwBytes,
++        metrics: *mut TgwFontMetrics,
++    ) -> i32,
++    pub delete_font: unsafe extern "C" fn(context: *mut c_void, font: i32),
++    pub text_width: unsafe extern "C" fn(context: *mut c_void, font: i32, text: TgwBytes) -> f32,
++    pub load_image: unsafe extern "C" fn(context: *mut c_void, id: i32, url: TgwBytes, width: *mut f32, height: *mut f32) -> i32,
++    pub canvas_run: unsafe extern "C" fn(context: *mut c_void, id: i32, width: i32, height: i32, ops: TgwBytes),
++    pub canvas_read:
++        unsafe extern "C" fn(context: *mut c_void, id: i32, x: i32, y: i32, width: i32, height: i32, pixels: TgwSink) -> i32,
++    pub canvas_release: unsafe extern "C" fn(context: *mut c_void, id: i32),
++}
++
++impl Backend for TgwBackend {
++    fn create_font(&mut self, families: &[u8], size: f32, weight: i32, italic: bool, features: &[u8], out: &mut FontMetrics) -> i32 {
++        let mut m = TgwFontMetrics { ascent: 0.0, descent: 0.0, height: 0.0, x_height: 0.0, zero_width: 0.0, em_ascent: 0.0, em_descent: 0.0 };
++        let (families, features) = (TgwBytes::of(families), TgwBytes::of(features));
++        let font = unsafe { (self.create_font)(self.context, families, size, weight, i32::from(italic), features, &raw mut m) };
++        *out = FontMetrics {
++            ascent: m.ascent,
++            descent: m.descent,
++            height: m.height,
++            x_height: m.x_height,
++            zero_width: m.zero_width,
++            em_ascent: m.em_ascent,
++            em_descent: m.em_descent,
++        };
++        font
++    }
++    fn delete_font(&mut self, font: i32) {
++        unsafe { (self.delete_font)(self.context, font) }
++    }
++    fn text_width(&mut self, font: i32, text: &[u8]) -> f32 {
++        unsafe { (self.text_width)(self.context, font, TgwBytes::of(text)) }
++    }
++    fn load_image(&mut self, id: i32, url: &[u8], w: &mut f32, h: &mut f32) -> bool {
++        unsafe { (self.load_image)(self.context, id, TgwBytes::of(url), w, h) != 0 }
++    }
++    fn canvas_run(&mut self, id: i32, w: i32, h: i32, ops: &[CanvasOp]) {
++        let mut batch = Vec::new();
++        if twidget_wire::encode_batch(ops, &Default::default(), &mut batch) {
++            unsafe { (self.canvas_run)(self.context, id, w, h, TgwBytes::of(&batch)) }
++        }
++    }
++    fn canvas_read(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, rgba: &mut Vec<u8>) -> bool {
++        let (read, pixels) = TgwSink::collect(|sink| unsafe { (self.canvas_read)(self.context, id, x, y, w, h, sink) });
++        if read != 0 {
++            *rgba = pixels;
++        }
++        read != 0
++    }
++    fn canvas_release(&mut self, id: i32) {
++        unsafe { (self.canvas_release)(self.context, id) }
++    }
++}
++
++struct SteadyClock;
++
++impl Clock for SteadyClock {
++    fn now_ms(&mut self) -> f64 {
++        tgw_clock() * 1000.0
++    }
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn tgw_clock() -> f64 {
++    twidget_js::now()
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug, Default)]
++pub struct TgwState {
++    pub width: u32,
++    pub height: u32,
++    pub viewport_height: f64,
++    pub next_tick: f64,
++    pub parse_ms: f64,
++    pub builds: i32,
++    pub patched: i32,
++    pub dirty: i32,
++    pub ticking: i32,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct TgwOutput {
++    pub context: *mut c_void,
++    pub message: unsafe extern "C" fn(context: *mut c_void, json: TgwBytes),
++    pub diag: unsafe extern "C" fn(context: *mut c_void, kind: TgwBytes, detail: TgwBytes),
++}
++
++impl TgwOutput {
++    fn message(&self, message: &Json) {
++        if message.get("type").as_str() == b"violation" {
++            self.diag(b"renderer-violation", message.get("detail").as_str());
++        }
++        unsafe { (self.message)(self.context, TgwBytes::of(&message.dump())) }
++    }
++    fn diag(&self, kind: &[u8], detail: &[u8]) {
++        unsafe { (self.diag)(self.context, TgwBytes::of(kind), TgwBytes::of(detail)) }
++    }
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct TgwLayerKey {
++    pub t: f32,
++    pub matrix: [f32; 6],
++    pub opacity: f32,
++}
++
++#[repr(C)]
++pub struct TgwLayer {
++    pub id: i64,
++    pub parent: i64,
++    pub bounds: [f32; 4],
++    pub content_version: u64,
++    pub raster_scale: f32,
++    pub has_clip: i32,
++    pub clip: [f32; 4],
++    pub clip_radii: [f32; 8],
++    pub track_version: u64,
++    pub track_start: f64,
++    pub track_duration: f64,
++    pub track_repeat: i32,
++    pub keys: *const TgwLayerKey,
++    pub key_count: usize,
++}
++
++// Nothing here reads the context, and the caller keeps its calls, and so the document's, one at a time.
++unsafe impl Send for TgwBackend {}
++
++type Doc = Renderer<DocumentEngine<TgwBackend>, TgwBackend>;
++
++// The caller's threads take turns with one document.
++const _: fn() = || {
++    fn send<T: Send>() {}
++    send::<Doc>();
++};
++
++pub struct TgwDocument {
++    doc: Doc,
++    /// It panicked: what it is in the middle of is unknown, so nothing calls it again.
++    broken: bool,
++}
++
++impl TgwDocument {
++    fn state(&mut self) -> TgwState {
++        let doc = &mut self.doc;
++        let stats = doc.stats();
++        let (parse_ms, builds, patched) = (stats.parse_ms, stats.builds, stats.patched);
++        TgwState {
++            width: doc.px_width(),
++            height: doc.px_height(),
++            viewport_height: f64::from(doc.viewport_height()),
++            next_tick: doc.next_tick_in(),
++            parse_ms,
++            builds,
++            patched,
++            dirty: i32::from(doc.dirty()),
++            ticking: i32::from(doc.wants_tick()),
++        }
++    }
++
++    /// `body` on the document, unless it is broken.
++    fn run<R>(&mut self, body: impl FnOnce(&mut TgwDocument) -> R) -> Option<R> {
++        if self.broken {
++            return None;
++        }
++        let result = guard(None, || Some(body(self)));
++        self.broken = result.is_none();
++        result
++    }
++}
++
++/// `body` on the document: the messages it leaves and the state after it go out.
++///
++/// # Safety
++/// Every pointer is valid for the call, and `document` is not in use elsewhere.
++unsafe fn call(
++    document: *mut TgwDocument,
++    output: *const TgwOutput,
++    state: *mut TgwState,
++    body: impl FnOnce(&mut Doc) -> Vec<Json>,
++) {
++    let (document, output) = unsafe { (&mut *document, &*output) };
++    let broken = document.broken;
++    let done = document.run(|d| {
++        let messages = body(&mut d.doc);
++        (messages, d.state())
++    });
++    match done {
++        Some((messages, after)) => {
++            unsafe { *state = after };
++            for message in &messages {
++                output.message(message);
++            }
++        }
++        None => {
++            unsafe { *state = TgwState { next_tick: f64::INFINITY, ..TgwState::default() } };
++            if !broken {
++                output.diag(b"renderer", b"the renderer failed and stopped");
++            }
++        }
++    }
++}
++
++fn process() -> Arc<Process> {
++    static PROCESS: OnceLock<Arc<Process>> = OnceLock::new();
++    Arc::clone(PROCESS.get_or_init(|| Arc::new(Process::default())))
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_create(
++    width: f64,
++    dpr: f64,
++    dark: i32,
++    compositing: i32,
++    backend: *const TgwBackend,
++) -> *mut TgwDocument {
++    let backend = unsafe { *backend };
++    guard(std::ptr::null_mut(), || {
++        let engine = DocumentEngine::new(process(), backend);
++        let mut doc = Renderer::new(width, dpr, dark != 0, engine, backend, Some(Box::new(SteadyClock)));
++        doc.set_compositing(compositing != 0);
++        Box::into_raw(Box::new(TgwDocument { doc, broken: false }))
++    })
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_free(document: *mut TgwDocument) {
++    if !document.is_null() {
++        let document = unsafe { Box::from_raw(document) };
++        guard((), || drop(document));
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_state(document: *mut TgwDocument, state: *mut TgwState) {
++    let after = unsafe { &mut *document }.run(TgwDocument::state);
++    unsafe { *state = after.unwrap_or_default() };
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_receive(
++    document: *mut TgwDocument,
++    json: TgwBytes,
++    output: *const TgwOutput,
++    state: *mut TgwState,
++) {
++    let message = Json::parse(unsafe { json.slice() });
++    if message.is_none() {
++        unsafe { &*output }.diag(b"renderer-violation", b"bad message");
++    }
++    unsafe { call(document, output, state, |doc| message.map(|message| doc.receive(&message)).unwrap_or_default()) }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_set_theme(
++    document: *mut TgwDocument,
++    dark: i32,
++    output: *const TgwOutput,
++    state: *mut TgwState,
++) {
++    unsafe {
++        call(document, output, state, |doc| {
++            let mut messages = Vec::new();
++            doc.set_theme(dark != 0, &mut messages);
++            messages
++        })
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_set_width(
++    document: *mut TgwDocument,
++    width: f64,
++    output: *const TgwOutput,
++    state: *mut TgwState,
++) {
++    unsafe {
++        call(document, output, state, |doc| {
++            let mut messages = Vec::new();
++            doc.set_width(width, &mut messages);
++            messages
++        })
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_tick(document: *mut TgwDocument, output: *const TgwOutput, state: *mut TgwState) {
++    unsafe { call(document, output, state, Doc::tick) }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_touch(
++    document: *mut TgwDocument,
++    action: i32,
++    x: f64,
++    y: f64,
++    pointer: i32,
++    primary: i32,
++    mouse: i32,
++    modifiers: i32,
++    button: i32,
++    output: *const TgwOutput,
++    state: *mut TgwState,
++) -> i32 {
++    let mut claim = -1;
++    unsafe {
++        call(document, output, state, |doc| {
++            let mut messages = doc.touch(action, x, y, pointer, primary != 0, mouse != 0, modifiers, button);
++            for message in &messages {
++                if message.get("type").as_str() == b"gesture" {
++                    let bit = |key: &str, bit: i32| if message.get(key).as_bool(false) { bit } else { 0 };
++                    claim = bit("x", 1) | bit("y", 2) | bit("hold", 4);
++                }
++            }
++            // The renderer announces a press but not its end, which the haptics' time after it is counted from.
++            if primary != 0 && (action == 2 || action == 3) {
++                let mut release = Json::object();
++                release.set("type", "release");
++                messages.push(release);
++            }
++            messages
++        });
++    }
++    // The gesture message reports what the element claims; a touch in the leading edge strip claims nothing.
++    if claim > 0 && mouse == 0 && x < EDGE_STRIP_PX { 0 } else { claim }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_hover(
++    document: *mut TgwDocument,
++    action: i32,
++    x: f64,
++    y: f64,
++    modifiers: i32,
++    output: *const TgwOutput,
++    state: *mut TgwState,
++) {
++    unsafe { call(document, output, state, |doc| doc.hover(action, x, y, modifiers)) }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_selected_text(document: *mut TgwDocument, text: TgwSink) {
++    if let Some(selected) = unsafe { &mut *document }.run(|d| d.doc.selected_text()) {
++        text.put(&selected);
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_clear_selection(
++    document: *mut TgwDocument,
++    output: *const TgwOutput,
++    state: *mut TgwState,
++) -> i32 {
++    let mut had = false;
++    unsafe {
++        call(document, output, state, |doc| {
++            had = doc.clear_selection();
++            Vec::new()
++        });
++    }
++    i32::from(had)
++}
++
++fn put_list(list: &[Command], sink: TgwSink) {
++    let mut out = Vec::new();
++    if twidget_wire::encode_list(list, &Default::default(), &mut out) {
++        sink.put(&out);
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_paint(document: *mut TgwDocument, list: TgwSink) -> u64 {
++    let painted = unsafe { &mut *document }.run(|d| {
++        put_list(&d.doc.paint(), list);
++        d.doc.composition().version
++    });
++    painted.unwrap_or(0)
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_layers(
++    document: *mut TgwDocument,
++    context: *mut c_void,
++    each: unsafe extern "C" fn(context: *mut c_void, layer: *const TgwLayer),
++) {
++    let mut keys: Vec<TgwLayerKey> = Vec::new();
++    unsafe { &mut *document }.run(|d| {
++        for layer in &d.doc.composition().layers {
++            keys.clear();
++            keys.extend(layer.track.keys.iter().map(|k| {
++                let m = &k.matrix;
++                TgwLayerKey { t: k.t, matrix: [m.a, m.b, m.c, m.d, m.e, m.f], opacity: k.opacity }
++            }));
++            unsafe { each(context, &describe(layer, &keys)) };
++        }
++    });
++}
++
++fn describe(layer: &Layer, keys: &[TgwLayerKey]) -> TgwLayer {
++    let rect = |r: &twidget_wire::Rect| [r.x, r.y, r.w, r.h];
++    let q = &layer.clip_radii;
++    TgwLayer {
++        id: layer.id,
++        parent: layer.parent,
++        bounds: rect(&layer.bounds),
++        content_version: layer.content_version,
++        raster_scale: layer.raster_scale,
++        has_clip: i32::from(layer.has_clip),
++        clip: rect(&layer.clip),
++        clip_radii: [q.tlx, q.tly, q.trx, q.try_, q.brx, q.bry, q.blx, q.bly],
++        track_version: layer.track_version,
++        track_start: layer.track.start,
++        track_duration: layer.track.duration,
++        track_repeat: i32::from(layer.track.repeat),
++        keys: keys.as_ptr(),
++        key_count: keys.len(),
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_document_layer_content(document: *mut TgwDocument, id: i64, list: TgwSink) {
++    unsafe { &mut *document }.run(|d| {
++        if let Some(layer) = d.doc.composition().layers.iter().find(|l| l.id == id) {
++            put_list(&layer.content, list);
++        }
++    });
++}
+diff --git a/Telegram.Rust/widgets/src/ffi.rs b/Telegram.Rust/widgets/src/ffi.rs
+@@ -0,0 +1,97 @@
++//! The types of include/telegram_widgets.h, and what reads and calls them.
++
++use std::ffi::c_void;
++use std::panic::{AssertUnwindSafe, catch_unwind};
++use std::sync::OnceLock;
++
++/// A panic ends what it is in, never unwinding into C++.
++pub(crate) fn guard<R>(fallback: R, body: impl FnOnce() -> R) -> R {
++    catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct TgwBytes {
++    pub data: *const u8,
++    pub size: usize,
++}
++
++impl TgwBytes {
++    pub(crate) fn of(bytes: &[u8]) -> TgwBytes {
++        TgwBytes { data: bytes.as_ptr(), size: bytes.len() }
++    }
++
++    /// # Safety
++    /// `data` is null or `size` readable bytes, for as long as the slice lives.
++    pub(crate) unsafe fn slice<'a>(self) -> &'a [u8] {
++        if self.data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(self.data, self.size) } }
++    }
++
++    /// # Safety
++    /// As `slice`, for the call.
++    pub(crate) unsafe fn optional(self) -> Option<Vec<u8>> {
++        if self.data.is_null() { None } else { Some(unsafe { self.slice() }.to_vec()) }
++    }
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct TgwPair {
++    pub key: TgwBytes,
++    pub value: TgwBytes,
++}
++
++/// # Safety
++/// `pairs` is null or `count` pairs of readable bytes, for the call.
++pub(crate) unsafe fn pairs(pairs: *const TgwPair, count: usize) -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {
++    if pairs.is_null() {
++        return Default::default();
++    }
++    let pairs = unsafe { std::slice::from_raw_parts(pairs, count) };
++    pairs.iter().map(|p| unsafe { (p.key.slice().to_vec(), p.value.slice().to_vec()) }).collect()
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct TgwSink {
++    pub context: *mut c_void,
++    pub put: unsafe extern "C" fn(context: *mut c_void, bytes: TgwBytes),
++}
++
++impl TgwSink {
++    pub(crate) fn put(&self, bytes: &[u8]) {
++        unsafe { (self.put)(self.context, TgwBytes::of(bytes)) }
++    }
++
++    /// What `call` puts into the sink it is given.
++    pub(crate) fn collect<R>(call: impl FnOnce(TgwSink) -> R) -> (R, Vec<u8>) {
++        unsafe extern "C" fn put(context: *mut c_void, bytes: TgwBytes) {
++            unsafe { (*context.cast::<Vec<u8>>()).extend_from_slice(bytes.slice()) }
++        }
++        let mut out = Vec::new();
++        let result = call(TgwSink { context: (&raw mut out).cast(), put });
++        (result, out)
++    }
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct TgwPlatform {
++    pub thread_cpu_seconds: unsafe extern "C" fn() -> f64,
++    pub time_zone_offset: unsafe extern "C" fn(epoch_seconds: i64) -> i32,
++    pub random: unsafe extern "C" fn(out: *mut u8, size: usize),
++}
++
++pub(crate) static PLATFORM: OnceLock<TgwPlatform> = OnceLock::new();
++
++impl twidget_js::Platform for TgwPlatform {
++    fn thread_cpu_seconds(&self) -> f64 {
++        unsafe { (self.thread_cpu_seconds)() }
++    }
++    fn time_zone_offset(&self, epoch_seconds: i64) -> i32 {
++        unsafe { (self.time_zone_offset)(epoch_seconds) }
++    }
++    fn random(&self, bytes: &mut [u8]) {
++        unsafe { (self.random)(bytes.as_mut_ptr(), bytes.len()) }
++    }
++}
+diff --git a/Telegram.Rust/widgets/src/widget.rs b/Telegram.Rust/widgets/src/widget.rs
+@@ -0,0 +1,606 @@
++//! One widget: its sandbox and validator here, its renderer the caller's.
++
++use std::ffi::c_void;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
++
++use twidget_bundle_stamp::SandboxResources;
++use twidget_engine::{
++    QueryAnswer, SandboxConfig, SandboxHostedStart, SandboxStats, WidgetButtonTokens, WidgetContentSafeArea, WidgetTextTokens,
++    WidgetTheme,
++};
++use twidget_host::{HostedPlatform, HostedRendererFactory, Renderer, RendererLink, SandboxHostedRuntime};
++use twidget_js::Platform;
++use twidget_json::Json;
++use twidget_sdk_policy::{self as sdk, ActionKind, WalletMethod, WidgetContext, WidgetData, WidgetRequestFailure, WidgetStorage, WidgetViewer};
++use twidget_server::coding::decode_wallet;
++use twidget_server::{HostedRuntime, SandboxRemoteOutcome, SandboxRemoteSink};
++
++use crate::ffi::{PLATFORM, TgwBytes, TgwPair, TgwPlatform, TgwSink, guard, pairs};
++
++/// What the runtime puts before the reason a widget could not be built.
++const NOT_BUILT: &[u8] = b"the widget could not be built in the engine process: ";
++
++/// The messages that reach the renderer through the runtime, for its thread and its order.
++const SET_WIDTH: u8 = 1;
++const SET_THEME: u8 = 2;
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct TgwRenderer {
++    pub create: unsafe extern "C" fn(context: *mut c_void, dark: i32, width: f64) -> *mut c_void,
++    pub connect: unsafe extern "C" fn(renderer: *mut c_void, link: *mut TgwLink),
++    pub load: unsafe extern "C" fn(renderer: *mut c_void),
++    pub send: unsafe extern "C" fn(renderer: *mut c_void, json: TgwBytes),
++    pub set_theme: unsafe extern "C" fn(renderer: *mut c_void, dark: i32),
++    pub set_width: unsafe extern "C" fn(renderer: *mut c_void, width: f64),
++    pub destroy: unsafe extern "C" fn(renderer: *mut c_void),
++    pub release: unsafe extern "C" fn(context: *mut c_void, renderer: *mut c_void),
++}
++
++#[repr(C)]
++pub struct TgwStats {
++    pub js_ms: f64,
++    pub tasks: i32,
++    pub ops: i32,
++    pub queries: i32,
++    pub throttled: i32,
++    pub memory_bytes: u64,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct TgwHost {
++    pub context: *mut c_void,
++    pub renderer: TgwRenderer,
++    pub intl: unsafe extern "C" fn(context: *mut c_void, request: TgwBytes, answer: TgwSink),
++    pub log: unsafe extern "C" fn(context: *mut c_void, level: TgwBytes, text: TgwBytes),
++    pub diag: unsafe extern "C" fn(context: *mut c_void, kind: TgwBytes, detail: TgwBytes),
++    pub stats: unsafe extern "C" fn(context: *mut c_void, stats: *const TgwStats),
++    pub loaded: unsafe extern "C" fn(context: *mut c_void),
++    pub rendered: unsafe extern "C" fn(context: *mut c_void),
++    pub died: unsafe extern "C" fn(context: *mut c_void, reason: TgwBytes),
++    pub action:
++        unsafe extern "C" fn(context: *mut c_void, kind: i32, url: TgwBytes, haptic_kind: TgwBytes, haptic_value: TgwBytes),
++    pub copy_text: unsafe extern "C" fn(context: *mut c_void, text: TgwBytes),
++    pub storage: unsafe extern "C" fn(context: *mut c_void, area: TgwBytes, values: *const TgwPair, count: usize),
++    pub resize_anchor: unsafe extern "C" fn(context: *mut c_void, bottom: i32),
++    pub watch_public_data: unsafe extern "C" fn(context: *mut c_void, on: i32),
++    pub request: unsafe extern "C" fn(context: *mut c_void, id: i64, data: TgwBytes, wallet: i32) -> i32,
++    pub wallet: unsafe extern "C" fn(context: *mut c_void, id: i64, sign_data: i32, json: TgwBytes, data: TgwBytes) -> i32,
++}
++
++// The context is only handed back, to callbacks that take any thread.
++unsafe impl Send for TgwHost {}
++unsafe impl Sync for TgwHost {}
++
++#[repr(C)]
++pub struct TgwTheme {
++    pub dark: i32,
++    pub params: *const TgwPair,
++    pub param_count: usize,
++    pub button_background: TgwBytes,
++    pub button_text: TgwBytes,
++    pub button_radius: TgwBytes,
++    pub button_font: TgwBytes,
++    pub button_padding: TgwBytes,
++    pub button_height: TgwBytes,
++    pub button_pressed_opacity: f64,
++    pub button_disabled_opacity: f64,
++    pub text_font_size: f64,
++    pub text_line_height: f64,
++    pub text_padding: TgwBytes,
++}
++
++impl TgwTheme {
++    /// # Safety
++    /// Every pointer is valid for the call.
++    unsafe fn theme(&self) -> WidgetTheme {
++        let number = |value: f64| if value.is_nan() { None } else { Some(value) };
++        unsafe {
++            WidgetTheme {
++                color_scheme: if self.dark != 0 { b"dark".to_vec() } else { b"light".to_vec() },
++                params: pairs(self.params, self.param_count),
++                button: WidgetButtonTokens {
++                    bg: self.button_background.optional(),
++                    text: self.button_text.optional(),
++                    radius: self.button_radius.optional(),
++                    font: self.button_font.optional(),
++                    padding: self.button_padding.optional(),
++                    height: self.button_height.optional(),
++                    pressed_opacity: number(self.button_pressed_opacity),
++                    disabled_opacity: number(self.button_disabled_opacity),
++                },
++                text: WidgetTextTokens {
++                    font_size: number(self.text_font_size),
++                    line_height: number(self.text_line_height),
++                    padding: self.text_padding.optional(),
++                },
++            }
++        }
++    }
++}
++
++#[repr(C)]
++pub struct TgwSafeArea {
++    pub top: f64,
++    pub right: f64,
++    pub bottom: f64,
++    pub left: f64,
++    pub corner_left: f64,
++    pub corner_right: f64,
++}
++
++impl TgwSafeArea {
++    fn area(&self) -> WidgetContentSafeArea {
++        WidgetContentSafeArea {
++            top: self.top,
++            right: self.right,
++            bottom: self.bottom,
++            left: self.left,
++            corner_left: self.corner_left,
++            corner_right: self.corner_right,
++        }
++    }
++}
++
++#[repr(C)]
++pub struct TgwOptions {
++    pub html: TgwBytes,
++    pub theme: TgwTheme,
++    pub width: f64,
++    pub dpr: f64,
++    pub locale: TgwBytes,
++    pub stopped_label: TgwBytes,
++    pub local_storage: *const TgwPair,
++    pub local_storage_count: usize,
++    pub session_storage: *const TgwPair,
++    pub session_storage_count: usize,
++    pub chat_data: TgwBytes,
++    pub public_data: TgwBytes,
++    pub safe_area: TgwSafeArea,
++    pub is_copy: i32,
++    pub can_query: i32,
++    pub background_query: i32,
++    pub has_wallet: i32,
++    pub chat_type: TgwBytes,
++    pub viewer_id: i64,
++    pub viewer_first_name: TgwBytes,
++    pub viewer_last_name: TgwBytes,
++    pub viewer_username: TgwBytes,
++    pub viewer_is_premium: i32,
++}
++
++impl TgwOptions {
++    /// # Safety
++    /// Every pointer is valid for the call.
++    unsafe fn config(&self) -> SandboxConfig {
++        let mut config = SandboxConfig {
++            inner_width: self.width,
++            device_pixel_ratio: self.dpr,
++            // What profile 1 sets on every platform.
++            features: vec![b"webAnimations".to_vec()],
++            content_safe_area: self.safe_area.area(),
++            ..SandboxConfig::default()
++        };
++        unsafe {
++            if let Some(locale) = self.locale.optional() {
++                config.locale = locale;
++            }
++            config.storage = WidgetStorage {
++                local: pairs(self.local_storage, self.local_storage_count),
++                session: pairs(self.session_storage, self.session_storage_count),
++            };
++            config.data = WidgetData { chat_data: self.chat_data.optional(), public_data: self.public_data.optional() };
++            config.context = WidgetContext {
++                is_copy: self.is_copy != 0,
++                can_query: self.can_query != 0,
++                background_query: self.background_query != 0,
++                chat_type: self.chat_type.slice().to_vec(),
++                wallet: self.has_wallet != 0,
++                ..WidgetContext::default()
++            };
++            if self.viewer_id > 0 {
++                config.context.viewer = Some(WidgetViewer {
++                    id: self.viewer_id,
++                    first_name: self.viewer_first_name.optional(),
++                    last_name: self.viewer_last_name.optional(),
++                    username: self.viewer_username.optional(),
++                    is_premium: self.viewer_is_premium != 0,
++                });
++            }
++        }
++        config
++    }
++}
++
++pub struct TgwLink(RendererLink);
++
++/// The caller's renderer, as the runtime sees it.
++struct Proxy {
++    host: TgwHost,
++    renderer: usize,
++}
++
++impl Proxy {
++    fn renderer(&self) -> *mut c_void {
++        self.renderer as *mut c_void
++    }
++}
++
++impl Renderer for Proxy {
++    fn connect(&self, link: RendererLink) {
++        unsafe { (self.host.renderer.connect)(self.renderer(), Box::into_raw(Box::new(TgwLink(link)))) }
++    }
++    fn load(&self) {
++        unsafe { (self.host.renderer.load)(self.renderer()) }
++    }
++    fn send(&self, json: &[u8]) {
++        unsafe { (self.host.renderer.send)(self.renderer(), TgwBytes::of(json)) }
++    }
++    fn set_theme(&self, theme: &[u8]) {
++        unsafe { (self.host.renderer.set_theme)(self.renderer(), i32::from(theme == b"dark")) }
++    }
++    fn set_width(&self, width: f64) {
++        unsafe { (self.host.renderer.set_width)(self.renderer(), width) }
++    }
++    fn destroy(&self) {
++        unsafe { (self.host.renderer.destroy)(self.renderer()) }
++    }
++}
++
++impl Drop for Proxy {
++    fn drop(&mut self) {
++        unsafe { (self.host.renderer.release)(self.host.context, self.renderer()) }
++    }
++}
++
++fn renderers(host: TgwHost) -> HostedRendererFactory {
++    Arc::new(move |_, theme: &[u8], width: f64, platform: Arc<HostedPlatform>| {
++        let renderer = unsafe { (host.renderer.create)(host.context, i32::from(theme == b"dark"), width) };
++        if renderer.is_null() {
++            return Err("the renderer could not be made".to_string());
++        }
++        let proxy = Proxy { host, renderer: renderer as usize };
++        // Called on the widget's thread alone, which ends before the renderer does.
++        let (table, address) = (host.renderer, proxy.renderer);
++        platform.set_on_message(move |message| {
++            let renderer = address as *mut c_void;
++            match message {
++                [SET_WIDTH, width @ ..] => {
++                    if let Ok(width) = width.try_into() {
++                        unsafe { (table.set_width)(renderer, f64::from_le_bytes(width)) }
++                    }
++                }
++                [SET_THEME, dark, theme @ ..] => unsafe {
++                    (table.set_theme)(renderer, i32::from(*dark));
++                    (table.send)(renderer, TgwBytes::of(theme));
++                },
++                _ => {}
++            }
++        });
++        Ok(Some(Box::new(proxy) as Box<dyn Renderer>))
++    })
++}
++
++struct Sink {
++    host: TgwHost,
++    dead: AtomicBool,
++    runtime: OnceLock<Weak<SandboxHostedRuntime>>,
++}
++
++impl Sink {
++    fn answer(&self, id: i64, outcome: SandboxRemoteOutcome) {
++        if let Some(runtime) = self.runtime.get().and_then(Weak::upgrade) {
++            runtime.answer(id, &outcome);
++        }
++    }
++}
++
++impl SandboxRemoteSink for Sink {
++    // The runtime answers the engine's calls to its renderer itself.
++    fn remote_task_started(&self) {}
++    fn remote_task_completed(&self) {}
++    fn remote_ops(&self, _json: &[u8]) {}
++    fn remote_query(&self, _json: &[u8]) -> QueryAnswer {
++        QueryAnswer { json: b"{\"error\":\"dead\"}".to_vec(), ..QueryAnswer::default() }
++    }
++    fn remote_listen(&self, _json: &[u8]) {}
++    fn remote_prevent_default(&self, _json: &[u8]) {}
++    fn remote_anim(&self, _json: &[u8]) {}
++    fn remote_requests_frame(&self) {}
++    fn remote_disconnected(&self) {}
++
++    fn remote_intl(&self, request_json: &[u8]) -> Vec<u8> {
++        TgwSink::collect(|answer| unsafe { (self.host.intl)(self.host.context, TgwBytes::of(request_json), answer) }).1
++    }
++    fn remote_log(&self, level: &[u8], text: &[u8]) {
++        unsafe { (self.host.log)(self.host.context, TgwBytes::of(level), TgwBytes::of(text)) }
++    }
++    fn remote_diag(&self, kind: &[u8], detail: &[u8]) {
++        unsafe { (self.host.diag)(self.host.context, TgwBytes::of(kind), TgwBytes::of(detail)) }
++    }
++    fn remote_stats(&self, stats: &SandboxStats) {
++        let stats = TgwStats {
++            js_ms: stats.js_ms,
++            tasks: stats.tasks,
++            ops: stats.ops,
++            queries: stats.queries,
++            throttled: stats.throttled_tasks,
++            memory_bytes: stats.memory_bytes as u64,
++        };
++        unsafe { (self.host.stats)(self.host.context, &raw const stats) }
++    }
++    fn remote_loaded(&self) {
++        unsafe { (self.host.loaded)(self.host.context) }
++    }
++    fn remote_rendered(&self) {
++        unsafe { (self.host.rendered)(self.host.context) }
++    }
++    fn remote_died(&self, reason: &[u8]) {
++        if !self.dead.swap(true, Ordering::SeqCst) {
++            let reason = reason.strip_prefix(NOT_BUILT).unwrap_or(reason);
++            unsafe { (self.host.died)(self.host.context, TgwBytes::of(reason)) }
++        }
++    }
++    fn remote_bridge(&self, method: &[u8], args_json: &[u8]) {
++        let args = Json::parse(args_json).unwrap_or_else(Json::array);
++        if let Some(action) = sdk::check_bridge_call(&Json::from(method), &args).and_then(|call| call.action) {
++            let kind = match action.kind {
++                ActionKind::Ready => 0,
++                ActionKind::OpenLink => 1,
++                ActionKind::OpenTelegramLink => 2,
++                ActionKind::Haptic => 3,
++            };
++            let (url, haptic, value) = (TgwBytes::of(&action.url), TgwBytes::of(&action.haptic_kind), TgwBytes::of(&action.haptic_value));
++            unsafe { (self.host.action)(self.host.context, kind, url, haptic, value) }
++        }
++    }
++    fn remote_copy_text(&self, text: &[u8]) {
++        unsafe { (self.host.copy_text)(self.host.context, TgwBytes::of(text)) }
++    }
++    fn remote_request(&self, id: i64, data: &[u8], wallet: bool) {
++        if unsafe { (self.host.request)(self.host.context, id, TgwBytes::of(data), i32::from(wallet)) } == 0 {
++            self.answer(id, SandboxRemoteOutcome::Unsupported);
++        }
++    }
++    fn remote_wallet(&self, id: i64, payload: &[u8]) {
++        let Some(call) = decode_wallet(payload) else {
++            return self.answer(id, SandboxRemoteOutcome::Failure(WidgetRequestFailure::Failed));
++        };
++        let sign_data = call.method == WalletMethod::SignData;
++        let json = if sign_data { call.payload.to_json() } else { call.transaction.to_json() }.dump();
++        let (json, data) = (TgwBytes::of(&json), TgwBytes::of(&call.data));
++        if unsafe { (self.host.wallet)(self.host.context, id, i32::from(sign_data), json, data) } == 0 {
++            self.answer(id, SandboxRemoteOutcome::Unsupported);
++        }
++    }
++    fn remote_storage(&self, commit_json: &[u8]) {
++        let Some(commit) = Json::parse(commit_json) else { return };
++        for area in ["local", "session"] {
++            if let Some(values) = commit.find(area).filter(|v| v.is_object()) {
++                let pairs: Vec<TgwPair> =
++                    values.obj().iter().map(|(k, v)| TgwPair { key: TgwBytes::of(k), value: TgwBytes::of(v.as_str()) }).collect();
++                unsafe { (self.host.storage)(self.host.context, TgwBytes::of(area.as_bytes()), pairs.as_ptr(), pairs.len()) }
++            }
++        }
++    }
++    fn remote_resize_anchor(&self, edge: &[u8]) {
++        unsafe { (self.host.resize_anchor)(self.host.context, i32::from(edge == b"bottom")) }
++    }
++    fn remote_watches_public_data(&self, on: bool) {
++        unsafe { (self.host.watch_public_data)(self.host.context, i32::from(on)) }
++    }
++}
++
++pub struct TgwResources(Arc<SandboxResources>);
++
++struct Start {
++    html: Vec<u8>,
++    config: SandboxConfig,
++    start: SandboxHostedStart,
++}
++
++pub struct TgwWidget {
++    runtime: Arc<SandboxHostedRuntime>,
++    sink: Arc<Sink>,
++    start: Mutex<Option<Start>>,
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_init(platform: *const TgwPlatform) {
++    let _ = PLATFORM.set(unsafe { *platform });
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_resources_load(directory: TgwBytes, error: TgwSink) -> *mut TgwResources {
++    let directory = String::from_utf8_lossy(unsafe { directory.slice() });
++    guard(std::ptr::null_mut(), || match SandboxResources::from_directory(&directory) {
++        Ok(resources) => Box::into_raw(Box::new(TgwResources(Arc::new(resources)))),
++        Err(reason) => {
++            error.put(reason.as_bytes());
++            std::ptr::null_mut()
++        }
++    })
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_resources_free(resources: *mut TgwResources) {
++    if !resources.is_null() {
++        drop(unsafe { Box::from_raw(resources) });
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_link_message(link: *const TgwLink, json: TgwBytes) {
++    let (link, json) = unsafe { (&*link, json.slice()) };
++    guard((), || link.0.message(json));
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_link_diag(link: *const TgwLink, kind: TgwBytes, detail: TgwBytes) {
++    let (link, kind, detail) = unsafe { (&*link, kind.slice(), detail.slice()) };
++    guard((), || link.0.diag(kind, detail));
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_link_free(link: *mut TgwLink) {
++    if !link.is_null() {
++        drop(unsafe { Box::from_raw(link) });
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_create(
++    resources: *const TgwResources,
++    options: *const TgwOptions,
++    host: *const TgwHost,
++) -> *mut TgwWidget {
++    let (resources, options, host) = unsafe { (Arc::clone(&(*resources).0), &*options, *host) };
++    guard(std::ptr::null_mut(), || {
++        let Some(platform) = PLATFORM.get().copied() else { return std::ptr::null_mut() };
++        let platform: Arc<dyn Platform> = Arc::new(platform);
++
++        let mut start = SandboxHostedStart { theme: unsafe { options.theme.theme() }, ..SandboxHostedStart::default() };
++        if let Some(label) = unsafe { options.stopped_label.optional() } {
++            start.stopped_label = label;
++        }
++        let start = Start { html: unsafe { options.html.slice() }.to_vec(), config: unsafe { options.config() }, start };
++
++        let sink = Arc::new(Sink { host, dead: AtomicBool::new(false), runtime: OnceLock::new() });
++        let runtime = Arc::new(SandboxHostedRuntime::new(
++            Arc::clone(&sink) as Arc<dyn SandboxRemoteSink>,
++            resources,
++            Some(renderers(host)),
++            platform,
++        ));
++        let _ = sink.runtime.set(Arc::downgrade(&runtime));
++        Box::into_raw(Box::new(TgwWidget { runtime, sink, start: Mutex::new(Some(start)) }))
++    })
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_start(widget: *mut TgwWidget) {
++    let widget = unsafe { &*widget };
++    let start = widget.start.lock().unwrap_or_else(PoisonError::into_inner).take();
++    if let Some(start) = start
++        && !guard(false, || {
++            widget.runtime.start(&start.html, start.config, start.start);
++            true
++        })
++    {
++        widget.sink.remote_died(b"the widget could not be built");
++    }
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_free(widget: *mut TgwWidget) {
++    if widget.is_null() {
++        return;
++    }
++    let widget = unsafe { Box::from_raw(widget) };
++    guard((), || {
++        let mut runtime = widget.runtime;
++        runtime.close();
++        // The sink holds it for the length of an answer: the last owner joins the threads, so it has to be this one.
++        loop {
++            match Arc::try_unwrap(runtime) {
++                Ok(last) => return drop(last),
++                Err(shared) => {
++                    runtime = shared;
++                    std::thread::yield_now();
++                }
++            }
++        }
++    });
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_set_theme(widget: *mut TgwWidget, theme: *const TgwTheme) {
++    let (widget, theme) = unsafe { (&*widget, (*theme).theme()) };
++    guard((), || {
++        // The runtime drops a theme once its engine died, but the last frame is still on screen.
++        if widget.sink.dead.load(Ordering::SeqCst) {
++            let dark = theme.color_scheme == b"dark";
++            let mut body = Json::object();
++            body.set("colorScheme", theme.color_scheme.as_slice())
++                .set("params", sdk::theme_params_json(&sdk::check_theme_params_map(&theme.params)))
++                .set("button", theme.button.json())
++                .set("text", theme.text.json());
++            let mut message = Json::object();
++            message.set("type", "theme").set("theme", body);
++            widget.runtime.platform(&[&[SET_THEME, u8::from(dark)], message.dump().as_slice()].concat());
++        } else {
++            widget.runtime.theme(theme);
++        }
++    });
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_set_width(widget: *mut TgwWidget, width: f64) {
++    let widget = unsafe { &*widget };
++    guard((), || widget.runtime.platform(&[&[SET_WIDTH], width.to_le_bytes().as_slice()].concat()));
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_set_visible(widget: *mut TgwWidget, visible: i32) {
++    let widget = unsafe { &*widget };
++    guard((), || widget.runtime.set_visible(visible != 0));
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_set_data(widget: *mut TgwWidget, chat_data: TgwBytes, public_data: TgwBytes) {
++    let widget = unsafe { &*widget };
++    let data = unsafe { WidgetData { chat_data: chat_data.optional(), public_data: public_data.optional() } };
++    guard((), || widget.runtime.set_data(data));
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_set_safe_area(widget: *mut TgwWidget, area: *const TgwSafeArea) {
++    let (widget, area) = unsafe { (&*widget, (*area).area()) };
++    guard((), || widget.runtime.content_safe_area(area));
++}
++
++/// # Safety
++/// See telegram_widgets.h.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tgw_widget_answer(widget: *mut TgwWidget, id: i64, failure: i32, result: TgwBytes) {
++    let widget = unsafe { &*widget };
++    let outcome = match failure {
++        0 => SandboxRemoteOutcome::Answer(unsafe { result.optional() }),
++        1 => SandboxRemoteOutcome::Failure(WidgetRequestFailure::Timeout),
++        2 => SandboxRemoteOutcome::Failure(WidgetRequestFailure::RateLimited),
++        4 => SandboxRemoteOutcome::Failure(WidgetRequestFailure::Rejected),
++        5 => SandboxRemoteOutcome::Failure(WidgetRequestFailure::BadRequest),
++        _ => SandboxRemoteOutcome::Failure(WidgetRequestFailure::Failed),
++    };
++    guard((), || widget.runtime.answer(id, &outcome));
++}
+diff --git a/Telegram/Common/GiftHelper.cs b/Telegram/Common/GiftHelper.cs
+@@ -9,1 +8,0 @@
+-using System.Linq;
+@@ -13,1 +11,0 @@
+-using Telegram.Collections;
+@@ -15,1 +12,0 @@
+-using Telegram.Controls.Cells;
+@@ -23,2 +19,0 @@
+-using Windows.UI.Xaml;
+-using Windows.UI.Xaml.Controls;
+@@ -109,44 +104,1 @@
+-            var popup = ChooseChatsPopup.Create(navigationService, Strings.GiftTelegramPremiumOrStarsTitle);
+-
+-            if (clientService.TryGetUser(clientService.Options.MyId, out User self))
+-            {
+-                var selfChat = await clientService.SendAsync(new CreatePrivateChat(self.Id, false)) as Chat;
+-
+-                var profile = new ProfileCell();
+-                profile.UpdateUser(clientService, self, 36, true);
+-                profile.Subtitle = Strings.Gift2Myself;
+-
+-                var button = new Button
+-                {
+-                    Content = profile,
+-                    Style = BootStrapper.Current.Resources["ListEmptyButtonStyle"] as Style,
+-                    Margin = new Thickness(12, 0, 12, 0),
+-                    CornerRadius = new CornerRadius(4)
+-                };
+-
+-                button.Click += new SelfRecipient(popup, selfChat).OnClick;
+-                popup.Header = button;
+-            }
+-
+-            var options = new ChooseChatsOptions()
+-            {
+-                AllowChannelChats = false,
+-                AllowGroupChats = false,
+-                AllowBotChats = false,
+-                AllowUserChats = true,
+-                AllowSecretChats = false,
+-                AllowSelf = false,
+-                CanPostMessages = false,
+-                CanInviteUsers = false,
+-                CanShareContact = false,
+-                Mode = ChooseChatsMode.Chats,
+-                ShowMessages = false
+-            };
+-
+-            var confirm = await popup.PickAsync(navigationService.XamlRoot, Array.Empty<long>(), options, ListViewSelectionMode.None);
+-            if (confirm != ModalPopupResult.Primary)
+-            {
+-                return;
+-            }
+-
+-            var chat = popup.ViewModel.SelectedItems.FirstOrDefault();
++            var chat = await ChooseChatsPopup.PickGiftRecipientAsync(clientService, navigationService, Strings.GiftTelegramPremiumOrStarsTitle, allowSelf: true);
+@@ -167,19 +118,0 @@
+-        // The button lives inside the popup and dies with it, so the handler needs no detaching.
+-        private sealed class SelfRecipient
+-        {
+-            private readonly ChooseChatsPopup _popup;
+-            private readonly Chat _chat;
+-
+-            public SelfRecipient(ChooseChatsPopup popup, Chat chat)
+-            {
+-                _popup = popup;
+-                _chat = chat;
+-            }
+-
+-            public void OnClick(object sender, RoutedEventArgs e)
+-            {
+-                _popup.ViewModel.SelectedItems = new RangeObservableCollection<Chat> { _chat };
+-                _popup.Hide(ModalPopupResult.Primary);
+-            }
+-        }
+-
+
+diff --git a/Telegram/Common/Locale.cs b/Telegram/Common/Locale.cs
+@@ -9,0 +10,1 @@
++using System.Globalization;
+@@ -184,2 +184,0 @@
+-                    var languages = new[] { culture }.Union(GlobalizationPreferences.Languages);
+-                    var region = GlobalizationPreferences.HomeGeographicRegion;
+@@ -187,1 +186,13 @@
+-                    formatter = new CurrencyNumberFormatter(currency, languages, region);
++                    try
++                    {
++                        var languages = new[] { culture }.Union(GlobalizationPreferences.Languages);
++                        var region = GlobalizationPreferences.HomeGeographicRegion;
++
++                        formatter = new CurrencyNumberFormatter(currency, languages, region);
++                    }
++                    catch (UnauthorizedAccessException)
++                    {
++                        // Windows can refuse to read the user's language and region preferences.
++                        formatter = new CurrencyNumberFormatter(currency, new[] { culture }, RegionInfo.CurrentRegion.TwoLetterISORegionName);
++                    }
++
+
+diff --git a/Telegram/Services/ClientService.cs b/Telegram/Services/ClientService.cs
+@@ -754,0 +755,2 @@
++            _requestedTimeZones = true;
++
+@@ -768,0 +771,4 @@
++                else
++                {
++                    _requestedTimeZones = false;
++                }
+@@ -776,1 +782,4 @@
+-                return _timezones.TryGetValue(timeZoneId, out timeZone);
++                if (_timezones.TryGetValue(timeZoneId, out timeZone))
++                {
++                    return true;
++                }
+@@ -777,0 +787,7 @@
++
++            if (!_requestedTimeZones)
++            {
++                UpdateTimeZones();
++            }
++
++            return false;
+@@ -835,0 +852,1 @@
++        private bool _requestedTimeZones;
+@@ -1057,0 +1075,1 @@
++            _requestedTimeZones = false;
+@@ -1637,1 +1655,7 @@
+-                    Send(new LoadTonWalletState());
++                    Send(new LoadTonWalletState(), result =>
++                    {
++                        if (result is Error)
++                        {
++                            _requestedWalletState = false;
++                        }
++                    });
+
+diff --git a/Telegram/Services/Wallet/WalletChainStream.cs b/Telegram/Services/Wallet/WalletChainStream.cs
+@@ -66,5 +65,0 @@
+-        // How many frames of each connection are written to the log. The documentation leaves out
+-        // which events reach which address, and the first few frames are how that becomes known; after that
+-        // they are noise.
+-        private const int LoggedFrames = 3;
+-
+@@ -339,3 +334,3 @@
+-        /// Reads until the server closes or the URL runs out. What a frame says is not read past
+-        /// the first few: that something arrived is the whole message, and the account is then
+-        /// asked what actually changed.
++        /// Reads until the server closes or the URL runs out. What a frame says is not logged:
++        /// that something arrived is the whole message, and the account is then asked what actually
++        /// changed.
+@@ -350,1 +344,0 @@
+-            var logged = 0;
+@@ -387,6 +380,0 @@
+-
+-                    if (text.Length > 0 && logged < LoggedFrames)
+-                    {
+-                        logged++;
+-                        Logger.Info("wallet stream: " + (text.Length > 200 ? text.Substring(0, 200) : text));
+-                    }
+
+diff --git a/Telegram/Services/Wallet/WalletService.cs b/Telegram/Services/Wallet/WalletService.cs
+@@ -552,3 +552,4 @@
+-                Logger.Info(string.Format("wallet key: account {0}, bound {1}, descriptor {2}",
+-                    wallet.PublicKey is { Length: > 0 } ? Convert.ToBase64String(wallet.PublicKey) : "none",
+-                    _boundKey is { Length: > 0 } ? Convert.ToBase64String(_boundKey) : "none",
++                Logger.Info(string.Format("wallet key: account {0}, bound {1}, same {2}, descriptor {3}",
++                    wallet.PublicKey is { Length: > 0 } ? "yes" : "none",
++                    _boundKey is { Length: > 0 } ? "yes" : "none",
++                    CanStillSign(wallet) ? "yes" : "no",
+@@ -3139,3 +3140,1 @@
+-            Logger.Warning(string.Format("wallet key rotated: chain {0}, bound {1}",
+-                Convert.ToBase64String(reported),
+-                Convert.ToBase64String(bound)));
++            Logger.Warning("wallet key rotated");
+@@ -4868,1 +4867,1 @@
+-        /// Public keys and addresses only - the phrase never goes near a log.
++        /// Only whether they match - neither the keys nor the phrase go near a log.
+@@ -4876,1 +4875,1 @@
+-                anchor = Convert.ToBase64String(WalletEngineMethods.RotationMnemonicPublicKey(string.Join(" ", words)));
++                anchor = SameKey(wallet.PublicKey, WalletEngineMethods.RotationMnemonicPublicKey(string.Join(" ", words)));
+@@ -4883,5 +4882,3 @@
+-            Logger.Error(string.Format("wallet bind mismatch: account {0} / {1}, derived {2} / {3}, anchor {4}",
+-                wallet.Address,
+-                wallet.PublicKey != null ? Convert.ToBase64String(wallet.PublicKey) : "none",
+-                descriptor.Address,
+-                descriptor.PublicKey != null ? Convert.ToBase64String(descriptor.PublicKey) : "none",
++            Logger.Error(string.Format("wallet bind mismatch: address {0}, key {1}, anchor {2}",
++                IsSameWallet(descriptor, wallet) ? "same" : "different",
++                SameKey(wallet.PublicKey, descriptor.PublicKey),
+@@ -4890,0 +4888,10 @@
++        private static string SameKey(byte[] account, byte[] derived)
++        {
++            if (account is not { Length: > 0 } || derived is not { Length: > 0 })
++            {
++                return "none";
++            }
++
++            return account.SequenceEqual(derived) ? "same" : "different";
++        }
++
+
+diff --git a/Telegram/ViewModels/Settings/SettingsProfileColorViewModel.cs b/Telegram/ViewModels/Settings/SettingsProfileColorViewModel.cs
+@@ -75,0 +76,1 @@
++            private readonly bool _hasColors;
+@@ -80,1 +81,1 @@
+-            public AvailableGiftsCollection(IClientService clientService, AvailableGift gift)
++            public AvailableGiftsCollection(IClientService clientService, AvailableGift gift, bool hasColors)
+@@ -83,0 +85,1 @@
++                _hasColors = hasColors;
+@@ -101,0 +104,6 @@
++                        // Not every gift of a collection that can set the name's colors has any.
++                        if (_hasColors && gift.Gift.Colors == null)
++                        {
++                            continue;
++                        }
++
+@@ -248,1 +256,1 @@
+-            Collections.Add(new AvailableGiftsCollection(ClientService, null));
++            Collections.Add(new AvailableGiftsCollection(ClientService, null, hasColors));
+@@ -264,1 +272,1 @@
+-                            Collections.Add(new AvailableGiftsCollection(ClientService, gift));
++                            Collections.Add(new AvailableGiftsCollection(ClientService, gift, hasColors));
+@@ -269,1 +277,1 @@
+-                        Collections.Add(new AvailableGiftsCollection(ClientService, gift));
++                        Collections.Add(new AvailableGiftsCollection(ClientService, gift, hasColors));
+
+diff --git a/Telegram/Views/Popups/ChooseChatsPopup.xaml.cs b/Telegram/Views/Popups/ChooseChatsPopup.xaml.cs
+@@ -17,0 +18,1 @@
++using Telegram.Controls.Gifts;
+@@ -132,0 +134,15 @@
++        public static readonly ChooseChatsOptions GiftRecipients = new()
++        {
++            AllowChannelChats = false,
++            AllowGroupChats = false,
++            AllowBotChats = false,
++            AllowUserChats = true,
++            AllowSecretChats = false,
++            AllowSelf = false,
++            CanPostMessages = false,
++            CanInviteUsers = false,
++            CanShareContact = false,
++            Mode = ChooseChatsMode.Chats,
++            ShowMessages = false
++        };
++
+@@ -1417,0 +1434,75 @@
++        /// <summary>
++        /// Picks the user to send a gift to, with today's birthdays and the frequent contacts ahead of the other chats,
++        /// and the current user first of all if <paramref name="allowSelf"/>.
++        /// </summary>
++        public static async Task<Chat> PickGiftRecipientAsync(IClientService clientService, INavigationService navigationService, string title, bool allowSelf = false)
++        {
++            var options = ChooseChatsOptions.GiftRecipients;
++            var listed = new HashSet<long>();
++
++            Chat self = null;
++            if (allowSelf)
++            {
++                self = await clientService.GetChatFromMessageSenderAsync(clientService.MyId);
++            }
++
++            var birthdays = new List<Chat>();
++            var today = DateTime.Now;
++
++            // TDLib's close birthdays span a few days around today.
++            foreach (var item in clientService.CloseBirthdayUsers)
++            {
++                if (item.Birthdate.Day != today.Day || item.Birthdate.Month != today.Month)
++                {
++                    continue;
++                }
++
++                var chat = await clientService.GetChatFromMessageSenderAsync(new MessageSenderUser(item.UserId));
++                if (chat != null && options.Allow(clientService, chat) && listed.Add(chat.Id))
++                {
++                    birthdays.Add(chat);
++                }
++            }
++
++            var frequent = new List<Chat>();
++
++            // The header is not virtualized, hence the low limit.
++            var response = await clientService.SendAsync(new GetTopChats(new TopChatCategoryUsers(), 10));
++            if (response is Td.Api.Chats chats)
++            {
++                foreach (var chat in clientService.GetChats(chats.ChatIds))
++                {
++                    if (options.Allow(clientService, chat) && listed.Add(chat.Id))
++                    {
++                        frequent.Add(chat);
++                    }
++                }
++            }
++
++            var popup = Create(navigationService, title);
++
++            if (self == null && listed.Count == 0)
++            {
++                return await popup.PickSingleAsync(navigationService, options);
++            }
++
++            var header = new GiftRecipientsView(clientService, self, birthdays, frequent);
++
++            popup.ViewModel.HeaderChatIds = listed;
++            popup.Header = header;
++
++            header.RecipientClick += popup.OnRecipientClick;
++            var selected = await popup.PickSingleAsync(navigationService, options);
++            header.RecipientClick -= popup.OnRecipientClick;
++
++            return selected;
++        }
++
++        private async Task<Chat> PickSingleAsync(INavigationService navigationService, ChooseChatsOptions options)
++        {
++            var confirm = await PickAsync(navigationService.XamlRoot, Array.Empty<long>(), options, ListViewSelectionMode.None);
++            return confirm == ModalPopupResult.Primary
++                ? ViewModel.SelectedItems.FirstOrDefault()
++                : null;
++        }
++
+@@ -2016,0 +2108,5 @@
++        private void OnRecipientClick(object sender, Chat chat)
++        {
++            ItemClick(chat, true);
++        }
++
+
+diff --git a/Telegram/Views/Premium/Popups/GiftPopup.xaml.cs b/Telegram/Views/Premium/Popups/GiftPopup.xaml.cs
+@@ -364,1 +364,16 @@
+-                if (await TransferGiftPopup.ConfirmTransferAsync(_clientService, _navigationService, receivedGift, _chat))
++                var chat = _chat;
++                if (chat == null && _receiverId is MessageSenderUser receiver)
++                {
++                    // There is no chat with a user until something creates one.
++                    var response = await _clientService.SendAsync(new CreatePrivateChat(receiver.UserId, false));
++                    if (response is Error error)
++                    {
++                        ToastPopup.ShowError(XamlRoot, error);
++                        return;
++                    }
++
++                    chat = response as Chat;
++                }
++
++                var confirmed = await TransferGiftPopup.ConfirmTransferAsync(_clientService, _navigationService, receivedGift, chat);
++                if (confirmed)
+@@ -367,1 +382,1 @@
+-                    await TransferGiftPopup.TransferAsync(_clientService, _navigationService, receivedGift, _chat);
++                    await TransferGiftPopup.TransferAsync(_clientService, _navigationService, receivedGift, chat);
+
+diff --git a/Telegram/Views/Stars/GiftMarketPage.xaml.cs b/Telegram/Views/Stars/GiftMarketPage.xaml.cs
+@@ -228,1 +228,1 @@
+-                var confirm = await ViewModel.ShowPopupAsync(new ReceivedGiftPopup(ViewModel.ClientService, ViewModel.NavigationService, receivedGift, gift.Gift.OwnerId, null));
++                var confirm = await ViewModel.ShowPopupAsync(new ReceivedGiftPopup(ViewModel.ClientService, ViewModel.NavigationService, receivedGift, gift.Gift.OwnerId, null, fromMarket: true));
+
+diff --git a/Telegram/Views/Stars/Popups/ReceivedGiftPopup.xaml.cs b/Telegram/Views/Stars/Popups/ReceivedGiftPopup.xaml.cs
+@@ -66,0 +67,5 @@
++        /// <summary>
++        /// Opened from the Gift Market: a gift on sale can be bought for someone else too.
++        /// </summary>
++        private readonly bool _fromMarket;
++
+@@ -114,1 +119,1 @@
+-        public ReceivedGiftPopup(IClientService clientService, INavigationService navigationService, ReceivedGift gift, MessageSender receiverId, MessageSender sendGiftTo, ProfileGiftsTabViewModel profile = null, bool fromMessage = false)
++        public ReceivedGiftPopup(IClientService clientService, INavigationService navigationService, ReceivedGift gift, MessageSender receiverId, MessageSender sendGiftTo, ProfileGiftsTabViewModel profile = null, bool fromMessage = false, bool fromMarket = false)
+@@ -119,0 +125,1 @@
++            _fromMarket = fromMarket;
+@@ -1091,0 +1098,5 @@
++
++            // A sale on Fragment only delivers to whoever pays for it.
++            CloseButtonText = _fromMarket && CanBuyResale(gift) && (!gift.UsesOnChainResale || gift.ResaleParameters.IsFixedOnChain)
++                ? Strings.GiftMarketSendAsGift
++                : string.Empty;
+@@ -1107,1 +1118,1 @@
+-        private string GetUpgradedPrimaryButtonText(UpgradedGift gift)
++        private bool CanBuyResale(UpgradedGift gift)
+@@ -1111,1 +1122,6 @@
+-            return gift.ResaleParameters != null && !_owned && _collectible == null && _walletTransaction == null
++            return gift.ResaleParameters != null && !_owned && _collectible == null && _walletTransaction == null;
++        }
++
++        private string GetUpgradedPrimaryButtonText(UpgradedGift gift)
++        {
++            return CanBuyResale(gift)
+@@ -1222,2 +1238,2 @@
+-            // The popup hides after the click unless cancelled. Branches that stay open cancel;
+-            // the resale purchase must not, because its confirmation queues behind this popup.
++            // The popup hides after the click unless cancelled, so branches that stay open cancel.
++            // Hiding with Primary runs this too: a purchase that went through lets it close.
+@@ -1226,1 +1242,1 @@
+-                args.Cancel = true;
++                args.Cancel = !_completed;
+@@ -1259,1 +1275,1 @@
+-            else if (_gift?.Gift is SentGiftUpgraded { Gift.ResaleParameters: not null } && !_owned && _collectible == null && _walletTransaction == null)
++            else if (_gift?.Gift is SentGiftUpgraded upgraded && CanBuyResale(upgraded.Gift))
+@@ -1261,1 +1277,2 @@
+-                BuyResale();
++                args.Cancel = true;
++                BuyResale(_sendGiftTo);
+@@ -2544,1 +2561,30 @@
+-        private async void BuyResale()
++        private void OnSendAsGiftClick(ModalPopup sender, ModalPopupButtonClickEventArgs args)
++        {
++            args.Cancel = true;
++
++            if (_submitted)
++            {
++                return;
++            }
++
++            _submitted = true;
++            SendAsGift();
++        }
++
++        private async void SendAsGift()
++        {
++            var chat = await ChooseChatsPopup.PickGiftRecipientAsync(_clientService, _navigationService, Strings.GiftMarketChooseRecipient);
++            if (chat != null)
++            {
++                var accepted = await TransferGiftPopup.CanReceiveUpgradedGiftsAsync(_clientService, _navigationService, chat);
++                if (accepted)
++                {
++                    BuyResale(chat.ToMessageSender());
++                    return;
++                }
++            }
++
++            _submitted = false;
++        }
++
++        private async void BuyResale(MessageSender receiverId)
+@@ -2557,1 +2603,1 @@
+-            if (_sendGiftTo != null && !_sendGiftTo.IsUser(_clientService.Options.MyId))
++            if (receiverId != null && !receiverId.IsUser(_clientService.Options.MyId))
+@@ -2559,1 +2605,1 @@
+-                chat = await _clientService.GetChatFromMessageSenderAsync(_sendGiftTo);
++                chat = await _clientService.GetChatFromMessageSenderAsync(receiverId);
+@@ -2561,1 +2607,1 @@
+-                var popup = new GiftMessagePopup(_clientService, upgraded.Gift, _sendGiftTo);
++                var popup = new GiftMessagePopup(_clientService, upgraded.Gift, receiverId);
+@@ -2574,1 +2620,1 @@
+-            var response = await TransferGiftPopup.BuyAsync(_clientService, _navigationService, upgraded.Gift, chat, _sendGiftTo ?? _clientService.MyId, text, isPrivate);
++            var response = await TransferGiftPopup.BuyAsync(_clientService, _navigationService, upgraded.Gift, chat, receiverId ?? _clientService.MyId, text, isPrivate);
+@@ -2584,0 +2631,2 @@
++
++                _completed = true;
+
+diff --git a/Telegram/Views/Wallet/WalletWindow.xaml.cs b/Telegram/Views/Wallet/WalletWindow.xaml.cs
+@@ -541,0 +542,6 @@
++            // There is no address to share until the wallet's state has arrived, or while there is no wallet.
++            if (string.IsNullOrEmpty(_wallet.State.Address))
++            {
++                return;
++            }
++
+

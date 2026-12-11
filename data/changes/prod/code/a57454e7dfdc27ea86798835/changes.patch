@@ -1,0 +1,1495 @@
+diff --git a/Telegram/ViewModels/Communities/CommunityEditViewModel.cs b/Telegram/ViewModels/Communities/CommunityEditViewModel.cs
+@@ -0,0 +1,232 @@
++//
++// Copyright (c) Fela Ameghino 2015-2026
++//
++// Distributed under the GNU General Public License v3.0. (See accompanying
++// file LICENSE or copy at https://www.gnu.org/licenses/gpl-3.0.txt)
++//
++
++using System.Runtime.CompilerServices;
++using Telegram.Collections;
++using Telegram.Controls;
++using Telegram.Services;
++using Telegram.Td.Api;
++using Telegram.Views.Communities;
++using Telegram.Views.Popups;
++
++namespace Telegram.ViewModels.Communities
++{
++    public partial class CommunityEditViewModel : CommunityViewModelBase
++    {
++        private readonly IProfilePhotoService _profilePhotoService;
++
++        private string _originalName = string.Empty;
++        private bool _originalCanMembersAddChats;
++
++        public CommunityEditViewModel(IClientService clientService, ISettingsService settingsService, IEventAggregator aggregator, IProfilePhotoService profilePhotoService)
++            : base(clientService, settingsService, aggregator)
++        {
++            _profilePhotoService = profilePhotoService;
++
++            Chats = new DiffObservableCollection<CommunityChat>(new CommunityChatDiffHandler());
++        }
++
++        public DiffObservableCollection<CommunityChat> Chats { get; }
++
++        private string _name = string.Empty;
++        public string Name
++        {
++            get => _name;
++            set => Invalidate(ref _name, value);
++        }
++
++        private bool _canMembersAddChats;
++
++        public bool CanMembersAddChats
++        {
++            get => _canMembersAddChats;
++            set
++            {
++                if (value)
++                {
++                    SetCanMembersAddChats(true);
++                }
++            }
++        }
++
++        public bool CanOnlyAdminsAddChats
++        {
++            get => !_canMembersAddChats;
++            set
++            {
++                if (value)
++                {
++                    SetCanMembersAddChats(false);
++                }
++            }
++        }
++
++        private void SetCanMembersAddChats(bool value)
++        {
++            if (Invalidate(ref _canMembersAddChats, value, nameof(CanMembersAddChats)))
++            {
++                RaisePropertyChanged(nameof(CanOnlyAdminsAddChats));
++            }
++        }
++
++        private bool HasNameChanged
++        {
++            get
++            {
++                var name = _name.Trim();
++                return name.Length > 0 && name != _originalName;
++            }
++        }
++
++        private bool HasPermissionsChanged => _canMembersAddChats != _originalCanMembersAddChats;
++
++        public bool HasChanged => HasNameChanged || HasPermissionsChanged;
++
++        private bool Invalidate<T>(ref T storage, T value, [CallerMemberName] string propertyName = null)
++        {
++            if (Set(ref storage, value, propertyName))
++            {
++                RaisePropertyChanged(nameof(HasChanged));
++                return true;
++            }
++
++            return false;
++        }
++
++        // Anything may update the community while the page is open, the photo being set from here
++        // included, and none of it is to undo what wasn't saved yet.
++        protected override void OnCommunityChanged(Community community)
++        {
++            var nameChanged = HasNameChanged;
++            var permissionsChanged = HasPermissionsChanged;
++
++            _originalName = community.Name;
++            _originalCanMembersAddChats = community.Permissions.CanEditChatList;
++
++            if (!nameChanged)
++            {
++                Name = _originalName;
++            }
++
++            if (!permissionsChanged)
++            {
++                SetCanMembersAddChats(_originalCanMembersAddChats);
++            }
++
++            RaisePropertyChanged(nameof(HasChanged));
++        }
++
++        protected override void OnFullInfoChanged(CommunityFullInfo fullInfo)
++        {
++            Chats.ReplaceDiff(fullInfo.Chats);
++        }
++
++        public async void Continue()
++        {
++            if (HasNameChanged)
++            {
++                var response = await ClientService.SendAsync(new SetCommunityName(CommunityId, _name.Trim()));
++                if (response is Error error)
++                {
++                    ShowToast(error);
++                    return;
++                }
++            }
++
++            if (HasPermissionsChanged)
++            {
++                var response = await ClientService.SendAsync(new SetCommunityPermissions(CommunityId, new CommunityPermissions(_canMembersAddChats)));
++                if (response is Error error)
++                {
++                    ShowToast(error);
++                    return;
++                }
++            }
++
++            NavigationService.GoBack();
++        }
++
++        public async void SetPhoto()
++        {
++            var photo = await _profilePhotoService.PreviewSetPhotoAsync(NavigationService);
++            if (photo != null)
++            {
++                UpdatePhoto(photo);
++            }
++        }
++
++        public async void CreatePhoto()
++        {
++            var photo = await _profilePhotoService.PreviewCreatePhotoAsync(NavigationService);
++            if (photo != null)
++            {
++                UpdatePhoto(photo);
++            }
++        }
++
++        public async void DeletePhoto()
++        {
++            var confirm = await ShowPopupAsync(Strings.AreYouSureDeletePhoto, Strings.AreYouSureDeletePhotoTitle, Strings.Delete, Strings.Cancel, destructive: true);
++            if (confirm == ModalPopupResult.Primary)
++            {
++                UpdatePhoto(null);
++            }
++        }
++
++        private async void UpdatePhoto(InputChatPhoto photo)
++        {
++            var response = await ClientService.SendAsync(new SetCommunityPhoto(CommunityId, photo));
++            if (response is Error error)
++            {
++                ShowToast(error);
++            }
++        }
++
++        public void OpenAdministrators()
++        {
++            NavigationService.Navigate(typeof(CommunityAdministratorsPage), CommunityId);
++        }
++
++        public void OpenBanned()
++        {
++            NavigationService.Navigate(typeof(CommunityBannedPage), CommunityId);
++        }
++
++        public async void Delete()
++        {
++            var confirm = await ShowPopupAsync(string.Format(Strings.CommunityDeleteAlert, Community.Name), Strings.CommunityDelete, Strings.Delete, Strings.Cancel, destructive: true);
++            if (confirm != ModalPopupResult.Primary)
++            {
++                return;
++            }
++
++            var response = await ClientService.SendAsync(new DeleteCommunity(CommunityId));
++            if (response is Error error)
++            {
++                ShowToast(error);
++            }
++            else
++            {
++                NavigationService.GoBack();
++            }
++        }
++    }
++
++    public partial class CommunityChatDiffHandler : IDiffHandler<CommunityChat>
++    {
++        public bool CompareItems(CommunityChat oldItem, CommunityChat newItem)
++        {
++            return oldItem?.ChatId == newItem?.ChatId;
++        }
++
++        public void UpdateItem(CommunityChat oldItem, CommunityChat newItem)
++        {
++            oldItem.CanViewHistory = newItem.CanViewHistory;
++            oldItem.IsHidden = newItem.IsHidden;
++        }
++    }
++}
+diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage.xaml.cs
+@@ -7,0 +8,1 @@
++using Microsoft.Graphics.Canvas.Geometry;
+@@ -14,0 +16,1 @@
++using Telegram.Composition;
+@@ -22,0 +25,1 @@
++using Windows.Devices.Input;
+@@ -23,0 +27,2 @@
++using Windows.System;
++using Windows.UI;
+@@ -24,0 +30,1 @@
++using Windows.UI.Composition.Interactions;
+@@ -37,1 +43,1 @@
+-    public sealed partial class NewsPage : HostedPage, IActivablePage
++    public sealed partial class NewsPage : HostedPage, ISearchablePage, IActivablePage
+@@ -77,1 +82,0 @@
+-        private readonly ThemeShadowEx _headerShadow;
+@@ -87,1 +91,0 @@
+-            _headerShadow = new ThemeShadowEx(HeaderShadow, Constants.BubbleElevation);
+@@ -121,0 +126,2 @@
++            AttachPinch();
++
+@@ -132,1 +138,1 @@
+-            UpdateIsland();
++            UpdateIslands();
+@@ -138,0 +145,3 @@
++        // Where the press that a click comes from was, null for one made with the keyboard.
++        private Point? _pressed;
++
+@@ -140,0 +150,2 @@
++            _pressed = e.GetCurrentPoint(this).Position;
++
+@@ -145,1 +156,1 @@
+-        // The settings only change on another page, so reading them as this one loads is enough.
++        // The setting only changes on another page, so reading it as this one loads is enough.
+@@ -147,2 +157,0 @@
+-        private bool _islandDocked;
+-        private bool _islandAdaptive;
+@@ -150,5 +159,3 @@
+-        // The chat header's rules: the composer's radius, a gap of 8 around the island and 4 to
+-        // what is under it, the messages' column with adaptive width. Docked, or at 0, it is a flat
+-        // bar across the page with a line under it, no gaps and no shadow, and only its buttons
+-        // keep the radius.
+-        private void UpdateIsland()
++        // The floating buttons take the composer's radius, with their accent fill inset 4 from their
++        // edges. New posts is 36 tall, and Save 48.
++        private void UpdateIslands()
+@@ -157,4 +164,1 @@
+-            var adaptive = AppSettings.IsAdaptiveWideEnabled;
+-            var merged = radius == 0 || AppSettings.IsDockedLayoutEnabled;
+-
+-            if (radius == _islandRadius && merged == _islandDocked && adaptive == _islandAdaptive)
++            if (radius == _islandRadius)
+@@ -166,24 +170,1 @@
+-            _islandDocked = merged;
+-            _islandAdaptive = adaptive;
+-
+-            var surface = merged ? 0 : radius;
+-            var margin = merged ? 0 : 8;
+-            var spacing = merged ? 0 : 4;
+-
+-            // The search field is 32 tall, 8 in from the island's edge.
+-            var field = Math.Max(4, radius - 8);
+-
+-            Header.Margin = new Thickness(margin, margin, margin, 0);
+-            Header.MaxWidth = adaptive && !merged ? 1024 - 2 * margin : double.PositiveInfinity;
+-            HeaderCard.CornerRadius = new CornerRadius(surface);
+-            HeaderCard.BorderThickness = merged ? new Thickness(0, 0, 0, 1) : new Thickness();
+-            HeaderShadow.RadiusX = HeaderShadow.RadiusY = surface;
+-            _headerShadow.IsVisible = !merged;
+-            _headerShadow.Invalidate();
+-
+-            BackButton.CornerRadius = LayoutButton.CornerRadius = new CornerRadius(Math.Max(4, radius - 4));
+-            SearchField.CornerRadius = new CornerRadius(field);
+-            ReloadButton.CornerRadius = new CornerRadius(Math.Max(4, field - 2));
+-
+-            // Floating whatever the layout, with their accent fill inset 4 from their edges. New
+-            // posts is 36 tall, and Save as tall as the header.
++
+@@ -200,0 +182,75 @@
++        }
++
++        #region Header
++
++        // The same as the chat list's: the rows scroll on under the header, fading into the window's
++        // backdrop. Mica cannot be sampled, so the list is clipped at its top and what it renders
++        // above is drawn again, faded, around the tabs and the field: they are only a light tint,
++        // and the rows would show through.
++        private const float HeaderCardRadius = 20;
++
++        private SpriteVisual _scrim;
++        private CompositionVisualSurface _scrimSurface;
++        private CompositionLinearGradientBrush _scrimMask;
++        private CompositionGeometricClip _scrimClip;
++
++        private Vector2 _scrimSize;
++        private Vector4 _scrimTabs;
++        private Vector4 _scrimSearch;
++
++        private bool _scrimScheduled;
++
++        private void CreateScrim()
++        {
++            var source = ElementComposition.GetElementVisual(ListRoot);
++            var compositor = source.Compositor;
++
++            // On the parent: a clip on the source would be in the copy as well, as its slides and
++            // pinches, on its children, have to be.
++            ElementComposition.GetElementVisual(ListHost).Clip = compositor.CreateInsetClip();
++
++            _scrimSurface = compositor.CreateVisualSurface();
++            _scrimSurface.SourceVisual = source;
++
++            var rows = compositor.CreateSurfaceBrush(_scrimSurface);
++            rows.Stretch = CompositionStretch.Fill;
++
++            _scrimMask = compositor.CreateLinearGradientBrush();
++            _scrimMask.MappingMode = CompositionMappingMode.Absolute;
++            _scrimMask.ColorStops.Add(compositor.CreateColorGradientStop(0, Color.FromArgb(255, 255, 255, 255)));
++            _scrimMask.ColorStops.Add(compositor.CreateColorGradientStop(1 / 3f, Color.FromArgb(160, 255, 255, 255)));
++            _scrimMask.ColorStops.Add(compositor.CreateColorGradientStop(2 / 3f, Color.FromArgb(49, 255, 255, 255)));
++            _scrimMask.ColorStops.Add(compositor.CreateColorGradientStop(1, Color.FromArgb(24, 255, 255, 255)));
++
++            var brush = compositor.CreateMaskBrush();
++            brush.Source = rows;
++            brush.Mask = _scrimMask;
++
++            _scrimClip = compositor.CreateGeometricClip();
++
++            _scrim = compositor.CreateSpriteVisual();
++            _scrim.Brush = brush;
++
++            ElementCompositionPreview.SetElementChildVisual(HeaderScrim, _scrim);
++        }
++
++        private void UpdateScrim()
++        {
++            var size = new Vector2(ListHost.ActualSize.X, ListHost.ActualOffset.Y);
++            if (size.X <= 0 || size.Y <= 0)
++            {
++                return;
++            }
++
++            if (_scrim == null)
++            {
++                CreateScrim();
++            }
++
++            if (size != _scrimSize)
++            {
++                _scrimSize = size;
++
++                _scrim.Size = size;
++                _scrimSurface.SourceOffset = new Vector2(0, -size.Y);
++                _scrimSurface.SourceSize = size;
+@@ -202,1 +258,22 @@
+-            ScrollingHost.Margin = new Thickness(0, spacing, 0, 0);
++                _scrimMask.StartPoint = new Vector2(0, size.Y);
++                _scrimMask.EndPoint = Vector2.Zero;
++            }
++
++            var tabs = GetScrimHole(NavigationRoot);
++            var search = GetScrimHole(SearchRoot);
++
++            if (tabs != _scrimTabs || search != _scrimSearch || _scrim.Clip == null)
++            {
++                _scrimTabs = tabs;
++                _scrimSearch = search;
++
++                // Large enough for any size the copy takes.
++                using var outer = CanvasGeometry.CreateRectangle(null, 0, 0, 16384, 16384);
++                using var inner = CanvasGeometry.CreateRoundedRectangle(null, tabs.X, tabs.Y, tabs.Z, tabs.W, HeaderCardRadius, HeaderCardRadius);
++                using var combined = outer.CombineWith(inner, Matrix3x2.Identity, CanvasGeometryCombine.Exclude);
++                using var inner2 = CanvasGeometry.CreateRoundedRectangle(null, search.X, search.Y, search.Z, search.W, HeaderCardRadius, HeaderCardRadius);
++                using var combined2 = combined.CombineWith(inner2, Matrix3x2.Identity, CanvasGeometryCombine.Exclude);
++
++                _scrimClip.Geometry = _scrim.Compositor.CreatePathGeometry(new CompositionPath(combined2));
++                _scrim.Clip = _scrimClip;
++            }
+@@ -204,0 +282,135 @@
++        // Its position and size, which is none while it is hidden.
++        private Vector4 GetScrimHole(FrameworkElement element)
++        {
++            if (element.Visibility == Visibility.Collapsed)
++            {
++                return Vector4.Zero;
++            }
++
++            var origin = element.TransformToVector2(HeaderScrim);
++            var size = element.ActualSize;
++
++            return new Vector4(origin.X, origin.Y, size.X, size.Y);
++        }
++
++        private void Header_SizeChanged(object sender, SizeChangedEventArgs e)
++        {
++            UpdateScrim();
++        }
++
++        // After the layout pass that brings the field or the tabs back.
++        private void ScheduleScrim()
++        {
++            if (_scrimScheduled)
++            {
++                return;
++            }
++
++            _scrimScheduled = true;
++            HeaderContent.LayoutUpdated += OnHeaderLayoutUpdated;
++        }
++
++        private void OnHeaderLayoutUpdated(object sender, object e)
++        {
++            _scrimScheduled = false;
++            HeaderContent.LayoutUpdated -= OnHeaderLayoutUpdated;
++
++            // Raised for any layout of the window, the page in it or not.
++            if (IsLoaded)
++            {
++                UpdateScrim();
++            }
++        }
++
++        #endregion
++
++        #region Search
++
++        // Narrower than this the header has no room for the field beside the tabs: it is a button
++        // until it is opened, and then takes the tabs' place.
++        private const double SearchMinWidth = 480;
++        private const double SearchWidth = 240;
++
++        private bool _searchNarrow;
++        private bool _searchOpen;
++
++        private void HeaderContent_SizeChanged(object sender, SizeChangedEventArgs e)
++        {
++            var narrow = e.NewSize.Width < SearchMinWidth;
++            if (narrow != _searchNarrow)
++            {
++                _searchNarrow = narrow;
++                _searchOpen = false;
++
++                UpdateSearchField();
++            }
++
++            UpdateScrim();
++        }
++
++        private void UpdateSearchField()
++        {
++            var text = SearchField.Text.Length > 0;
++            var open = !_searchNarrow || _searchOpen || text;
++
++            SearchRoot.Width = _searchNarrow ? double.NaN : SearchWidth;
++            SearchRoot.HorizontalAlignment = _searchNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
++            SearchRoot.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
++
++            var closable = _searchNarrow || text;
++            SearchClose.Visibility = closable ? Visibility.Visible : Visibility.Collapsed;
++            ReloadButton.Visibility = closable ? Visibility.Collapsed : Visibility.Visible;
++            SearchButtons.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
++            NavigationRoot.Visibility = _searchNarrow && open ? Visibility.Collapsed : Visibility.Visible;
++
++            ScheduleScrim();
++        }
++
++        public void Search()
++        {
++            _searchOpen = _searchNarrow;
++            UpdateSearchField();
++
++            SearchField.Focus(FocusState.Keyboard);
++        }
++
++        private void CloseSearch()
++        {
++            SearchField.Text = string.Empty;
++
++            // Before the field goes, which would send the focus anywhere.
++            if (_searchNarrow)
++            {
++                SearchButtons.Visibility = Visibility.Visible;
++                SearchButton.Focus(FocusState.Programmatic);
++            }
++            else
++            {
++                SearchField.Focus(FocusState.Programmatic);
++            }
++
++            _searchOpen = false;
++            UpdateSearchField();
++        }
++
++        private void Search_Click(object sender, RoutedEventArgs e)
++        {
++            Search();
++        }
++
++        private void SearchClose_Click(object sender, RoutedEventArgs e)
++        {
++            CloseSearch();
++        }
++
++        private void SearchField_KeyDown(object sender, KeyRoutedEventArgs e)
++        {
++            if (e.Key == VirtualKey.Escape && SearchClose.Visibility == Visibility.Visible)
++            {
++                e.Handled = true;
++                CloseSearch();
++            }
++        }
++
++        #endregion
++
+@@ -240,0 +453,6 @@
++            DetachPinch();
++
++            if (EndSwitch() && ViewModel != null)
++            {
++                UpdateRealizedCells();
++            }
+@@ -711,1 +929,37 @@
+-            if (e.ClickedItem is NewsFeedEntry { IsSponsored: true } ad)
++            if (e.ClickedItem is not NewsFeedEntry { IsInterests: false } entry)
++            {
++                return;
++            }
++
++            var cell = GetCell(entry);
++
++            if (cell != null && cell.HandleClick())
++            {
++                return;
++            }
++
++            if (entry.IsSponsored)
++            {
++                ViewModel.OpenAd(entry, false);
++            }
++            // A cut post shows the rest of itself when its text is clicked, before it opens.
++            else if (cell == null || !IsTextPressed(cell) || !cell.ShowMore())
++            {
++                ViewModel.Open(entry);
++            }
++        }
++
++        private bool IsTextPressed(NewsMessageCell cell)
++        {
++            return _pressed is not Point point || cell.IsTextAt(this, point);
++        }
++
++        private NewsMessageCell GetCell(NewsFeedEntry entry)
++        {
++            return (ScrollingHost.ContainerFromItem(entry) as SelectorItem)?.ContentTemplateRoot as NewsMessageCell;
++        }
++
++        // The one row with text selected, as a selection anywhere clears any other.
++        private bool TryCopySelection()
++        {
++            if (ScrollingHost.ItemsPanelRoot is not ItemsStackPanel panel || panel.FirstCacheIndex < 0)
+@@ -713,1 +967,1 @@
+-                ViewModel.OpenAd(ad, false);
++                return false;
+@@ -715,1 +969,2 @@
+-            else if (e.ClickedItem is NewsFeedEntry { IsInterests: false } entry)
++
++            for (int i = panel.FirstCacheIndex; i <= panel.LastCacheIndex; i++)
+@@ -717,2 +972,1 @@
+-                // A cut post shows the rest of itself before it opens.
+-                if (ScrollingHost.ContainerFromItem(entry) is SelectorItem { ContentTemplateRoot: NewsMessageCell cell } && cell.ShowMore())
++                if (ScrollingHost.ContainerFromIndex(i) is SelectorItem { ContentTemplateRoot: NewsMessageCell { HasSelection: true } cell })
+@@ -720,1 +974,2 @@
+-                    return;
++                    cell.CopySelection();
++                    return true;
+@@ -722,2 +976,0 @@
+-
+-                ViewModel.Open(entry);
+@@ -724,0 +978,2 @@
++
++            return false;
+@@ -741,0 +997,6 @@
++            if (GetCell(entry) is NewsMessageCell { HasSelection: true } cell)
++            {
++                flyout.CreateFlyoutItem(cell.CopySelection, Strings.Copy, Icons.Copy, VirtualKey.C, VirtualKeyModifiers.Control);
++                flyout.CreateFlyoutSeparator();
++            }
++
+@@ -1114,0 +1376,2 @@
++            _pressed = null;
++
+@@ -1115,0 +1379,5 @@
++
++            if (e.Key == VirtualKey.C && WindowContext.KeyModifiers(VirtualKeyModifiers.Control) && TryCopySelection())
++            {
++                e.Handled = true;
++            }
+@@ -1347,0 +1616,5 @@
++            SlideToTab(tab);
++        }
++
++        private void SelectTab(NewsFeedTab tab)
++        {
+@@ -1363,0 +1637,136 @@
++        #region Slide
++
++        // The gap between the list that leaves and the one that comes in.
++        private const float SlideSpacing = 72;
++
++        private SpriteVisual _ghost;
++        private CompositionBrush _ghostBrush;
++        private CompositionScopedBatch _slideBatch;
++
++        private bool _sliding;
++
++        /// <summary>
++        /// Switches tab with the old list, as a frozen copy, and the new one moving sideways
++        /// together. The copy is only taken once a frame has been rendered: until then the list
++        /// stays as it is.
++        /// </summary>
++        private void SlideToTab(NewsFeedTab tab)
++        {
++            // The frame under way brings the tab that is selected by then.
++            if (_sliding)
++            {
++                return;
++            }
++
++            var size = ListContent.ActualSize;
++            if (size.X < 1 || size.Y < 1 || ViewModel.IsSearching || _scrollViewer == null || !PowerSavingPolicy.AreSmoothTransitionsEnabled)
++            {
++                SelectTab(tab);
++                return;
++            }
++
++            // The rows render under the header too.
++            var top = ListHost.ActualOffset.Y;
++
++            _sliding = true;
++            _ghostBrush = BootStrapper.Current.Compositor.CreateRedirectBrush(ListContent, new Vector2(0, -top), new Vector2(size.X, size.Y + top), true);
++
++            VisualUtilities.QueueCallbackForCompositionRendered(OnGhostRendered);
++        }
++
++        private void OnGhostRendered()
++        {
++            _sliding = false;
++
++            var brush = _ghostBrush;
++            _ghostBrush = null;
++
++            var tab = (NewsFeedTab)Navigation.SelectedIndex;
++            if (ViewModel == null || tab < 0 || tab == ViewModel.SelectedTab)
++            {
++                ReleaseGhost(brush);
++                return;
++            }
++
++            var searching = ViewModel.IsSearching;
++            var next = tab > ViewModel.SelectedTab;
++
++            SelectTab(tab);
++
++            if (searching || _scrollViewer == null)
++            {
++                ReleaseGhost(brush);
++                return;
++            }
++
++            var size = ListContent.ActualSize;
++            var top = ListHost.ActualOffset.Y;
++
++            var visual = ElementComposition.GetElementVisual(ListContent);
++            var compositor = visual.Compositor;
++
++            if (_ghost == null)
++            {
++                _ghost = compositor.CreateSpriteVisual();
++
++                ElementCompositionPreview.SetElementChildVisual(Ghost, _ghost);
++                ElementCompositionPreview.SetIsTranslationEnabled(ListContent, true);
++            }
++
++            ReleaseGhost(_ghost.Brush);
++
++            _ghost.Brush = brush;
++            _ghost.Size = new Vector2(size.X, size.Y + top);
++
++            var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
++
++            var slideIn = compositor.CreateScalarKeyFrameAnimation();
++            slideIn.InsertKeyFrame(0, next ? size.X + SlideSpacing : -size.X - SlideSpacing);
++            slideIn.InsertKeyFrame(1, 0);
++            slideIn.Duration = Constants.SoftAnimation;
++
++            var slideOut = compositor.CreateVector3KeyFrameAnimation();
++            slideOut.InsertKeyFrame(0, new Vector3(0, -top, 0));
++            slideOut.InsertKeyFrame(1, new Vector3(next ? -size.X - SlideSpacing : size.X + SlideSpacing, -top, 0));
++            slideOut.Duration = Constants.SoftAnimation;
++
++            visual.StartAnimation("Translation.X", slideIn);
++            _ghost.StartAnimation("Offset", slideOut);
++
++            batch.End();
++            batch.Completed += OnSlideCompleted;
++
++            _slideBatch = batch;
++        }
++
++        private void OnSlideCompleted(object sender, CompositionBatchCompletedEventArgs args)
++        {
++            if (sender is CompositionScopedBatch batch)
++            {
++                batch.Completed -= OnSlideCompleted;
++            }
++
++            if (sender == _slideBatch)
++            {
++                _slideBatch = null;
++
++                var brush = _ghost.Brush;
++                _ghost.Brush = null;
++
++                ReleaseGhost(brush);
++            }
++        }
++
++        // The copy is a texture as large as the list.
++        private static void ReleaseGhost(CompositionBrush brush)
++        {
++            if (brush is CompositionSurfaceBrush { Surface: CompositionVisualSurface surface })
++            {
++                surface.Dispose();
++            }
++
++            brush?.Dispose();
++        }
++
++        #endregion
++
+@@ -1372,0 +1782,1 @@
++            UpdateSearchField();
+@@ -1413,0 +1824,6 @@
++        private void Reload_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
++        {
++            args.Handled = true;
++            ViewModel.Reload();
++        }
++
+@@ -1415,0 +1832,10 @@
++            SetLayout(ViewModel.Layout == NewsLayout.Compact ? NewsLayout.Expanded : NewsLayout.Compact);
++        }
++
++        private void SetLayout(NewsLayout layout)
++        {
++            if (ViewModel.Layout == layout)
++            {
++                return;
++            }
++
+@@ -1417,1 +1843,1 @@
+-            SwitchLayout(ViewModel.Layout == NewsLayout.Compact ? NewsLayout.Expanded : NewsLayout.Compact);
++            SwitchLayout(layout);
+@@ -1420,0 +1847,157 @@
++        #region Pinch
++
++        // A pinch out to this scale, or in to its inverse, switches the layout. The list follows the
++        // fingers that far, and gives at most this much more of it past that.
++        private const float PinchScale = 1.25f;
++        private const float PinchOvershoot = 0.0625f;
++
++        // Once it has switched, a pinch has to come back to this share of the way before it can
++        // again, so that one held there does not flicker between the layouts.
++        private const double PinchRearm = 0.5;
++
++        private InteractionTracker _pinchTracker;
++        private WeakInteractionTrackerOwner _pinchOwner;
++        private VisualInteractionSource _pinchSource;
++        private PointerEventHandler _pinchPressed;
++
++        private ExpressionAnimation _pinchAnimation;
++
++        private bool _pinching;
++        private bool _pinchArmed;
++
++        private void AttachPinch()
++        {
++            if (_pinchTracker == null)
++            {
++                var compositor = BootStrapper.Current.Compositor;
++
++                // Not the content, which the pinch scales.
++                var hitTest = compositor.CreateSpriteVisual();
++                hitTest.Brush = compositor.CreateColorBrush(Colors.Transparent);
++                hitTest.RelativeSizeAdjustment = Vector2.One;
++
++                ElementCompositionPreview.SetElementChildVisual(ListRoot, hitTest);
++
++                _pinchSource = VisualInteractionSource.Create(hitTest);
++                _pinchSource.ManipulationRedirectionMode = VisualInteractionSourceRedirectionMode.CapableTouchpadOnly;
++                _pinchSource.ScaleSourceMode = InteractionSourceMode.EnabledWithInertia;
++                _pinchSource.ScaleChainingMode = InteractionChainingMode.Never;
++
++                _pinchOwner = new WeakInteractionTrackerOwner();
++
++                _pinchTracker = InteractionTracker.CreateWithOwner(compositor, _pinchOwner);
++                _pinchTracker.InteractionSources.Add(_pinchSource);
++
++                _pinchTracker.MinScale = 0.1f;
++                _pinchTracker.MaxScale = 10;
++
++                var neutral = InteractionTrackerInertiaRestingValue.Create(compositor);
++                neutral.Condition = compositor.CreateExpressionAnimation("true");
++                neutral.RestingValue = compositor.CreateExpressionAnimation("1");
++
++                // A List, not an array, which NativeAOT cannot marshal.
++                _pinchTracker.ConfigureScaleInertiaModifiers(new List<InteractionTrackerInertiaModifier> { neutral });
++
++                _pinchAnimation = compositor.CreateExpressionAnimation("tracker.Scale > limit ? limit * (1 + give * (tracker.Scale - limit) / (tracker.Scale + limit * (limit - 2))) : tracker.Scale * limit < 1 ? 1 / (limit * (1 + give * (1 / tracker.Scale - limit) / (1 / tracker.Scale + limit * (limit - 2)))) : tracker.Scale");
++                _pinchAnimation.SetReferenceParameter("tracker", _pinchTracker);
++                _pinchAnimation.SetScalarParameter("limit", PinchScale);
++                _pinchAnimation.SetScalarParameter("give", PinchOvershoot);
++            }
++
++            _pinchOwner.InteractingStateEntered += OnPinchInteractingStateEntered;
++            _pinchOwner.InertiaStateEntered += OnPinchInertiaStateEntered;
++            _pinchOwner.IdleStateEntered += OnPinchIdleStateEntered;
++            _pinchOwner.ValuesChanged += OnPinchValuesChanged;
++
++            ListRoot.AddHandler(PointerPressedEvent, _pinchPressed ??= new PointerEventHandler(OnPinchPointerPressed), true);
++        }
++
++        private void DetachPinch()
++        {
++            if (_pinchTracker == null)
++            {
++                return;
++            }
++
++            _pinchOwner.InteractingStateEntered -= OnPinchInteractingStateEntered;
++            _pinchOwner.InertiaStateEntered -= OnPinchInertiaStateEntered;
++            _pinchOwner.IdleStateEntered -= OnPinchIdleStateEntered;
++            _pinchOwner.ValuesChanged -= OnPinchValuesChanged;
++
++            ListRoot.RemoveHandler(PointerPressedEvent, _pinchPressed);
++
++            EndPinch();
++        }
++
++        // The touchpad reaches the tracker on its own.
++        private void OnPinchPointerPressed(object sender, PointerRoutedEventArgs e)
++        {
++            if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse)
++            {
++                try
++                {
++                    _pinchSource.TryRedirectForManipulation(e.GetCurrentPoint(ListRoot));
++                }
++                catch { }
++            }
++        }
++
++        private void OnPinchInteractingStateEntered(InteractionTracker sender, InteractionTrackerInteractingStateEnteredArgs args)
++        {
++            _pinching = true;
++            _pinchArmed = true;
++
++            ViewModel?.Reads.OnInput();
++
++            var size = ListContent.ActualSize;
++
++            var visual = ElementComposition.GetElementVisual(ListContent);
++            visual.CenterPoint = new Vector3(size.X / 2, size.Y / 2, 0);
++            visual.StartAnimation("Scale.X", _pinchAnimation);
++            visual.StartAnimation("Scale.Y", _pinchAnimation);
++        }
++
++        private void OnPinchInertiaStateEntered(InteractionTracker sender, InteractionTrackerInertiaStateEnteredArgs args)
++        {
++            _pinching = false;
++        }
++
++        private void OnPinchIdleStateEntered(InteractionTracker sender, InteractionTrackerIdleStateEnteredArgs args)
++        {
++            EndPinch();
++        }
++
++        private void EndPinch()
++        {
++            _pinching = false;
++
++            var visual = ElementComposition.GetElementVisual(ListContent);
++            visual.StopAnimation("Scale.X");
++            visual.StopAnimation("Scale.Y");
++            visual.Scale = Vector3.One;
++        }
++
++        // Out expands and in compacts: a pinch toward the layout shown only scales the list.
++        private void OnPinchValuesChanged(InteractionTracker sender, InteractionTrackerValuesChangedArgs args)
++        {
++            if (!_pinching || ViewModel == null || _scrollViewer == null)
++            {
++                return;
++            }
++
++            // As far out as in, in the ratio between the fingers.
++            var progress = Math.Log(args.Scale) / Math.Log(PinchScale);
++
++            if (!_pinchArmed)
++            {
++                _pinchArmed = Math.Abs(progress) <= PinchRearm;
++            }
++            else if (Math.Abs(progress) >= 1)
++            {
++                _pinchArmed = false;
++                SetLayout(progress > 0 ? NewsLayout.Expanded : NewsLayout.Compact);
++            }
++        }
++
++        #endregion
++
+@@ -1436,3 +2019,26 @@
+-        // Every realized row is captured where it is, the new layout is applied and arranged at once,
+-        // and each row then moves from its old place to its new one. The top row keeps its place on
+-        // screen, so it is the one the rest move around.
++        // The rows realized before a switch, in order, and where they were in the viewport.
++        private struct SwitchRow
++        {
++            public SelectorItem Container;
++            public NewsFeedEntry Entry;
++
++            // Null for the interests block, which looks the same in both layouts.
++            public NewsMessageCell Cell;
++
++            public double Top;
++            public double Height;
++        }
++
++        private readonly List<SwitchRow> _switchRows = new();
++        private CompositionScopedBatch _switchBatch;
++
++        // Between two rows, from their margins.
++        private const double SwitchRowSpacing = 4;
++
++        // Rows go on being seen this far above the viewport, under the header.
++        private const double SwitchOverscan = 128;
++
++        // Only the rows on screen in the new layout are rebuilt, as each is costly: the list keeps
++        // many more realized, and those slide along in the old one, out of sight, and are let go of
++        // at the end. The new layout is arranged at once, and each row then goes from its old place
++        // and height to its new ones, so that they stay one after the other all along.
+@@ -1441,1 +2047,6 @@
+-            if (ScrollingHost.ItemsPanelRoot is not ItemsStackPanel panel || _scrollViewer == null)
++            if (EndSwitch())
++            {
++                ScrollingHost.UpdateLayout();
++            }
++
++            if (ScrollingHost.ItemsPanelRoot is not ItemsStackPanel panel || _scrollViewer == null || panel.FirstCacheIndex < 0)
+@@ -1449,1 +2060,3 @@
+-            var center = _scrollViewer.ViewportHeight / 2;
++            var viewport = _scrollViewer.ViewportHeight;
++
++            var anchor = CaptureRows(panel, offset, viewport);
+@@ -1451,3 +2064,6 @@
+-            // The row under the middle of the viewport stays where it is: it is the one being
+-            // read, where the first visible row is often mostly scrolled away.
+-            SelectorItem anchor = null;
++            // What follows the last row only moves along with it.
++            var caughtUpTop = CaughtUp.Visibility == Visibility.Visible
++                ? CaughtUp.TransformToPoint(panel).Y - offset
++                : 0;
++
++            ViewModel.Layout = layout;
+@@ -1455,1 +2071,1 @@
+-            foreach (var child in panel.Children)
++            if (anchor < 0)
+@@ -1457,1 +2073,55 @@
+-                if (child is SelectorItem container && container.ContentTemplateRoot is NewsMessageCell cell)
++                UpdateRealizedCells();
++                return;
++            }
++
++            var anchorTop = UpdateRows(panel, anchor, offset < 1, viewport);
++
++            panel.InvalidateMeasure();
++            ScrollingHost.UpdateLayout();
++
++            offset = HoldAnchor(_switchRows[anchor], anchorTop, _scrollViewer.VerticalOffset);
++
++            // A list resting at either end can't hold the anchor where it was asked to, and other
++            // rows are on screen then.
++            if (UpdateStaleRows(offset, viewport))
++            {
++                ScrollingHost.UpdateLayout();
++                offset = HoldAnchor(_switchRows[anchor], anchorTop, offset);
++            }
++
++            var batch = ElementComposition.GetElementVisual(panel).Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
++
++            AnimateRows(panel, offset, viewport);
++
++            if (CaughtUp.Visibility == Visibility.Visible)
++            {
++                AnimateMove(CaughtUp, caughtUpTop - (CaughtUp.TransformToPoint(panel).Y - offset));
++            }
++
++            _switchRows.Clear();
++
++            _switchBatch = batch;
++            _switchBatch.Completed += OnSwitchCompleted;
++            batch.End();
++
++            // Some of the containers were given more padding to animate with.
++            ScrollingHost.UpdateLayout();
++        }
++
++        // Returns the index of the row the rest move around: the one in the middle of the viewport,
++        // being the one read, or the first of a list resting at its top.
++        private int CaptureRows(ItemsStackPanel panel, double offset, double viewport)
++        {
++            var anchor = -1;
++            var line = offset < 1 ? 0 : viewport / 2;
++
++            _switchRows.Clear();
++
++            for (int i = panel.FirstCacheIndex; i <= panel.LastCacheIndex; i++)
++            {
++                if (ScrollingHost.ContainerFromIndex(i) is not SelectorItem container || ScrollingHost.ItemFromContainer(container) is not NewsFeedEntry entry)
++                {
++                    continue;
++                }
++
++                var row = new SwitchRow
+@@ -1459,2 +2129,11 @@
+-                    var top = container.ActualOffset.Y - offset;
+-                    cell.CaptureLayout(top);
++                    Container = container,
++                    Entry = entry,
++                    Cell = container.ContentTemplateRoot as NewsMessageCell,
++                    Top = container.ActualOffset.Y - offset,
++                    Height = container.ActualSize.Y
++                };
++
++                if (IsSwitchVisible(row.Top, row.Height, viewport))
++                {
++                    row.Cell?.CaptureLayout();
++                }
+@@ -1462,4 +2141,3 @@
+-                    if (top <= center && top + container.ActualSize.Y > center)
+-                    {
+-                        anchor = container;
+-                    }
++                if (anchor == -1 && row.Top + row.Height > line)
++                {
++                    anchor = _switchRows.Count;
+@@ -1466,0 +2145,2 @@
++
++                _switchRows.Add(row);
+@@ -1469,1 +2149,16 @@
+-            if (anchor == null && panel.FirstVisibleIndex >= 0)
++            return anchor == -1 ? _switchRows.Count - 1 : anchor;
++        }
++
++        // Rebuilds the anchor, and as many rows either side of it as fill the viewport. Returns where
++        // the anchor's top goes.
++        private double UpdateRows(ItemsStackPanel panel, int anchor, bool atTop, double viewport)
++        {
++            var width = panel.ActualSize.X;
++
++            var row = _switchRows[anchor];
++            var height = UpdateRow(row, width);
++            var top = row.Top;
++
++            // Its middle stays in place, as long as the whole of it is on screen. The top of one too
++            // tall for that is what is seen of it.
++            if (!atTop && Math.Abs(height - row.Height) >= 0.5)
+@@ -1471,1 +2166,3 @@
+-                anchor = ScrollingHost.ContainerFromIndex(panel.FirstVisibleIndex) as SelectorItem;
++                top = height > viewport
++                    ? 0
++                    : Math.Clamp(top + (row.Height - height) / 2, 0, viewport - height);
+@@ -1474,3 +2171,1 @@
+-            var anchorTop = anchor != null
+-                ? anchor.ActualOffset.Y - offset
+-                : 0;
++            var y = top + height + SwitchRowSpacing;
+@@ -1478,2 +2173,25 @@
+-            ViewModel.Layout = layout;
+-            UpdateRealizedCells();
++            for (int i = anchor + 1; i < _switchRows.Count && y < viewport; i++)
++            {
++                y += UpdateRow(_switchRows[i], width) + SwitchRowSpacing;
++            }
++
++            y = top - SwitchRowSpacing;
++
++            for (int i = anchor - 1; i >= 0 && y > -SwitchOverscan; i--)
++            {
++                y -= UpdateRow(_switchRows[i], width) + SwitchRowSpacing;
++            }
++
++            return top;
++        }
++
++        // Returns the row's height in the new layout.
++        private double UpdateRow(SwitchRow row, float width)
++        {
++            if (row.Cell == null)
++            {
++                return row.Height;
++            }
++
++            row.Cell.UpdateEntry(ViewModel, row.Entry, ViewModel.Layout);
++            row.Container.Measure(new Size(width, float.PositiveInfinity));
+@@ -1480,0 +2199,19 @@
++            return Math.Max(0, row.Container.DesiredSize.Height - SwitchRowSpacing);
++        }
++
++        // Returns the offset the list is going to be at: the scroll viewer reports it only once the
++        // change has gone through, while the rows are placed against it at once.
++        private double HoldAnchor(SwitchRow row, double top, double offset)
++        {
++            if (ScrollingHost.ItemFromContainer(row.Container) != row.Entry)
++            {
++                return offset;
++            }
++
++            var target = Math.Clamp(row.Container.ActualOffset.Y - top, 0, Math.Max(0, _scrollViewer.ScrollableHeight));
++            if (Math.Abs(target - offset) < 0.5)
++            {
++                return offset;
++            }
++
++            _scrollViewer.ChangeView(null, target, null, true);
+@@ -1483,1 +2220,6 @@
+-            offset = _scrollViewer.VerticalOffset;
++            return target;
++        }
++
++        private bool UpdateStaleRows(double offset, double viewport)
++        {
++            var updated = false;
+@@ -1485,1 +2227,1 @@
+-            if (anchor != null)
++            foreach (var row in _switchRows)
+@@ -1487,2 +2229,3 @@
+-                var shift = anchor.ActualOffset.Y - offset - anchorTop;
+-                if (Math.Abs(shift) >= 0.5)
++                if (row.Cell != null && row.Cell.IsStale(ViewModel.Layout)
++                    && IsSwitchVisible(row.Container.ActualOffset.Y - offset, row.Container.ActualSize.Y, viewport)
++                    && ScrollingHost.ItemFromContainer(row.Container) == row.Entry)
+@@ -1490,3 +2233,4 @@
+-                    // The rows are placed against the offset asked for: the scroll viewer can report
+-                    // it only once the change has gone through.
+-                    offset = Math.Max(0, Math.Min(offset + shift, _scrollViewer.ScrollableHeight));
++                    row.Cell.UpdateEntry(ViewModel, row.Entry, ViewModel.Layout);
++                    updated = true;
++                }
++            }
+@@ -1494,2 +2238,20 @@
+-                    _scrollViewer.ChangeView(null, offset, null, true);
+-                    ScrollingHost.UpdateLayout();
++            return updated;
++        }
++
++        private static bool IsSwitchVisible(double top, double height, double viewport)
++        {
++            return top < viewport && top + height > -SwitchOverscan;
++        }
++
++        private void AnimateRows(ItemsStackPanel panel, double offset, double viewport)
++        {
++            // How far the edge shared with the row above moves: a row realized by the switch moves
++            // along with its neighbour. Those above the first known one take the move of its top.
++            var shift = double.NaN;
++
++            for (int i = panel.FirstCacheIndex; i <= panel.LastCacheIndex; i++)
++            {
++                if (ScrollingHost.ContainerFromIndex(i) is SelectorItem container && TryGetSwitchRow(container, out SwitchRow row))
++                {
++                    shift = row.Top - (container.ActualOffset.Y - offset);
++                    break;
+@@ -1499,1 +2261,1 @@
+-            foreach (var child in panel.Children)
++            if (double.IsNaN(shift))
+@@ -1501,1 +2263,6 @@
+-                if (child is SelectorItem container && container.ContentTemplateRoot is NewsMessageCell cell)
++                return;
++            }
++
++            for (int i = panel.FirstCacheIndex; i <= panel.LastCacheIndex; i++)
++            {
++                if (ScrollingHost.ContainerFromIndex(i) is not SelectorItem container)
+@@ -1503,1 +2270,43 @@
+-                    cell.AnimateLayout(container, container.ActualOffset.Y - offset);
++                    continue;
++                }
++
++                var top = container.ActualOffset.Y - offset;
++                var height = (double)container.ActualSize.Y;
++
++                var fromTop = top + shift;
++                var fromHeight = height;
++
++                if (TryGetSwitchRow(container, out SwitchRow row))
++                {
++                    fromTop = row.Top;
++                    fromHeight = row.Height;
++
++                    shift = fromTop + fromHeight - top - height;
++                }
++
++                if (!IsSwitchVisible(top, height, viewport) && !IsSwitchVisible(fromTop, fromHeight, viewport))
++                {
++                    continue;
++                }
++
++                if (container.ContentTemplateRoot is NewsMessageCell cell)
++                {
++                    cell.AnimateLayout(container, fromTop - top, fromHeight);
++                }
++                else
++                {
++                    AnimateMove(container, fromTop - top);
++                }
++            }
++        }
++
++        private bool TryGetSwitchRow(SelectorItem container, out SwitchRow row)
++        {
++            var entry = ScrollingHost.ItemFromContainer(container) as NewsFeedEntry;
++
++            foreach (var item in _switchRows)
++            {
++                if (item.Entry == entry)
++                {
++                    row = item;
++                    return true;
+@@ -1505,0 +2315,61 @@
++
++            row = default;
++            return false;
++        }
++
++        private static void AnimateMove(UIElement element, double shift)
++        {
++            ElementCompositionPreview.SetIsTranslationEnabled(element, true);
++
++            var visual = ElementComposition.GetElementVisual(element);
++
++            var translation = visual.Compositor.CreateVector3KeyFrameAnimation();
++            translation.InsertKeyFrame(0, new Vector3(0, (float)shift, 0));
++            translation.InsertKeyFrame(1, Vector3.Zero);
++            translation.Duration = Constants.SoftAnimation;
++
++            visual.StartAnimation("Translation", translation);
++        }
++
++        private void OnSwitchCompleted(object sender, CompositionBatchCompletedEventArgs args)
++        {
++            if (!EndSwitch() || ScrollingHost.ItemsPanelRoot is not ItemsStackPanel panel)
++            {
++                return;
++            }
++
++            // Changing the length of the cache empties it: the rows off screen, still in the old
++            // layout, go, and the list realizes them again a few at a time.
++            var length = panel.CacheLength;
++
++            panel.CacheLength = 0;
++            panel.InvalidateMeasure();
++            ScrollingHost.UpdateLayout();
++            panel.CacheLength = length;
++
++            UpdateRealizedCells();
++        }
++
++        // Returns whether there was a switch under way. Rows off screen may be left in the old layout.
++        private bool EndSwitch()
++        {
++            if (_switchBatch == null)
++            {
++                return false;
++            }
++
++            _switchBatch.Completed -= OnSwitchCompleted;
++            _switchBatch = null;
++
++            if (ScrollingHost.ItemsPanelRoot is Panel panel)
++            {
++                foreach (var child in panel.Children)
++                {
++                    if (child is SelectorItem { ContentTemplateRoot: NewsMessageCell cell })
++                    {
++                        cell.StopLayoutAnimation();
++                    }
++                }
++            }
++
++            return true;
+
+diff --git a/Telegram/Views/Popups/CommunityEditAdministratorPopup.xaml.cs b/Telegram/Views/Popups/CommunityEditAdministratorPopup.xaml.cs
+@@ -0,0 +1,156 @@
++//
++// Copyright (c) Fela Ameghino 2015-2026
++//
++// Distributed under the GNU General Public License v3.0. (See accompanying
++// file LICENSE or copy at https://www.gnu.org/licenses/gpl-3.0.txt)
++//
++
++using Telegram.Controls;
++using Telegram.Navigation.Services;
++using Telegram.Services;
++using Telegram.Td.Api;
++using Windows.UI.Xaml;
++
++namespace Telegram.Views.Popups
++{
++    public sealed partial class CommunityEditAdministratorPopup : ModalPopup
++    {
++        private readonly IClientService _clientService;
++        private readonly INavigationService _navigationService;
++        private readonly Community _community;
++        private readonly User _user;
++
++        private readonly bool _isNew;
++
++        private bool _busy;
++
++        /// <param name="status">What the user already is in the community, or null when not an administrator.</param>
++        public CommunityEditAdministratorPopup(IClientService clientService, INavigationService navigationService, Community community, User user, CommunityMemberStatus status)
++        {
++            _clientService = clientService;
++            _navigationService = navigationService;
++            _community = community;
++            _user = user;
++            _isNew = status == null;
++
++            InitializeComponent();
++
++            Title = Strings.EditAdmin;
++            SecondaryButtonText = Strings.Cancel;
++
++            Cell.UpdateUser(clientService, user, 64);
++            Cell.Height = double.NaN;
++
++            if (status is CommunityMemberStatusAdministrator administrator)
++            {
++                CanChangeInfo.IsChecked = administrator.Rights.CanChangeInfo;
++                CanEditChatList.IsChecked = administrator.Rights.CanEditChatList;
++                CanPromoteMembers.IsChecked = administrator.Rights.CanPromoteMembers;
++                CanBanMembers.IsChecked = administrator.Rights.CanBanMembers;
++            }
++            else
++            {
++                var creator = status is CommunityMemberStatusCreator;
++
++                CanChangeInfo.IsChecked = creator || community.CanChangeInfo();
++                CanEditChatList.IsChecked = creator || community.CanEditChatList();
++                CanPromoteMembers.IsChecked = creator;
++                CanBanMembers.IsChecked = creator || community.CanBanMembers();
++            }
++
++            var canBeEdited = _isNew || status is CommunityMemberStatusAdministrator { CanBeEdited: true };
++
++            CanChangeInfo.IsEnabled = canBeEdited && community.CanChangeInfo();
++            CanEditChatList.IsEnabled = canBeEdited && community.CanEditChatList();
++            CanPromoteMembers.IsEnabled = canBeEdited && community.CanPromoteMembers();
++            CanBanMembers.IsEnabled = canBeEdited && community.CanBanMembers();
++
++            if (canBeEdited)
++            {
++                PrimaryButtonText = Strings.Done;
++                Dismiss.Visibility = _isNew ? Visibility.Collapsed : Visibility.Visible;
++            }
++            else
++            {
++                Footer.Visibility = Visibility.Visible;
++            }
++        }
++
++        public bool HasChanged { get; private set; }
++
++        private void OnPrimaryButtonClick(ModalPopup sender, ModalPopupButtonClickEventArgs args)
++        {
++            args.Cancel = true;
++            Save();
++        }
++
++        private void Dismiss_Click(object sender, RoutedEventArgs e)
++        {
++            SetRights(null);
++        }
++
++        private async void Save()
++        {
++            if (_busy)
++            {
++                return;
++            }
++
++            // Being an administrator is a right of its own, and without it turning the others off
++            // would demote the user.
++            var rights = new CommunityAdministratorRights(true,
++                CanChangeInfo.IsChecked == true,
++                CanEditChatList.IsChecked == true,
++                CanPromoteMembers.IsChecked == true,
++                CanBanMembers.IsChecked == true);
++
++            if (_isNew && rights.CanChangeInfo && rights.CanEditChatList)
++            {
++                _busy = true;
++
++                var message = string.Format(Strings.CommunityMakeAdminMessage, _user.FirstName);
++                var confirm = await _navigationService.ShowPopupAsync(message, Strings.CommunityMakeAdminTitle, Strings.CommunityMakeAdminPromote, Strings.Cancel);
++
++                _busy = false;
++
++                if (confirm != ModalPopupResult.Primary)
++                {
++                    return;
++                }
++            }
++
++            SetRights(rights);
++        }
++
++        private async void SetRights(CommunityAdministratorRights rights)
++        {
++            if (_busy)
++            {
++                return;
++            }
++
++            _busy = true;
++
++            var response = await _clientService.SendAsync(new SetCommunityMemberAdministratorRights(_community.Id, _user.Id, rights));
++
++            _busy = false;
++
++            if (response is Error error)
++            {
++                if (error.MessageEquals(ErrorType.USER_PRIVACY_RESTRICTED))
++                {
++                    _navigationService.ShowToast(Strings.InviteToCommunityError, ToastPopupIcon.Error);
++                }
++                else
++                {
++                    _navigationService.ShowToast(error);
++                }
++
++                return;
++            }
++
++            HasChanged = true;
++            Hide();
++        }
++    }
++}

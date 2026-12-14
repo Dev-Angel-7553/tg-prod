@@ -1,0 +1,198 @@
+diff --git a/Telegram/Controls/LandingTips.xaml.cs b/Telegram/Controls/LandingTips.xaml.cs
+@@ -25,0 +26,2 @@
++using Windows.UI.Xaml.Automation;
++using Windows.UI.Xaml.Automation.Peers;
+@@ -55,0 +58,1 @@
++        private readonly TextBlock[] _titles;
+@@ -76,0 +80,1 @@
++            _titles = new[] { AppearanceTitle, StickersTitle, ChatsTitle };
+@@ -141,0 +146,1 @@
++            Announce(sender as UIElement);
+@@ -146,0 +152,9 @@
++            Announce(sender as UIElement);
++        }
++
++        // Focus stays on the button, so nothing else tells a screen reader that the card changed.
++        private void Announce(UIElement source)
++        {
++            var peer = FrameworkElementAutomationPeer.CreatePeerForElement(source);
++            peer?.RaiseNotificationEvent(AutomationNotificationKind.Other,
++                AutomationNotificationProcessing.MostRecent, _titles[_index].Text, "LandingTips");
+@@ -309,0 +324,7 @@
++                AutomationProperties.SetName(args.ItemContainer, theme.Type switch
++                {
++                    ChatThemeEmoji emoji => emoji.Name,
++                    ChatThemeGift gift => gift.GiftTheme.Gift.ToName(),
++                    _ => Strings.ChatNoTheme
++                });
++
+@@ -430,0 +452,1 @@
++            AutomationProperties.SetName(args.ItemContainer, set.Title);
+@@ -612,0 +635,1 @@
++            AutomationProperties.SetName(args.ItemContainer, title.Text);
+@@ -648,0 +672,25 @@
++
++    /// <summary>
++    /// A row of options that a screen reader treats as one named group: a plain panel has no
++    /// automation peer, so tabbing onto an option would say its label and nothing about what it sets.
++    /// </summary>
++    public partial class LandingTipsOptions : Grid
++    {
++        protected override AutomationPeer OnCreateAutomationPeer()
++        {
++            return new LandingTipsOptionsAutomationPeer(this);
++        }
++    }
++
++    public partial class LandingTipsOptionsAutomationPeer : FrameworkElementAutomationPeer
++    {
++        public LandingTipsOptionsAutomationPeer(LandingTipsOptions owner)
++            : base(owner)
++        {
++        }
++
++        protected override AutomationControlType GetAutomationControlTypeCore()
++        {
++            return AutomationControlType.Group;
++        }
++    }
+
+diff --git a/Telegram/Views/News/NewsPage.xaml.cs b/Telegram/Views/News/NewsPage.xaml.cs
+@@ -116,1 +115,0 @@
+-            ViewModel.ForYou.InsertingAtTop += OnInsertingAtTop;
+@@ -432,1 +430,0 @@
+-                ViewModel.ForYou.InsertingAtTop -= OnInsertingAtTop;
+@@ -529,0 +528,4 @@
++            else if (e.PropertyName == nameof(NewsForYouCollection.HasNewPosts))
++            {
++                UpdateNewPosts();
++            }
+@@ -703,2 +705,2 @@
+-        // rows above the screen are newer than the read position. For you: New posts while rows a
+-        // refresh put on top are above the screen.
++        // rows above the screen are newer than the read position. For you: New posts while it offers
++        // to start over, wherever the list is.
+@@ -719,5 +721,1 @@
+-                else if (first == 0)
+-                {
+-                    ViewModel.ForYou.NewOnTop = 0;
+-                }
+-                else if (ViewModel.ForYou.NewOnTop > 0)
++                else if (ViewModel.ForYou.HasNewPosts)
+@@ -800,0 +799,1 @@
++        // For you starts over, with nothing of the old list to scroll back to.
+@@ -803,1 +802,5 @@
+-            if (ViewModel.SelectedTab == NewsFeedTab.Added && ViewModel.Added.HasNewer)
++            if (ViewModel.SelectedTab == NewsFeedTab.ForYou)
++            {
++                ViewModel.Reload();
++            }
++            else if (ViewModel.Added.HasNewer)
+@@ -864,0 +868,1 @@
++                cell.MoreClick -= OnMoreClick;
+@@ -877,0 +882,2 @@
++                cell.MoreClick -= OnMoreClick;
++                cell.MoreClick += OnMoreClick;
+@@ -934,1 +940,2 @@
+-            var cell = GetCell(entry);
++            var container = ScrollingHost.ContainerFromItem(entry) as SelectorItem;
++            var cell = container?.ContentTemplateRoot as NewsMessageCell;
+@@ -946,1 +953,1 @@
+-            else if (cell == null || !IsTextPressed(cell) || !cell.ShowMore())
++            else if (cell == null || !IsTextPressed(cell) || !ShowMore(container, cell))
+@@ -951,0 +959,89 @@
++        private void OnMoreClick(object sender, NewsFeedEntry entry)
++        {
++            if (sender is NewsMessageCell cell && ScrollingHost.ContainerFromItem(entry) is SelectorItem container)
++            {
++                ShowMore(container, cell);
++            }
++        }
++
++        // The row takes its new height at once, and is cropped from the old one to it while the rows
++        // below move down along with its bottom, as in a layout switch.
++        private bool ShowMore(SelectorItem container, NewsMessageCell cell)
++        {
++            if (EndSwitch())
++            {
++                ScrollingHost.UpdateLayout();
++            }
++
++            if (ScrollingHost.ItemsPanelRoot is not ItemsStackPanel panel || _scrollViewer == null || panel.FirstCacheIndex < 0)
++            {
++                return cell.ShowMore();
++            }
++
++            var index = ScrollingHost.IndexFromContainer(container);
++            var height = (double)container.ActualSize.Y;
++            var top = container.ActualOffset.Y - _scrollViewer.VerticalOffset;
++
++            if (index < 0 || !cell.ShowMore())
++            {
++                return false;
++            }
++
++            ScrollingHost.UpdateLayout();
++
++            var offset = _scrollViewer.VerticalOffset;
++            var viewport = _scrollViewer.ViewportHeight;
++
++            var newTop = container.ActualOffset.Y - offset;
++            var newHeight = (double)container.ActualSize.Y;
++
++            var above = top - newTop;
++            var below = top + height - newTop - newHeight;
++
++            var batch = ElementComposition.GetElementVisual(panel).Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
++
++            cell.AnimateLayout(container, above, height);
++
++            for (int i = panel.FirstCacheIndex; i <= panel.LastCacheIndex; i++)
++            {
++                if (i == index || ScrollingHost.ContainerFromIndex(i) is not SelectorItem row)
++                {
++                    continue;
++                }
++
++                var shift = i < index ? above : below;
++                var rowTop = row.ActualOffset.Y - offset;
++                var rowHeight = (double)row.ActualSize.Y;
++
++                if (Math.Abs(shift) < 0.5 || (!IsSwitchVisible(rowTop, rowHeight, viewport) && !IsSwitchVisible(rowTop + shift, rowHeight, viewport)))
++                {
++                    continue;
++                }
++
++                if (row.ContentTemplateRoot is NewsMessageCell other)
++                {
++                    other.AnimateLayout(row, shift, rowHeight);
++                }
++                else
++                {
++                    AnimateMove(row, shift);
++                }
++            }
++
++            if (CaughtUp.Visibility == Visibility.Visible && Math.Abs(below) >= 0.5)
++            {
++                AnimateMove(CaughtUp, below);
++            }
++
++            _switchBatch = batch;
++            _switchBatch.Completed += OnShowMoreCompleted;
++            batch.End();
++
++            return true;
++        }
++
++        private void OnShowMoreCompleted(object sender, CompositionBatchCompletedEventArgs args)
++        {
++            EndSwitch();
++        }
++
+@@ -1443,0 +1540,2 @@
++                    entry.IsSeen = true;
++
+@@ -2361,0 +2460,1 @@
++            _switchBatch.Completed -= OnShowMoreCompleted;
+

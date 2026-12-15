@@ -1,0 +1,96 @@
+diff --git a/data/web/ads.telegram.org.html b/data/web/ads.telegram.org.html
+@@ -28,1 +28,1 @@
+-<link href="//telegram.org/css/promote.css?139" rel="stylesheet">
++<link href="//telegram.org/css/promote.css?140" rel="stylesheet">
+@@ -134,1 +134,1 @@
+-<script src="//telegram.org/js/promote.js?128"></script>
++<script src="//telegram.org/js/promote.js?129"></script>
+@@ -142,1 +142,1 @@
+-    <script>ajInit({"version":1196,"apiUrl":"\/api?hash=telegram-crawler","unauth":true,"state":{"themeCookie":"stel_pr_theme"}});</script>
++    <script>ajInit({"version":1198,"apiUrl":"\/api?hash=telegram-crawler","unauth":true,"state":{"themeCookie":"stel_pr_theme"}});</script>
+
+diff --git a/data/web/ads.telegram.org/guidelines.html b/data/web/ads.telegram.org/guidelines.html
+@@ -26,1 +26,1 @@
+-<link href="//telegram.org/css/promote.css?139" rel="stylesheet">
++<link href="//telegram.org/css/promote.css?140" rel="stylesheet">
+@@ -302,1 +302,1 @@
+-<script src="//telegram.org/js/promote.js?128"></script>
++<script src="//telegram.org/js/promote.js?129"></script>
+@@ -310,1 +310,1 @@
+-    <script>ajInit({"version":1196,"apiUrl":"\/api?hash=telegram-crawler","unauth":true,"state":{"themeCookie":"stel_pr_theme"}});</script>
++    <script>ajInit({"version":1198,"apiUrl":"\/api?hash=telegram-crawler","unauth":true,"state":{"themeCookie":"stel_pr_theme"}});</script>
+
+diff --git a/data/web/ads.telegram.org/tos.html b/data/web/ads.telegram.org/tos.html
+@@ -27,1 +27,1 @@
+-<link href="//telegram.org/css/promote.css?139" rel="stylesheet">
++<link href="//telegram.org/css/promote.css?140" rel="stylesheet">
+@@ -179,1 +179,1 @@
+-<script src="//telegram.org/js/promote.js?128"></script>
++<script src="//telegram.org/js/promote.js?129"></script>
+@@ -187,1 +187,1 @@
+-    <script>ajInit({"version":1196,"apiUrl":"\/api?hash=telegram-crawler","unauth":true,"state":{"themeCookie":"stel_pr_theme"}});</script>
++    <script>ajInit({"version":1198,"apiUrl":"\/api?hash=telegram-crawler","unauth":true,"state":{"themeCookie":"stel_pr_theme"}});</script>
+
+diff --git a/data/web/telegram.org/css/promote.css b/data/web/telegram.org/css/promote.css
+@@ -5260,0 +5261,6 @@
++.pr-info-block .pr-btn {
++  font-size: 12px;
++  line-height: 16px;
++  padding: 6px 8px;
++  margin: 7px 0 2px;
++}
+
+diff --git a/data/web/telegram.org/dl/android/apk-public-beta.json b/data/web/telegram.org/dl/android/apk-public-beta.json
+@@ -1,1 +1,1 @@
+-{"version":"13.4.7","file_url":"https:\/\/cdn4.telesco.pe\/file\/Telegram-Beta.apk?token=telegram-crawler","version_code":74309,"changelog":"- Hungarian, Estonian, Finnish, Romanian, Albanian, Thai, Lao, Burmese, Gujarati, Bengali, Punjabi, Sinhala, Odia, Assamese, Tamil, Telugu, Kannada, Malayalam languages in speech to text\n- contrast word highlight in transcriptions, tap to seek, pinned player on long transcriptions\n- fixes in monetization, boosts stats tabs, #69086, #69193, minor fixes"}
+\ No newline at end of file
++{"version":"13.4.7","file_url":"https:\/\/cdn4.telesco.pe\/file\/Telegram-Beta.apk?token=telegram-crawler","version_code":74359,"changelog":"- fix live captions absence on long video with no speech at first 30s, merged tinylid into tinyasr"}
+\ No newline at end of file
+diff --git a/data/web/telegram.org/js/promote.js b/data/web/telegram.org/js/promote.js
+@@ -3234,0 +3235,34 @@
++  initMigratePopup: function() {
++    var cont = Aj.layer;
++    Aj.onLayerLoad(function(layerState) {
++      layerState.$form = $('.js-migrate-form', cont);
++      layerState.$form.on('submit', Account.eSubmitMigratePopupForm);
++      cont.on('click.curLayer', '.js-migrate-form .submit-form-btn', Account.eSubmitMigratePopupForm);
++    });
++    Aj.onLayerUnload(function(layerState) {
++      layerState.$form.off('submit', Account.eSubmitMigratePopupForm);
++      cont.off('click.curLayer', '.js-migrate-form .submit-form-btn', Account.eSubmitMigratePopupForm);
++    });
++  },
++  eSubmitMigratePopupForm: function(e) {
++    e.preventDefault();
++    var $form = Aj.layerState.$form;
++    if ($form.data('disabled')) {
++      return false;
++    }
++    $form.data('disabled', true);
++    Aj.apiRequest('migrateTonAccount', {
++      owner_id: $form.field('owner_id').value(),
++      confirm_hash: $form.field('confirm_hash').value()
++    }, function(result) {
++      $form.data('disabled', false);
++      if (result.error) {
++        return showAlert(result.error);
++      }
++      closePopup(Aj.layer);
++      if (result.redirect_to) {
++        Aj.location(result.redirect_to);
++      }
++    });
++    return false;
++  },
+@@ -3250,1 +3284,2 @@
+-        ownerId: $('.js-fiat-payment-form', cont).field('owner_id').value()
++        ownerId: $('.js-fiat-payment-form', cont).field('owner_id').value(),
++        creditCurrency: $('.js-fiat-payment-form', cont).attr('data-currency')
+@@ -3329,0 +3365,3 @@
++    if (typeof result.credit_currency !== 'undefined') {
++      payment.creditCurrency = result.credit_currency;
++    }
+@@ -3358,1 +3396,1 @@
+-      Account.fiatText('Payment completed. Gram has been credited to your balance.');
++      Account.fiatText(payment.creditCurrency == 3 ? 'Payment completed. USD has been credited to your balance.' : 'Payment completed. Gram has been credited to your balance.');
+

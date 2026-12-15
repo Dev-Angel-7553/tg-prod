@@ -1,0 +1,2104 @@
+diff --git a/Telegram/Services/Calls/VoipCoordinator.cs b/Telegram/Services/Calls/VoipCoordinator.cs
+@@ -41,0 +42,6 @@
++        /// <summary>
++        /// Asks to end the call in progress, if any, and waits for it to end.
++        /// </summary>
++        /// <param name="source">What is about to start: a <see cref="User"/>, a <see cref="Chat"/>, an
++        /// <see cref="InputGroupCall"/> to join, or the users to create a group call with.</param>
++        /// <returns>True if the new call must not start.</returns>
+@@ -44,7 +50,2 @@
+-            VoipCallBase activeCall;
+-            lock (_activeLock)
+-            {
+-                activeCall = _activeCall;
+-            }
+-
+-            if (activeCall != null)
++            // More than one round if another call takes the place of the one being asked about.
++            while (true)
+@@ -52,1 +53,2 @@
+-                if (activeCall is VoipCall privateCall && privateCall.ClientService.TryGetUser(privateCall.UserId, out User activeUser))
++                var activeCall = ActiveCall;
++                if (activeCall == null)
+@@ -54,2 +56,2 @@
+-                    string message;
+-                    string title;
++                    return false;
++                }
+@@ -57,6 +59,4 @@
+-                    if (source is User newUser && (newUser.Id != privateCall.UserId || privateCall.ClientService != clientService))
+-                    {
+-                        message = string.Format(Strings.VoipOngoingAlert, activeUser.FullName(), newUser.FullName());
+-                        title = Strings.VoipOngoingAlertTitle;
+-                    }
+-                    else if (source is Chat newChat)
++                var same = await IsSameCallAsync(activeCall, clientService, source);
++                if (same)
++                {
++                    if (activeCall is VoipCall { IsInvitation: true } invitation)
+@@ -64,2 +64,5 @@
+-                        message = string.Format(Strings.VoipOngoingAlert2, activeUser.FullName(), newChat.Title);
+-                        title = Strings.VoipOngoingAlertTitle;
++                        // Joining from the message that is ringing.
++                        if (invitation.State is CallStatePending)
++                        {
++                            invitation.Accept(invitation.IsVideo);
++                        }
+@@ -70,1 +72,0 @@
+-                        return true;
+@@ -73,6 +75,1 @@
+-                    var confirm = await navigation.ShowPopupAsync(message, title, Strings.OK, Strings.Cancel);
+-                    if (confirm == ModalPopupResult.Primary)
+-                    {
+-                        privateCall.Discard();
+-                        return false;
+-                    }
++                    return true;
+@@ -80,1 +77,5 @@
+-                else if (activeCall is VoipGroupCall groupCall && groupCall.Chat != null && groupCall.ClientService.TryGetChat(groupCall.Chat.Id, out Chat activeChat))
++
++                var activeName = await GetNameAsync(activeCall);
++                var newName = await GetNameAsync(clientService, source);
++
++                var message = activeCall switch
+@@ -82,2 +83,20 @@
+-                    string message;
+-                    string title;
++                    VoipGroupCall { Chat: not null } => source is Chat
++                        ? Strings.VoipOngoingChatAlert
++                        : Strings.VoipOngoingChatAlert2,
++                    VoipGroupCall => source is User
++                        ? Strings.VoipOngoingConferenceChatAlert2
++                        : Strings.VoipOngoingConferenceChatAlert,
++                    _ => source is Chat
++                        ? Strings.VoipOngoingAlert2
++                        : Strings.VoipOngoingAlert
++                };
++
++                var title = activeCall is VoipGroupCall { Chat: not null }
++                    ? Strings.VoipOngoingChatAlertTitle
++                    : Strings.VoipOngoingAlertTitle;
++
++                var confirm = await navigation.ShowPopupAsync(string.Format(message, activeName, newName), title, Strings.OK, Strings.Cancel);
++                if (confirm != ModalPopupResult.Primary)
++                {
++                    return true;
++                }
+@@ -85,1 +104,8 @@
+-                    // TODO: not the right string for conference calls
++                var ended = await EndAsync(activeCall);
++                if (ended is false)
++                {
++                    Logger.Error("The call in progress didn't end");
++                    return true;
++                }
++            }
++        }
+@@ -87,6 +113,30 @@
+-                    if (source is Chat newChat && (newChat.Id != activeChat.Id || groupCall.ClientService != clientService))
+-                    {
+-                        message = string.Format(Strings.VoipOngoingChatAlert, activeChat.Title, newChat.Title);
+-                        title = Strings.VoipOngoingChatAlertTitle;
+-                    }
+-                    else if (source is User newUser)
++        private async Task<bool> IsSameCallAsync(VoipCallBase activeCall, IClientService clientService, object source)
++        {
++            if (activeCall.ClientService != clientService)
++            {
++                return false;
++            }
++
++            if (activeCall is VoipCall { IsInvitation: true } invitation)
++            {
++                return source is InputGroupCallMessage ringing && IsRinging(clientService, ringing.ChatId, ringing.MessageId);
++            }
++            else if (activeCall is VoipCall privateCall)
++            {
++                return source is User user && user.Id == privateCall.UserId;
++            }
++            else if (activeCall is VoipGroupCall { Chat: not null } videoChat)
++            {
++                return source is Chat chat && chat.Id == videoChat.Chat.Id;
++            }
++            else if (activeCall is VoipGroupCall groupCall)
++            {
++                if (source is InputGroupCallLink link)
++                {
++                    var slug = GetSlug(link.Link);
++                    return slug == GetSlug(groupCall.InviteLink)
++                        || (groupCall.InputId is InputGroupCallLink joined && slug == GetSlug(joined.Link));
++                }
++                else if (source is InputGroupCallMessage message)
++                {
++                    if (groupCall.InputId is InputGroupCallMessage joined && joined.ChatId == message.ChatId && joined.MessageId == message.MessageId)
+@@ -94,2 +144,1 @@
+-                        message = string.Format(Strings.VoipOngoingChatAlert2, activeChat.Title, newUser.FullName());
+-                        title = Strings.VoipOngoingChatAlertTitle;
++                        return true;
+@@ -97,1 +146,31 @@
+-                    else
++
++                    var response = await clientService.SendAsync(new GetMessage(message.ChatId, message.MessageId));
++                    return response is Message { Content: MessageGroupCall content } && content.UniqueId == groupCall.UniqueId;
++                }
++            }
++
++            return false;
++        }
++
++        // The same call can be t.me/call/slug and tg://call?slug=slug.
++        private static string GetSlug(string link)
++        {
++            return string.IsNullOrEmpty(link)
++                ? null
++                : link.Substring(link.LastIndexOfAny(new[] { '/', '=' }) + 1);
++        }
++
++        private static async Task<string> GetNameAsync(VoipCallBase call)
++        {
++            if (call is VoipCall privateCall)
++            {
++                return privateCall.GetTitle();
++            }
++            else if (call is VoipGroupCall { Chat: null } groupCall)
++            {
++                var senders = new List<MessageSender>();
++
++                var participants = await groupCall.Participants.GetParticipantsAsync(0, 3);
++                foreach (var participant in participants.Participants)
++                {
++                    if (!participant.IsCurrentUser)
+@@ -99,2 +178,1 @@
+-                        activeCall.Show(navigation);
+-                        return true;
++                        senders.Add(participant.ParticipantId);
+@@ -101,0 +180,6 @@
++                }
++
++                if (senders.Count > 0)
++                {
++                    return GetNames(call.ClientService, senders, groupCall.ParticipantCount - 1);
++                }
+@@ -103,2 +187,3 @@
+-                    var confirm = await navigation.ShowPopupAsync(message, title, Strings.OK, Strings.Cancel);
+-                    if (confirm == ModalPopupResult.Primary)
++                foreach (var invitation in groupCall.Invitations.GetInvitations())
++                {
++                    if (invitation.IsCalling)
+@@ -106,2 +191,1 @@
+-                        groupCall.Discard();
+-                        return false;
++                        senders.Add(new MessageSenderUser(invitation.UserId));
+@@ -109,0 +194,2 @@
++
++                return GetNames(call.ClientService, senders, senders.Count);
+@@ -112,1 +198,102 @@
+-            return false;
++            return await GetNameAsync(call.ClientService, (call as VoipGroupCall)?.Chat);
++        }
++
++        private static async Task<string> GetNameAsync(IClientService clientService, object source)
++        {
++            if (source is User user)
++            {
++                return user.FullName();
++            }
++            else if (source is Chat chat)
++            {
++                return clientService.GetTitle(chat);
++            }
++            else if (source is IList<long> userIds)
++            {
++                var senders = new List<MessageSender>(userIds.Count);
++
++                foreach (var userId in userIds)
++                {
++                    senders.Add(new MessageSenderUser(userId));
++                }
++
++                return GetNames(clientService, senders, senders.Count);
++            }
++            else if (source is InputGroupCall groupCall)
++            {
++                var response = await clientService.SendAsync(new GetGroupCallParticipants(groupCall, 3));
++                if (response is GroupCallParticipants participants)
++                {
++                    return GetNames(clientService, participants.ParticipantIds, participants.TotalCount);
++                }
++            }
++
++            return Strings.ConferenceChat;
++        }
++
++        private static string GetNames(IClientService clientService, IReadOnlyList<MessageSender> senders, int totalCount)
++        {
++            if (senders.Count == 0)
++            {
++                return Strings.ConferenceChat;
++            }
++
++            var names = clientService.GetTitle(senders[0], true);
++            var count = 1;
++
++            if (senders.Count > 1)
++            {
++                names += ", " + clientService.GetTitle(senders[1], true);
++                count = 2;
++            }
++
++            return totalCount > count
++                ? names + " " + Locale.Declension(Strings.R.AndOther, totalCount - count)
++                : names;
++        }
++
++        private const int EndTimeoutMs = 10000;
++
++        // Completed whenever _activeCall changes, for whoever is waiting for a call to end.
++        private TaskCompletionSource<bool> _activeCallChanged;
++
++        // This method expects _activeLock to be locked
++        private void SetActiveCall(VoipCallBase call)
++        {
++            _activeCall = call;
++
++            _activeCallChanged?.TrySetResult(true);
++            _activeCallChanged = null;
++        }
++
++        /// <summary>
++        /// Ends the call and waits until it has. Starting another one before that would have it
++        /// turned away as busy, or leave this one running with nothing to end it.
++        /// </summary>
++        private async Task<bool> EndAsync(VoipCallBase call)
++        {
++            Task changed;
++
++            lock (_activeLock)
++            {
++                if (_activeCall != call)
++                {
++                    return true;
++                }
++
++                _activeCallChanged ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
++                changed = _activeCallChanged.Task;
++            }
++
++            call.Discard();
++
++            var completed = await Task.WhenAny(changed, Task.Delay(EndTimeoutMs));
++            return completed == changed;
++        }
++
++        private static void PublishActiveCall()
++        {
++            foreach (var aggregator in LifetimeService.Current.ResolveAll<IEventAggregator>())
++            {
++                aggregator.Publish(new UpdateActiveCall());
++            }
+@@ -182,1 +369,1 @@
+-        public void JoinGroupCall(IClientService clientService, INavigationService navigation, InputGroupCall groupCall)
++        public async void JoinGroupCall(IClientService clientService, INavigationService navigation, InputGroupCall groupCall)
+@@ -184,1 +371,4 @@
+-            if (MediaDevicePermissions.IsUnsupported(navigation.XamlRoot))
++            var xamlRoot = navigation.XamlRoot;
++
++            var available = await CheckGroupCallAsync(clientService, navigation, groupCall);
++            if (available)
+@@ -186,1 +376,1 @@
+-                return;
++                StartGroupCall(clientService, (settings, aggregator) => new VoipGroupCall(clientService, settings, aggregator, xamlRoot, groupCall));
+@@ -187,0 +378,1 @@
++        }
+@@ -188,0 +380,2 @@
++        public async void CreateGroupCall(IClientService clientService, INavigationService navigation, IList<long> userIds)
++        {
+@@ -191,1 +384,2 @@
+-            ThreadPool.QueueUserWorkItem(state =>
++            var available = await CheckGroupCallAsync(clientService, navigation, userIds);
++            if (available)
+@@ -193,21 +387,2 @@
+-                var changed = false;
+-
+-                lock (_activeLock)
+-                {
+-                    var settings = clientService.Session.Resolve<ISettingsService>();
+-                    var aggregator = clientService.Session.Resolve<IEventAggregator>();
+-
+-                    _activeCall = new VoipGroupCall(clientService, settings, aggregator, xamlRoot, groupCall);
+-                    changed = false;
+-                }
+-
+-                foreach (var aggregator in LifetimeService.Current.ResolveAll<IEventAggregator>())
+-                {
+-                    aggregator.Publish(new UpdateActiveCall());
+-                }
+-
+-                //if (changed)
+-                //{
+-                //    Aggregator.Publish(new UpdateGroupCall(new GroupCall(groupCall.Id, groupCall.Title, groupCall.InviteLink, groupCall.ScheduledStartDate, groupCall.EnabledStartNotification, groupCall.IsActive, groupCall.IsVideoChat, groupCall.IsRtmpStream, true, false, groupCall.IsOwned, groupCall.CanBeManaged, groupCall.ParticipantCount, groupCall.HasHiddenListeners, groupCall.LoadedAllParticipants, groupCall.RecentSpeakers, groupCall.IsMyVideoEnabled, groupCall.IsMyVideoPaused, groupCall.CanEnableVideo, groupCall.MuteNewParticipants, groupCall.CanToggleMuteNewParticipants, groupCall.RecordDuration, groupCall.IsVideoRecorded, groupCall.Duration)));
+-                //}
+-            });
++                StartGroupCall(clientService, (settings, aggregator) => new VoipGroupCall(clientService, settings, aggregator, xamlRoot, userIds));
++            }
+@@ -216,1 +391,1 @@
+-        public void CreateGroupCall(IClientService clientService, INavigationService navigation, IList<long> userIds)
++        private async Task<bool> CheckGroupCallAsync(IClientService clientService, INavigationService navigation, object source)
+@@ -220,1 +395,1 @@
+-                return;
++                return false;
+@@ -223,1 +398,10 @@
+-            var xamlRoot = navigation.XamlRoot;
++            // Before the call in progress, which must not end for one that can't start.
++            var permissions = await MediaDevicePermissions.CheckAccessAsync(navigation.XamlRoot, MediaDeviceAccess.Audio);
++            if (permissions == false)
++            {
++                return false;
++            }
++
++            var activeCall = await CheckActiveCallAsync(clientService, navigation, source);
++            return !activeCall;
++        }
+@@ -224,0 +409,2 @@
++        private void StartGroupCall(IClientService clientService, Func<ISettingsService, IEventAggregator, VoipGroupCall> create)
++        {
+@@ -227,2 +412,0 @@
+-                var changed = false;
+-
+@@ -230,0 +415,7 @@
++                    if (_activeCall != null)
++                    {
++                        // A call has come in since the check, or the same one was asked for twice.
++                        Logger.Info("Another call has started");
++                        return;
++                    }
++
+@@ -234,7 +425,1 @@
+-                    _activeCall = new VoipGroupCall(clientService, settings, aggregator, xamlRoot, userIds);
+-                    changed = false;
+-                }
+-
+-                foreach (var aggregator in LifetimeService.Current.ResolveAll<IEventAggregator>())
+-                {
+-                    aggregator.Publish(new UpdateActiveCall());
++                    SetActiveCall(create(settings, aggregator));
+@@ -243,4 +428,1 @@
+-                //if (changed)
+-                //{
+-                //    Aggregator.Publish(new UpdateGroupCall(new GroupCall(groupCall.Id, groupCall.Title, groupCall.InviteLink, groupCall.ScheduledStartDate, groupCall.EnabledStartNotification, groupCall.IsActive, groupCall.IsVideoChat, groupCall.IsRtmpStream, true, false, groupCall.IsOwned, groupCall.CanBeManaged, groupCall.ParticipantCount, groupCall.HasHiddenListeners, groupCall.LoadedAllParticipants, groupCall.RecentSpeakers, groupCall.IsMyVideoEnabled, groupCall.IsMyVideoPaused, groupCall.CanEnableVideo, groupCall.MuteNewParticipants, groupCall.CanToggleMuteNewParticipants, groupCall.RecordDuration, groupCall.IsVideoRecorded, groupCall.Duration)));
+-                //}
++                PublishActiveCall();
+@@ -389,0 +572,7 @@
++                    if (_activeCall != null)
++                    {
++                        // A call has come in since the check, or the same one was asked for twice.
++                        Logger.Info("Another call has started");
++                        return;
++                    }
++
+@@ -393,1 +582,1 @@
+-                    _activeCall = new VoipGroupCall(clientService, settings, aggregator, xamlRoot, chat, groupCall, alias, inviteHash, isLiveStory);
++                    SetActiveCall(new VoipGroupCall(clientService, settings, aggregator, xamlRoot, chat, groupCall, alias, inviteHash, isLiveStory));
+@@ -397,4 +586,1 @@
+-                foreach (var aggregator in LifetimeService.Current.ResolveAll<IEventAggregator>())
+-                {
+-                    aggregator.Publish(new UpdateActiveCall());
+-                }
++                PublishActiveCall();
+@@ -431,0 +618,1 @@
++            VoipGroupCall canceled = null;
+@@ -447,1 +634,1 @@
+-                        _activeCall = new VoipCall(clientService, settings, aggregator, update.Call, state);
++                        SetActiveCall(new VoipCall(clientService, settings, aggregator, update.Call, state));
+@@ -451,1 +638,1 @@
+-                else if (_activeCall is VoipCall privateCall && privateCall.Id == update.Call.Id)
++                else if (_activeCall is VoipCall privateCall && privateCall.Id == update.Call.Id && privateCall.ClientService == clientService)
+@@ -452,0 +640,20 @@
++                    if (state is VoipState.HangingUp or VoipState.Discarded or VoipState.Error)
++                    {
++                        // Ended before the group call it was being turned into was there to
++                        // replace it, or the other party has upgraded it first.
++                        canceled = _startingCall;
++                        _startingCall = null;
++                    }
++
++                    // Read before Update replaces it. A call that never got past ringing just
++                    // ends: an upgrade must not pull someone into a group call they didn't answer.
++                    var accepted = privateCall.ReportedState is VoipState.Connecting or VoipState.Ready;
++                    var upgrade = accepted && update.Call.State is CallStateDiscarded { Reason: CallDiscardReasonUpgradeToGroupCall reason }
++                        ? reason
++                        : null;
++
++                    // Before Update, which disposes the call's capture on the spot.
++                    var capture = upgrade != null
++                        ? privateCall.BeginUpgrade()
++                        : null;
++
+@@ -455,1 +662,7 @@
+-                    if (state is VoipState.Discarded or VoipState.Error)
++                    if (upgrade != null)
++                    {
++                        // _activeCall stays on the ended call until the group call replaces it,
++                        // so a call arriving in between is still turned away as busy.
++                        UpgradeToGroupCall(clientService, privateCall, new InputGroupCallLink(upgrade.InviteLink), capture);
++                    }
++                    else if (state is VoipState.Discarded or VoipState.Error)
+@@ -457,1 +670,1 @@
+-                        _activeCall = null;
++                        SetActiveCall(null);
+@@ -466,0 +680,2 @@
++            canceled?.CancelUpgrade();
++
+@@ -469,1 +684,29 @@
+-                foreach (var aggregator in LifetimeService.Current.ResolveAll<IEventAggregator>())
++                PublishActiveCall();
++            }
++        }
++
++        // The group call a private call is being turned into from here, until it has been created
++        // and replaces the private call, which goes on meanwhile, as the active one.
++        private VoipGroupCall _startingCall;
++
++        /// <summary>
++        /// Turns a private call into a new group call with the other party and more people.
++        /// </summary>
++        /// <returns>Null if it went through, or if the private call ended meanwhile; otherwise why
++        /// the group call couldn't be created, with the private call still going on.</returns>
++        public async Task<Error> UpgradeAsync(VoipCall privateCall, IList<long> userIds, bool video, bool shareLink)
++        {
++            var groupCall = await Task.Run(() => StartUpgrade(privateCall, userIds, video, shareLink));
++            if (groupCall == null)
++            {
++                return null;
++            }
++
++            return await groupCall.Upgraded;
++        }
++
++        private VoipGroupCall StartUpgrade(VoipCall privateCall, IList<long> userIds, bool video, bool shareLink)
++        {
++            lock (_activeLock)
++            {
++                if (_activeCall != privateCall || _startingCall != null || privateCall.ReportedState != VoipState.Ready)
+@@ -471,1 +714,1 @@
+-                    aggregator.Publish(new UpdateActiveCall());
++                    return null;
+@@ -472,0 +716,5 @@
++
++                var settings = privateCall.ClientService.Session.Resolve<ISettingsService>();
++                var aggregator = privateCall.ClientService.Session.Resolve<IEventAggregator>();
++
++                return _startingCall = new VoipGroupCall(privateCall.ClientService, settings, aggregator, null, userIds, privateCall, video, shareLink);
+@@ -475,0 +724,276 @@
++        /// <summary>
++        /// Called by the group call <see cref="UpgradeAsync"/> started once it has been created.
++        /// </summary>
++        /// <returns>False if the private call has ended or is ending.</returns>
++        public bool CompleteUpgrade(VoipCall privateCall, VoipGroupCall groupCall)
++        {
++            lock (_activeLock)
++            {
++                if (_startingCall != groupCall)
++                {
++                    return false;
++                }
++
++                _startingCall = null;
++
++                if (groupCall.IsClosed || _activeCall != privateCall || !privateCall.TryBeginUpgrade(groupCall, out VoipCaptureBase capture))
++                {
++                    return false;
++                }
++
++                groupCall.TakeOver(privateCall, capture);
++                SetActiveCall(groupCall);
++            }
++
++            PublishActiveCall();
++            return true;
++        }
++
++        private void UpgradeToGroupCall(IClientService clientService, VoipCall privateCall, InputGroupCall inputGroupCall, VoipCaptureBase capture)
++        {
++            // Off the update thread, as the other group call constructors are: building the
++            // group call starts its engine.
++            ThreadPool.QueueUserWorkItem(state =>
++            {
++                VoipGroupCall groupCall = null;
++
++                lock (_activeLock)
++                {
++                    if (_activeCall == privateCall)
++                    {
++                        var settings = clientService.Session.Resolve<ISettingsService>();
++                        var aggregator = clientService.Session.Resolve<IEventAggregator>();
++
++                        groupCall = privateCall.CompleteUpgrade(() => new VoipGroupCall(clientService, settings, aggregator, null, inputGroupCall, privateCall, capture));
++                        SetActiveCall(groupCall);
++                    }
++                }
++
++                if (groupCall == null)
++                {
++                    // Hung up during the hand-over: nothing took the capture or the engine.
++                    capture?.Stop();
++                    privateCall.EndHandover();
++                    privateCall.DeclineInvitations();
++                }
++
++                PublishActiveCall();
++            });
++        }
++
++        #region Invitations
++
++        /// <summary>
++        /// Rings for an invitation to a group call, which comes as a message in the private chat
++        /// with the user who sent it.
++        /// </summary>
++        public void Handle(IClientService clientService, Message message, MessageGroupCall content)
++        {
++            if (message.IsOutgoing || HasEnded(content) || !clientService.Options.CanAcceptCalls)
++            {
++                return;
++            }
++
++            if (message.SenderId is not MessageSenderUser sender)
++            {
++                return;
++            }
++
++            // Received late, after being offline: they have stopped calling by now.
++            var timeout = VoipGroupCallInvitations.RingTimeout - TimeSpan.FromSeconds(Math.Max(0, clientService.UnixTime - message.Date));
++            if (timeout <= TimeSpan.Zero)
++            {
++                return;
++            }
++
++            lock (_activeLock)
++            {
++                if (_activeCall is VoipCall { IsInvitation: true } invitation && invitation.UniqueId == content.UniqueId && invitation.ClientService == clientService)
++                {
++                    // Someone else in the same call. Once accepted there is nothing left to answer.
++                    if (!invitation.IsUpgrading)
++                    {
++                        invitation.AddInvitation(message.ChatId, message.Id);
++                    }
++
++                    return;
++                }
++                else if (_activeCall is VoipGroupCall groupCall && groupCall.UniqueId == content.UniqueId && groupCall.ClientService == clientService)
++                {
++                    return;
++                }
++                else if (_activeCall != null)
++                {
++                    // Line is busy
++                    clientService.Send(new DeclineGroupCallInvitation(message.ChatId, message.Id));
++                    return;
++                }
++
++                var settings = clientService.Session.Resolve<ISettingsService>();
++                var aggregator = clientService.Session.Resolve<IEventAggregator>();
++                var title = GetInvitationTitle(clientService, sender, content);
++
++                SetActiveCall(new VoipCall(clientService, settings, aggregator, sender.UserId, message, content, title, timeout));
++            }
++
++            PublishActiveCall();
++        }
++
++        private static bool HasEnded(MessageGroupCall content)
++        {
++            return content.IsActive || content.WasMissed || content.Duration > 0;
++        }
++
++        private static string GetInvitationTitle(IClientService clientService, MessageSenderUser sender, MessageGroupCall content)
++        {
++            var senders = new List<MessageSender> { sender };
++
++            foreach (var participant in content.OtherParticipantIds)
++            {
++                if (participant is MessageSenderUser user && (user.UserId == sender.UserId || user.UserId == clientService.Options.MyId))
++                {
++                    continue;
++                }
++
++                senders.Add(participant);
++            }
++
++            return senders.Count > 1
++                ? GetNames(clientService, senders, senders.Count)
++                : null;
++        }
++
++        /// <summary>
++        /// True if the message is the invitation the active call is ringing for.
++        /// </summary>
++        public bool IsRinging(IClientService clientService, Message message)
++        {
++            return IsRinging(clientService, message.ChatId, message.Id);
++        }
++
++        private bool IsRinging(IClientService clientService, long chatId, long messageId)
++        {
++            lock (_activeLock)
++            {
++                return _activeCall is VoipCall { IsInvitation: true } invitation
++                    && invitation.ClientService == clientService
++                    && invitation.HasInvitation(chatId, messageId);
++            }
++        }
++
++        public void AcceptInvitation(VoipCall call)
++        {
++            // Called by the window and by the system call; ending the latter can block.
++            ThreadPool.QueueUserWorkItem(state =>
++            {
++                InputGroupCallMessage invitation;
++
++                lock (_activeLock)
++                {
++                    if (_activeCall != call || call.IsUpgrading)
++                    {
++                        return;
++                    }
++
++                    invitation = call.Invitation;
++                    call.BeginAcceptInvitation();
++                }
++
++                var capture = call.CompleteAcceptInvitation();
++                UpgradeToGroupCall(call.ClientService, call, invitation, capture);
++            });
++        }
++
++        /// <summary>
++        /// Declines an invitation that is ringing, or leaves the group call it was accepted into.
++        /// </summary>
++        public void DiscardInvitation(VoipCall call)
++        {
++            ThreadPool.QueueUserWorkItem(state =>
++            {
++                DeclineInvitation(call);
++
++                // Accepted just before: it knows what to end by now.
++                if (call.IsUpgrading)
++                {
++                    call.Discard();
++                }
++            });
++        }
++
++        /// <summary>
++        /// Declines an invitation, unless it has been accepted.
++        /// </summary>
++        public void DeclineInvitation(VoipCall call)
++        {
++            lock (_activeLock)
++            {
++                if (_activeCall != call || call.IsUpgrading)
++                {
++                    return;
++                }
++
++                SetActiveCall(null);
++            }
++
++            call.DeclineInvitations();
++            call.EndInvitation(new CallDiscardReasonHungUp());
++
++            PublishActiveCall();
++        }
++
++        // Accepted or declined on another device, or canceled by whoever sent it.
++        private void RemoveInvitation(IClientService clientService, long chatId, long messageId)
++        {
++            VoipCall invitation;
++
++            lock (_activeLock)
++            {
++                invitation = _activeCall as VoipCall;
++
++                if (invitation == null || !invitation.IsInvitation || invitation.IsUpgrading || invitation.ClientService != clientService)
++                {
++                    return;
++                }
++
++                var last = invitation.RemoveInvitation(chatId, messageId);
++                if (last is false)
++                {
++                    return;
++                }
++
++                SetActiveCall(null);
++            }
++
++            invitation.EndInvitation(new CallDiscardReasonHungUp());
++
++            PublishActiveCall();
++        }
++
++        #endregion
++
++        /// <summary>
++        /// For a call that ends without TDLib reporting it: a group call not bound to a chat that
++        /// is left, or fails, before it has joined, so TDLib has no call to send updates about.
++        /// </summary>
++        public void Release(VoipCallBase call)
++        {
++            lock (_activeLock)
++            {
++                if (_startingCall == call)
++                {
++                    _startingCall = null;
++                    return;
++                }
++
++                if (_activeCall != call)
++                {
++                    return;
++                }
++
++                SetActiveCall(null);
++            }
++
++            PublishActiveCall();
++        }
++
+@@ -483,1 +1007,2 @@
+-                if (_activeCall is VoipGroupCall groupCall && groupCall.Id == update.GroupCall.Id && groupCall.ClientService == clientService)
++                var groupCall = FindGroupCall(clientService, update.GroupCall.Id);
++                if (groupCall != null)
+@@ -488,1 +1013,1 @@
+-                    if (closed)
++                    if (closed && groupCall == _startingCall)
+@@ -490,1 +1015,5 @@
+-                        _activeCall = null;
++                        _startingCall = null;
++                    }
++                    else if (closed)
++                    {
++                        SetActiveCall(null);
+@@ -494,14 +1022,0 @@
+-                //else if (_activeCall is VoipCall call && call.GroupCallId == update.GroupCall.Id && !_upgrading)
+-                //{
+-                //    _upgrading = true;
+-
+-                //    ClientService.TryGetChatFromUser(call.UserId, out Chat chat);
+-
+-                //    WindowContext.ForEach(window =>
+-                //    {
+-                //        if (window.Content is VoipWindow page)
+-                //        {
+-                //            _ = JoinAsyncInternal(page.XamlRoot, chat, call.GroupCallId, null, string.Empty, true);
+-                //        }
+-                //    });
+-                //}
+@@ -512,4 +1027,1 @@
+-                foreach (var aggregator in LifetimeService.Current.ResolveAll<IEventAggregator>())
+-                {
+-                    aggregator.Publish(new UpdateActiveCall());
+-                }
++                PublishActiveCall();
+@@ -521,1 +1033,27 @@
+-        private bool _upgrading;
++        // This method expects _activeLock to be locked
++        private VoipGroupCall FindGroupCall(IClientService clientService, int groupCallId)
++        {
++            if (_activeCall is VoipGroupCall activeCall && activeCall.Id == groupCallId && activeCall.ClientService == clientService)
++            {
++                return activeCall;
++            }
++            else if (_startingCall != null && _startingCall.Id == groupCallId && _startingCall.ClientService == clientService)
++            {
++                return _startingCall;
++            }
++
++            return null;
++        }
++
++        /// <summary>
++        /// The link call TDLib is still joining, whose identifier comes with the answer: an update
++        /// about a call nobody knows can be about that one.
++        /// </summary>
++        // This method expects _activeLock to be locked
++        private VoipGroupCall FindJoiningCall(IClientService clientService)
++        {
++            var groupCall = _startingCall ?? _activeCall as VoipGroupCall;
++            return groupCall != null && groupCall.Id == 0 && groupCall.ClientService == clientService
++                ? groupCall
++                : null;
++        }
+@@ -527,1 +1065,2 @@
+-                if (_activeCall is VoipGroupCall groupCall && groupCall.Id == update.GroupCallId && groupCall.ClientService == clientService)
++                var groupCall = FindGroupCall(clientService, update.GroupCallId);
++                if (groupCall != null)
+@@ -531,0 +1071,2 @@
++
++                FindJoiningCall(clientService)?.Defer(update);
+@@ -541,1 +1082,2 @@
+-                if (_activeCall is VoipGroupCall groupCall && groupCall.Id == update.GroupCallId && groupCall.ClientService == clientService)
++                var groupCall = FindGroupCall(clientService, update.GroupCallId);
++                if (groupCall != null)
+@@ -545,0 +1088,2 @@
++
++                FindJoiningCall(clientService)?.Defer(update);
+@@ -606,0 +1151,30 @@
++        // These two come for every chat, so they don't take the lock unless an invitation is ringing:
++        // those of a group call have their own, and ignore messages they don't know, as they do
++        // everything once their call has ended.
++        public void Handle(IClientService clientService, UpdateMessageContent update, MessageGroupCall content)
++        {
++            if (Volatile.Read(ref _activeCall) is VoipGroupCall groupCall && groupCall.ClientService == clientService)
++            {
++                groupCall.Invitations.UpdateMessageContent(update.ChatId, update.MessageId, content);
++            }
++            else if (Volatile.Read(ref _activeCall) is VoipCall { IsInvitation: true } && HasEnded(content))
++            {
++                RemoveInvitation(clientService, update.ChatId, update.MessageId);
++            }
++        }
++
++        public void Handle(IClientService clientService, UpdateDeleteMessages update)
++        {
++            if (Volatile.Read(ref _activeCall) is VoipGroupCall groupCall && groupCall.ClientService == clientService)
++            {
++                groupCall.Invitations.UpdateDeleteMessages(update.ChatId, update.MessageIds);
++            }
++            else if (Volatile.Read(ref _activeCall) is VoipCall { IsInvitation: true })
++            {
++                foreach (var messageId in update.MessageIds)
++                {
++                    RemoveInvitation(clientService, update.ChatId, messageId);
++                }
++            }
++        }
++
+
+diff --git a/Telegram/Services/Calls/VoipGroupCallInvitations.cs b/Telegram/Services/Calls/VoipGroupCallInvitations.cs
+@@ -0,0 +1,704 @@
++//
++// Copyright (c) Fela Ameghino 2015-2026
++//
++// Distributed under the GNU General Public License v3.0. (See accompanying
++// file LICENSE or copy at https://www.gnu.org/licenses/gpl-3.0.txt)
++//
++
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Threading;
++using System.Threading.Tasks;
++using Telegram.Td.Api;
++
++namespace Telegram.Services.Calls
++{
++    /// <summary>
++    /// The people invited to a call who haven't joined it yet, in the order they were invited.
++    /// </summary>
++    /// <remarks>
++    /// TDLib doesn't report them: an invitation is a message in the private chat with each of them,
++    /// and only its edits tell whether the call is still ringing. Other participants' invitations
++    /// are not known at all. In a video chat nobody is called: whoever is invited is mentioned by a
++    /// service message in its chat, and there is nothing to stop or take back.
++    /// </remarks>
++    public partial class VoipGroupCallInvitations
++    {
++        // The server edits the message when the ringing ends; this is for an edit that never comes.
++        public static readonly TimeSpan RingTimeout = TimeSpan.FromSeconds(90);
++
++        // Nobody has to answer: their app joins by itself.
++        private static readonly TimeSpan ExpectedTimeout = TimeSpan.FromSeconds(30);
++
++        // The most users inviteVideoChatParticipants and addChatMembers take.
++        private const int InviteLimit = 10;
++        private const int AddLimit = 20;
++
++        private readonly VoipGroupCall _call;
++
++        // Guards the fields below and every entry. Reached from the UI thread, from TDLib's thread
++        // and from the ring timers.
++        private readonly object _lock = new();
++
++        private readonly List<Entry> _entries = new();
++        private bool _closed;
++
++        public VoipGroupCallInvitations(VoipGroupCall call)
++        {
++            _call = call;
++        }
++
++        /// <summary>
++        /// Raised on whichever thread made the change. Handlers marshal.
++        /// </summary>
++        public event EventHandler<VoipGroupCallInvitations, EventArgs> Changed;
++
++        /// <summary>
++        /// How many people are being called right now.
++        /// </summary>
++        public int CallingCount
++        {
++            get
++            {
++                lock (_lock)
++                {
++                    var count = 0;
++
++                    foreach (var entry in _entries)
++                    {
++                        if (entry.IsCalling)
++                        {
++                            count++;
++                        }
++                    }
++
++                    return count;
++                }
++            }
++        }
++
++        public bool IsCalling(long userId)
++        {
++            lock (_lock)
++            {
++                var index = IndexOf(userId);
++                return index != -1 && _entries[index].IsCalling;
++            }
++        }
++
++        /// <summary>
++        /// Whether someone was invited and hasn't joined yet, called or not.
++        /// </summary>
++        public bool IsInvited(long userId)
++        {
++            lock (_lock)
++            {
++                return IndexOf(userId) != -1;
++            }
++        }
++
++        public List<VoipGroupCallInvitation> GetInvitations()
++        {
++            lock (_lock)
++            {
++                var result = new List<VoipGroupCallInvitation>(_entries.Count);
++
++                foreach (var entry in _entries)
++                {
++                    result.Add(new VoipGroupCallInvitation(entry.UserId)
++                    {
++                        IsCalling = entry.IsCalling,
++                        IsExpected = entry.IsExpected
++                    });
++                }
++
++                return result;
++            }
++        }
++
++        /// <summary>
++        /// Invites everyone at once, and completes when every request has been answered.
++        /// </summary>
++        public async Task<VoipGroupCallInviteResult> InviteAsync(IList<long> userIds, bool video)
++        {
++            var tasks = new List<Task<Td.Api.Object>>(userIds.Count);
++            var invited = new List<long>(userIds.Count);
++
++            foreach (var userId in userIds)
++            {
++                var entry = Add(userId);
++                if (entry != null)
++                {
++                    invited.Add(userId);
++                    tasks.Add(InviteAsync(entry, video));
++                }
++            }
++
++            RaiseChanged();
++
++            var responses = await Task.WhenAll(tasks);
++            var result = new VoipGroupCallInviteResult();
++
++            for (int i = 0; i < responses.Length; i++)
++            {
++                switch (responses[i])
++                {
++                    case InviteGroupCallParticipantResultSuccess:
++                        break;
++                    case InviteGroupCallParticipantResultUserPrivacyRestricted:
++                        result.RestrictedUserIds.Add(invited[i]);
++                        break;
++                    case InviteGroupCallParticipantResultUserAlreadyParticipant:
++                        result.AlreadyParticipantUserIds.Add(invited[i]);
++                        break;
++                    case InviteGroupCallParticipantResultUserWasBanned:
++                        result.BannedUserIds.Add(invited[i]);
++                        break;
++                    case Error error:
++                        result.Error ??= error;
++                        break;
++                }
++            }
++
++            return result;
++        }
++
++        /// <summary>
++        /// Invites people to a video chat, adding to its chat those who aren't in it first. Who can't
++        /// be added isn't invited.
++        /// </summary>
++        public async Task<VoipGroupCallInviteResult> InviteToVideoChatAsync(IList<long> userIds, IList<long> nonMemberIds)
++        {
++            var result = new VoipGroupCallInviteResult();
++
++            if (nonMemberIds.Count > 0)
++            {
++                var added = await AddMembersAsync(nonMemberIds, result);
++                userIds = userIds.Where(x => added.Contains(x) || !nonMemberIds.Contains(x)).ToList();
++            }
++
++            for (int i = 0; i < userIds.Count; i += InviteLimit)
++            {
++                var slice = userIds.Skip(i).Take(InviteLimit).ToArray();
++
++                var response = await _call.ClientService.SendAsync(new InviteVideoChatParticipants(_call.Id, slice));
++                if (response is Error { Code: 400 } && slice.Length > 1)
++                {
++                    // All of them are refused because of any of them.
++                    foreach (var userId in slice)
++                    {
++                        response = await _call.ClientService.SendAsync(new InviteVideoChatParticipants(_call.Id, new[] { userId }));
++                        OnInvitedToVideoChat(new[] { userId }, response, result);
++                    }
++                }
++                else
++                {
++                    OnInvitedToVideoChat(slice, response, result);
++                }
++            }
++
++            return result;
++        }
++
++        private void OnInvitedToVideoChat(long[] userIds, Td.Api.Object response, VoipGroupCallInviteResult result)
++        {
++            if (response is Error error)
++            {
++                result.Error ??= error;
++                return;
++            }
++
++            result.InvitedUserIds.AddRange(userIds);
++
++            lock (_lock)
++            {
++                if (_closed)
++                {
++                    return;
++                }
++
++                foreach (var userId in userIds)
++                {
++                    if (IndexOf(userId) == -1)
++                    {
++                        _entries.Add(new Entry(userId) { IsCalling = false });
++                    }
++                }
++            }
++
++            // After adding them: who joined before the answer has already been looked for here.
++            foreach (var userId in userIds)
++            {
++                if (_call.Participants.Contains(new MessageSenderUser(userId)))
++                {
++                    Remove(userId);
++                }
++            }
++
++            RaiseChanged();
++        }
++
++        private async Task<HashSet<long>> AddMembersAsync(IList<long> userIds, VoipGroupCallInviteResult result)
++        {
++            var added = new HashSet<long>();
++
++            // Only supergroups take more than one at a time.
++            var supergroup = _call.Chat.Type is ChatTypeSupergroup;
++            var limit = supergroup ? AddLimit : 1;
++
++            for (int i = 0; i < userIds.Count; i += limit)
++            {
++                var slice = userIds.Skip(i).Take(limit).ToArray();
++
++                Function request = supergroup
++                    ? new AddChatMembers(_call.Chat.Id, slice)
++                    : new AddChatMember(_call.Chat.Id, slice[0], 100);
++
++                var response = await _call.ClientService.SendAsync(request);
++                if (response is FailedToAddMembers failed)
++                {
++                    added.UnionWith(slice);
++
++                    foreach (var member in failed.FailedToAddMembersValue)
++                    {
++                        added.Remove(member.UserId);
++                        result.FailedToAddMembers.Add(member);
++                    }
++                }
++                else if (response is Error error)
++                {
++                    result.Error ??= error;
++                }
++            }
++
++            return added;
++        }
++
++        /// <summary>
++        /// Adds the other party of the private call this one replaces, who is sent here by the way
++        /// that call ends. There is no invitation to act on, so they are only listed, until they
++        /// join or it has taken too long.
++        /// </summary>
++        public void AddExpected(long userId)
++        {
++            var entry = Add(userId);
++            if (entry == null)
++            {
++                return;
++            }
++
++            lock (_lock)
++            {
++                entry.IsExpected = true;
++
++                if (entry.IsCalling && !_closed)
++                {
++                    entry.Timer = new Timer(OnExpectedTimeout, entry, ExpectedTimeout, Timeout.InfiniteTimeSpan);
++                }
++            }
++
++            RaiseChanged();
++        }
++
++        private Entry Add(long userId)
++        {
++            lock (_lock)
++            {
++                if (_closed)
++                {
++                    return null;
++                }
++
++                var entry = new Entry(userId);
++                var index = IndexOf(userId);
++
++                if (index == -1)
++                {
++                    _entries.Add(entry);
++                }
++                else if (_entries[index].IsCalling)
++                {
++                    return null;
++                }
++                else
++                {
++                    // Called again after not answering: a new message, the same row.
++                    _entries[index] = entry;
++                }
++
++                return entry;
++            }
++        }
++
++        private Task<Td.Api.Object> InviteAsync(Entry entry, bool video)
++        {
++            var completion = new TaskCompletionSource<Td.Api.Object>(TaskCreationOptions.RunContinuationsAsynchronously);
++
++            // Not SendAsync: the edit that ends the ringing arrives on the thread this is answered
++            // on, so the message has to be known before the answer returns.
++            _call.ClientService.Send(new InviteGroupCallParticipant(_call.Id, entry.UserId, video), result =>
++            {
++                OnInvited(entry, result);
++                completion.TrySetResult(result);
++            });
++
++            return completion.Task;
++        }
++
++        private void OnInvited(Entry entry, Td.Api.Object result)
++        {
++            var stopped = false;
++            var canceled = false;
++            var changed = false;
++
++            lock (_lock)
++            {
++                if (result is InviteGroupCallParticipantResultSuccess success)
++                {
++                    entry.ChatId = success.ChatId;
++                    entry.MessageId = success.MessageId;
++
++                    // Either of them was asked for while there was no message to act on.
++                    stopped = entry.IsStopped;
++                    canceled = entry.IsCanceled;
++
++                    if (entry.IsCalling && !_closed)
++                    {
++                        entry.Timer = new Timer(OnRingTimeout, entry, RingTimeout, Timeout.InfiniteTimeSpan);
++                    }
++                }
++                else
++                {
++                    entry.IsCalling = false;
++                    changed = _entries.Remove(entry);
++                }
++            }
++
++            if (canceled)
++            {
++                Revoke(entry.ChatId, entry.MessageId);
++            }
++            else if (stopped)
++            {
++                _call.ClientService.Send(new DeclineGroupCallInvitation(entry.ChatId, entry.MessageId));
++            }
++
++            if (changed)
++            {
++                RaiseChanged();
++            }
++        }
++
++        /// <summary>
++        /// Stops calling, and leaves the invitation for them to join later.
++        /// </summary>
++        public void StopCalling(long userId)
++        {
++            long chatId;
++            long messageId;
++
++            lock (_lock)
++            {
++                var index = IndexOf(userId);
++                if (index == -1 || !_entries[index].IsCalling)
++                {
++                    return;
++                }
++
++                var entry = _entries[index];
++                entry.IsStopped = true;
++                entry.EndCalling();
++
++                chatId = entry.ChatId;
++                messageId = entry.MessageId;
++            }
++
++            // Without a message yet, OnInvited does it.
++            if (messageId != 0)
++            {
++                _call.ClientService.Send(new DeclineGroupCallInvitation(chatId, messageId));
++            }
++
++            RaiseChanged();
++        }
++
++        /// <summary>
++        /// Takes the invitation back, for both sides.
++        /// </summary>
++        public void Cancel(long userId)
++        {
++            long chatId;
++            long messageId;
++
++            lock (_lock)
++            {
++                var index = IndexOf(userId);
++                if (index == -1)
++                {
++                    return;
++                }
++
++                var entry = _entries[index];
++                entry.IsCanceled = true;
++                entry.EndCalling();
++
++                chatId = entry.ChatId;
++                messageId = entry.MessageId;
++
++                _entries.RemoveAt(index);
++            }
++
++            // Without a message yet, OnInvited does it.
++            if (messageId != 0)
++            {
++                Revoke(chatId, messageId);
++            }
++
++            RaiseChanged();
++        }
++
++        private void Revoke(long chatId, long messageId)
++        {
++            // One after the other: the invitation can't be declined once its message is gone, and
++            // it is what stops the ringing.
++            _call.ClientService.Send(new DeclineGroupCallInvitation(chatId, messageId), result =>
++            {
++                _call.ClientService.Send(new DeleteMessages(chatId, new[] { messageId }, true));
++            });
++        }
++
++        /// <summary>
++        /// Forgets the invitation of someone who has joined.
++        /// </summary>
++        public void Remove(long userId)
++        {
++            lock (_lock)
++            {
++                var index = IndexOf(userId);
++                if (index == -1)
++                {
++                    return;
++                }
++
++                _entries[index].EndCalling();
++                _entries.RemoveAt(index);
++            }
++
++            RaiseChanged();
++        }
++
++        public void UpdateMessageContent(long chatId, long messageId, MessageGroupCall content)
++        {
++            if (!content.IsActive && !content.WasMissed)
++            {
++                return;
++            }
++
++            lock (_lock)
++            {
++                var index = IndexOf(chatId, messageId);
++                if (index == -1 || !_entries[index].IsCalling)
++                {
++                    return;
++                }
++
++                _entries[index].EndCalling();
++            }
++
++            RaiseChanged();
++        }
++
++        public void UpdateDeleteMessages(long chatId, Vector<long> messageIds)
++        {
++            var changed = false;
++
++            lock (_lock)
++            {
++                if (_entries.Count == 0)
++                {
++                    return;
++                }
++
++                foreach (var messageId in messageIds)
++                {
++                    var index = IndexOf(chatId, messageId);
++                    if (index != -1)
++                    {
++                        _entries[index].EndCalling();
++                        _entries.RemoveAt(index);
++                        changed = true;
++                    }
++                }
++            }
++
++            if (changed)
++            {
++                RaiseChanged();
++            }
++        }
++
++        /// <summary>
++        /// Called as the call ends. The invitations stay valid: a call outlives whoever leaves it.
++        /// </summary>
++        public void Close()
++        {
++            lock (_lock)
++            {
++                _closed = true;
++
++                foreach (var entry in _entries)
++                {
++                    entry.EndCalling();
++                }
++
++                _entries.Clear();
++            }
++        }
++
++        private void OnRingTimeout(object state)
++        {
++            lock (_lock)
++            {
++                var entry = (Entry)state;
++                if (!entry.IsCalling)
++                {
++                    return;
++                }
++
++                entry.EndCalling();
++            }
++
++            RaiseChanged();
++        }
++
++        private void OnExpectedTimeout(object state)
++        {
++            lock (_lock)
++            {
++                var entry = (Entry)state;
++                if (!entry.IsCalling)
++                {
++                    return;
++                }
++
++                entry.EndCalling();
++                _entries.Remove(entry);
++            }
++
++            RaiseChanged();
++        }
++
++        private int IndexOf(long userId)
++        {
++            for (int i = 0; i < _entries.Count; i++)
++            {
++                if (_entries[i].UserId == userId)
++                {
++                    return i;
++                }
++            }
++
++            return -1;
++        }
++
++        private int IndexOf(long chatId, long messageId)
++        {
++            for (int i = 0; i < _entries.Count; i++)
++            {
++                if (_entries[i].MessageId == messageId && _entries[i].ChatId == chatId)
++                {
++                    return i;
++                }
++            }
++
++            return -1;
++        }
++
++        private void RaiseChanged()
++        {
++            Volatile.Read(ref Changed)?.Invoke(this, EventArgs.Empty);
++        }
++
++        private partial class Entry
++        {
++            public Entry(long userId)
++            {
++                UserId = userId;
++            }
++
++            public long UserId { get; }
++
++            // 0 until the request is answered.
++            public long ChatId { get; set; }
++            public long MessageId { get; set; }
++
++            public bool IsCalling { get; set; } = true;
++            public bool IsExpected { get; set; }
++
++            public bool IsStopped { get; set; }
++            public bool IsCanceled { get; set; }
++
++            public Timer Timer { get; set; }
++
++            public void EndCalling()
++            {
++                IsCalling = false;
++
++                Timer?.Dispose();
++                Timer = null;
++            }
++        }
++    }
++
++    /// <summary>
++    /// A copy, which belongs to whoever asked for it.
++    /// </summary>
++    public partial class VoipGroupCallInvitation
++    {
++        public VoipGroupCallInvitation(long userId)
++        {
++            UserId = userId;
++        }
++
++        public long UserId { get; }
++
++        /// <summary>
++        /// False once they declined, didn't answer, or the call was stopped: they can still join.
++        /// </summary>
++        public bool IsCalling { get; set; }
++
++        /// <summary>
++        /// True if they are coming from the private call this one replaces, with no invitation to
++        /// stop or cancel.
++        /// </summary>
++        public bool IsExpected { get; set; }
++    }
++
++    /// <summary>
++    /// Who was invited to a video chat, and who couldn't be invited, by reason.
++    /// </summary>
++    public partial class VoipGroupCallInviteResult
++    {
++        /// <summary>
++        /// Who was invited to a video chat.
++        /// </summary>
++        public List<long> InvitedUserIds { get; } = new();
++
++        /// <summary>
++        /// Who couldn't be added to the chat of a video chat.
++        /// </summary>
++        public List<FailedToAddMember> FailedToAddMembers { get; } = new();
++
++        public List<long> RestrictedUserIds { get; } = new();
++
++        public List<long> AlreadyParticipantUserIds { get; } = new();
++
++        public List<long> BannedUserIds { get; } = new();
++
++        /// <summary>
++        /// The first of the requests that failed for any other reason, or null.
++        /// </summary>
++        public Error Error { get; set; }
++    }
++}
+diff --git a/Telegram/Views/Calls/VoipWindow.xaml.cs b/Telegram/Views/Calls/VoipWindow.xaml.cs
+@@ -9,0 +10,2 @@
++using System.Collections.Generic;
++using System.Linq;
+@@ -20,0 +23,1 @@
++using Telegram.Views.Popups;
+@@ -63,0 +67,2 @@
++        private ChooseChatsPopup _addPeoplePopup;
++
+@@ -127,1 +132,1 @@
+-                Title.Text = user.FullName();
++                Title.Text = call.GetTitle();
+@@ -259,0 +265,17 @@
++            if (args.State < VoipState.HangingUp)
++            {
++                var ringing = args.State == VoipState.Ringing && !_call.IsOutgoing;
++
++                RingingButtons.Visibility = ringing
++                    ? Visibility.Visible
++                    : Visibility.Collapsed;
++                ActiveButtons.Visibility = ringing
++                    ? Visibility.Collapsed
++                    : Visibility.Visible;
++            }
++            else
++            {
++                // Declined or missed: the buttons stay as they are while the window closes.
++                Accept.IsEnabled = false;
++            }
++
+@@ -264,0 +287,4 @@
++                AddPeople.Visibility = Camera.IsEnabled && _call.State is CallStateReady { IsGroupCallSupported: true }
++                    ? Visibility.Visible
++                    : Visibility.Collapsed;
++
+@@ -282,0 +309,2 @@
++                AddPeople.Visibility = Visibility.Collapsed;
++
+@@ -287,1 +315,3 @@
+-                    VoipState.Ringing => Strings.VoipRinging,
++                    VoipState.Ringing => _call.IsInvitation
++                        ? Strings.ConferenceCallIncoming
++                        : Strings.VoipRinging,
+@@ -316,0 +347,18 @@
++            // It would stay on top of the group call that takes the window over.
++            _addPeoplePopup?.Hide();
++
++            if (_call.IsUpgrading)
++            {
++                // Not closing: the group call takes this window over once it has joined.
++                State.Text = Strings.VoipConnecting;
++
++                // The group call took the microphone state and the capture with it.
++                Mute.IsEnabled = false;
++                Camera.IsEnabled = false;
++                Screen.IsEnabled = false;
++
++                _localVideo.SetState(VoipVideoState.Inactive);
++                _remoteVideo.SetState(VoipVideoState.Inactive);
++                return;
++            }
++
+@@ -939,0 +988,14 @@
++            Release();
++        }
++
++        /// <summary>
++        /// Lets go of the call, when the window closes or when the group call an upgrade turned
++        /// it into replaces this content.
++        /// </summary>
++        public void Release()
++        {
++            if (_closed)
++            {
++                return;
++            }
++
+@@ -1026,1 +1088,1 @@
+-        private void TempAccept_Click(object sender, RoutedEventArgs e)
++        private async void Accept_Click(object sender, RoutedEventArgs e)
+@@ -1028,1 +1090,14 @@
+-            _call.Accept(false);
++            Accept.IsEnabled = false;
++
++            var permissions = await MediaDevicePermissions.CheckAccessAsync(XamlRoot, MediaDeviceAccess.Audio, PopupTheme);
++            if (permissions == false)
++            {
++                Accept.IsEnabled = true;
++                return;
++            }
++
++            // The call can have ended while the permission was being asked for.
++            if (_call.State is CallStatePending)
++            {
++                _call.Accept(_call.IsVideo);
++            }
+@@ -1033,0 +1109,6 @@
++
++            // The call has ended already, so no state change is coming to close the window.
++            if (_call.IsUpgrading)
++            {
++                Window.Close();
++            }
+@@ -1150,0 +1232,96 @@
++        private async void AddPeople_Click(object sender, RoutedEventArgs e)
++        {
++            var link = new SettingsButton
++            {
++                Content = Strings.VoipConferenceShareLink,
++                Glyph = Icons.Link,
++                Style = BootStrapper.Current.Resources["GlyphBadgeButtonPopupStyle"] as Style,
++                Margin = new Thickness(12, 0, 12, 0)
++            };
++
++            // Already on: it carries over to the group call.
++            var video = new CheckBox
++            {
++                Content = Strings.ConferenceCallWithVideo,
++                Margin = new Thickness(24, 0, 24, 0),
++                Visibility = _call.VideoState == VoipVideoState.Inactive
++                    ? Visibility.Visible
++                    : Visibility.Collapsed
++            };
++
++            var header = new StackPanel();
++            header.Children.Add(link);
++            header.Children.Add(video);
++
++            var popup = new ChooseChatsPopup
++            {
++                RequestedTheme = PopupTheme,
++                Header = header
++            };
++
++            var shareLink = false;
++
++            void handler(object s, RoutedEventArgs args)
++            {
++                link.Click -= handler;
++                shareLink = true;
++                popup.Hide();
++            }
++
++            link.Click += handler;
++
++            _addPeoplePopup = popup;
++            var confirm = await this.ShowPopupAsync(_call.ClientService.Session, popup, new ChooseChatsConfigurationInviteToGroupCall(_call));
++            _addPeoplePopup = null;
++
++            if (_closed || _call.IsUpgrading)
++            {
++                return;
++            }
++
++            var userIds = new List<long>();
++
++            if (confirm == ModalPopupResult.Primary)
++            {
++                userIds.AddRange(popup.ViewModel.SelectedItems
++                    .Select(x => x.Type)
++                    .OfType<ChatTypePrivate>()
++                    .Select(x => x.UserId));
++            }
++
++            if (userIds.Count == 0 && !shareLink)
++            {
++                return;
++            }
++
++            AddPeople.IsEnabled = false;
++
++            if (userIds.Count > 0 && video.IsChecked is true && _call.VideoState == VoipVideoState.Inactive)
++            {
++                // Turned on here, and carried over with everything else.
++                var permissions = await MediaDevicePermissions.CheckAccessAsync(XamlRoot, MediaDeviceAccess.Video, PopupTheme);
++                if (_closed || _call.IsUpgrading)
++                {
++                    return;
++                }
++
++                if (permissions)
++                {
++                    _call.VideoState = VoipVideoState.Active;
++                }
++            }
++
++            var error = await LifetimeService.Current.Voip.UpgradeAsync(_call, userIds, _call.VideoState != VoipVideoState.Inactive, shareLink);
++            if (_closed)
++            {
++                return;
++            }
++
++            AddPeople.IsEnabled = true;
++
++            if (error != null)
++            {
++                ToastPopup.ShowError(XamlRoot, error);
++            }
++        }
++
+
+diff --git a/Telegram/Views/Popups/ChooseChatsPopup.xaml.cs b/Telegram/Views/Popups/ChooseChatsPopup.xaml.cs
+@@ -24,0 +25,1 @@
++using Telegram.Services.Calls;
+@@ -414,0 +416,115 @@
++    public record ChooseChatsOptionsInviteToGroupCall : ChooseChatsOptions
++    {
++        private readonly VoipGroupCall _call;
++        private readonly long _userId;
++
++        public ChooseChatsOptionsInviteToGroupCall(VoipGroupCall call)
++            : this()
++        {
++            _call = call;
++        }
++
++        public ChooseChatsOptionsInviteToGroupCall(VoipCall call)
++            : this()
++        {
++            _userId = call.UserId;
++        }
++
++        private ChooseChatsOptionsInviteToGroupCall()
++        {
++            AllowChannelChats = false;
++            AllowGroupChats = false;
++            AllowBotChats = false;
++            AllowSecretChats = false;
++            AllowSelf = false;
++            Mode = ChooseChatsMode.Contacts;
++        }
++
++        public override bool Allow(IClientService clientService, Chat chat)
++        {
++            return chat.Type is ChatTypePrivate
++                && chat.Id != clientService.Options.TelegramServiceNotificationsChatId
++                && clientService.TryGetUser(chat, out User user)
++                && Allow(clientService, user);
++        }
++
++        public override bool Allow(IClientService clientService, User user)
++        {
++            return user.Type is UserTypeRegular
++                && user.Id != clientService.Options.MyId
++                && user.Id != _userId
++                && (_call == null || !_call.Participants.Contains(new MessageSenderUser(user.Id)))
++                && (_call == null || !_call.Invitations.IsCalling(user.Id));
++        }
++    }
++
++    /// <summary>
++    /// Members of the chat a video chat is bound to and, for who can add them there, anybody else.
++    /// </summary>
++    public record ChooseChatsOptionsInviteToVideoChat : ChooseChatsOptions
++    {
++        private readonly VoipGroupCall _call;
++        private readonly HashSet<long> _memberIds = new();
++
++        public ChooseChatsOptionsInviteToVideoChat(VoipGroupCall call)
++        {
++            _call = call;
++
++            CanAddMembers = call.Chat.CanInviteUsers(call.ClientService);
++
++            AllowChannelChats = false;
++            AllowGroupChats = false;
++            AllowBotChats = false;
++            AllowSecretChats = false;
++            AllowSelf = false;
++            Mode = ChooseChatsMode.Contacts;
++        }
++
++        public Chat Chat => _call.Chat;
++
++        public bool CanAddMembers { get; }
++
++        /// <summary>
++        /// Whether someone is known to be a member of the chat: in a large one, not everyone is.
++        /// </summary>
++        public bool IsMember(long userId)
++        {
++            return _memberIds.Contains(userId);
++        }
++
++        /// <summary>
++        /// Returns false for who was in the chat and isn't anymore.
++        /// </summary>
++        public bool AddMember(ChatMember member)
++        {
++            if (member.MemberId is MessageSenderUser user && member.Status
++                is ChatMemberStatusCreator { IsMember: true }
++                or ChatMemberStatusAdministrator
++                or ChatMemberStatusMember
++                or ChatMemberStatusRestricted { IsMember: true })
++            {
++                _memberIds.Add(user.UserId);
++                return true;
++            }
++
++            return false;
++        }
++
++        public override bool Allow(IClientService clientService, Chat chat)
++        {
++            return chat.Type is ChatTypePrivate
++                && chat.Id != clientService.Options.TelegramServiceNotificationsChatId
++                && clientService.TryGetUser(chat, out User user)
++                && Allow(clientService, user);
++        }
++
++        public override bool Allow(IClientService clientService, User user)
++        {
++            return user.Type is UserTypeRegular
++                && user.Id != clientService.Options.MyId
++                && (CanAddMembers || IsMember(user.Id))
++                && !_call.Participants.Contains(new MessageSenderUser(user.Id))
++                && !_call.Invitations.IsInvited(user.Id);
++        }
++    }
++
+@@ -556,0 +673,145 @@
++    public partial class ChooseChatsConfigurationInviteToGroupCall : ChooseChatsConfiguration
++    {
++        private readonly VoipCallBase _call;
++
++        public ChooseChatsConfigurationInviteToGroupCall(VoipGroupCall call)
++        {
++            _call = call;
++        }
++
++        /// <summary>
++        /// For a private call, which becomes a group call with whoever is chosen.
++        /// </summary>
++        public ChooseChatsConfigurationInviteToGroupCall(VoipCall call)
++        {
++            _call = call;
++        }
++
++        public ChooseChatsOptions CreateOptions()
++        {
++            return _call is VoipGroupCall groupCall
++                ? new ChooseChatsOptionsInviteToGroupCall(groupCall)
++                : new ChooseChatsOptionsInviteToGroupCall(_call as VoipCall);
++        }
++
++        // The two parties of a private call take a place each.
++        public long MaxQuantity => Math.Max(0, _call.ClientService.Options.GroupCallParticipantCountMax - (_call is VoipGroupCall groupCall
++            ? groupCall.ParticipantCount + groupCall.Invitations.CallingCount
++            : 2));
++
++        public override bool CanBeSelected(ChooseChatsViewModel viewModel, Chat chat)
++        {
++            return viewModel.Options.Allow(viewModel.ClientService, chat);
++        }
++    }
++
++    public partial class ChooseChatsConfigurationInviteToVideoChat : ChooseChatsConfiguration
++    {
++        private bool _confirming;
++
++        public ChooseChatsConfigurationInviteToVideoChat(VoipGroupCall call)
++        {
++            Options = new ChooseChatsOptionsInviteToVideoChat(call);
++        }
++
++        public ChooseChatsOptionsInviteToVideoChat Options { get; }
++
++        /// <summary>
++        /// Everyone who was chosen, once the selection is confirmed.
++        /// </summary>
++        public IList<long> UserIds { get; private set; } = Array.Empty<long>();
++
++        /// <summary>
++        /// Who of them has to be added to the chat first.
++        /// </summary>
++        public IList<long> NonMemberIds { get; private set; } = Array.Empty<long>();
++
++        public override bool CanBeSelected(ChooseChatsViewModel viewModel, Chat chat)
++        {
++            return Options.Allow(viewModel.ClientService, chat);
++        }
++
++        public override async Task<ModalPopupResult> ConfirmSelectionAsync(ChooseChatsViewModel viewModel, IList<Chat> chats)
++        {
++            // The button stays enabled while the server is asked who is a member.
++            if (_confirming)
++            {
++                return ModalPopupResult.None;
++            }
++
++            _confirming = true;
++
++            var result = await ConfirmMembersAsync(viewModel, chats);
++
++            _confirming = false;
++            return result;
++        }
++
++        private async Task<ModalPopupResult> ConfirmMembersAsync(ChooseChatsViewModel viewModel, IList<Chat> chats)
++        {
++            var users = new List<User>();
++
++            foreach (var chat in chats)
++            {
++                if (viewModel.ClientService.TryGetUser(chat, out User user))
++                {
++                    users.Add(user);
++                }
++            }
++
++            var nonMembers = await GetNonMembersAsync(viewModel.ClientService, users);
++
++            UserIds = users.Select(x => x.Id).ToList();
++            NonMemberIds = nonMembers.Select(x => x.Id).ToList();
++
++            if (nonMembers.Count == 0)
++            {
++                return ModalPopupResult.Primary;
++            }
++
++            var title = nonMembers.Count == 1
++                ? Strings.VoipGroupAddMemberTitle
++                : Locale.Declension(Strings.R.AddManyMembersAlertTitle, nonMembers.Count);
++
++            string message;
++
++            if (nonMembers.Count == 1)
++            {
++                message = string.Format(Strings.VoipGroupAddMemberText, nonMembers[0].FullName(), Options.Chat.Title);
++            }
++            else if (nonMembers.Count <= 5)
++            {
++                message = string.Format(Strings.AddMembersAlertNamesText, string.Join(", ", nonMembers.Select(x => x.FullName())), Options.Chat.Title);
++            }
++            else
++            {
++                message = Locale.Declension(Strings.R.AddManyMembersAlertNamesText, nonMembers.Count, Options.Chat.Title);
++            }
++
++            return await viewModel.ShowPopupAsync(message, title, Strings.Add, Strings.Cancel, requestedTheme: ElementTheme.Dark);
++        }
++
++        private async Task<IList<User>> GetNonMembersAsync(IClientService clientService, IList<User> users)
++        {
++            if (!Options.CanAddMembers)
++            {
++                return Array.Empty<User>();
++            }
++
++            var unknown = users.Where(x => !Options.IsMember(x.Id)).ToList();
++            var nonMembers = new List<User>();
++
++            var responses = await Task.WhenAll(unknown.Select(x => clientService.SendAsync(new GetChatMember(Options.Chat.Id, new MessageSenderUser(x.Id)))));
++
++            for (int i = 0; i < responses.Length; i++)
++            {
++                if (responses[i] is not ChatMember member || !Options.AddMember(member))
++                {
++                    nonMembers.Add(unknown[i]);
++                }
++            }
++
++            return nonMembers;
++        }
++    }
++
+@@ -578,0 +840,13 @@
++        /// <param name="inviteLink">The link to the chat, for a private one, or null for the link to the call.</param>
++        public ChooseChatsConfigurationGroupCall(VoipGroupCall call, string inviteLink)
++        {
++            GroupCallId = call.Id;
++            IsRtmpStream = call.IsRtmpStream;
++            IsChannel = call.IsChannel;
++            InviteLink = inviteLink;
++
++            // Otherwise whoever joins can speak, with either link.
++            CanChooseSelfUnmute = inviteLink == null && call.CanBeManaged && call.MuteNewParticipants;
++            CanSelfUnmute = CanChooseSelfUnmute;
++        }
++
+@@ -582,0 +857,11 @@
++        public bool IsChannel { get; }
++
++        public string InviteLink { get; }
++
++        public bool CanChooseSelfUnmute { get; }
++
++        /// <summary>
++        /// Whether the link lets who joins with it speak without having to be allowed.
++        /// </summary>
++        public bool CanSelfUnmute { get; set; }
++
+@@ -1240,0 +1526,12 @@
++            else if (ViewModel.Configuration is ChooseChatsConfigurationGroupCall { CanChooseSelfUnmute: true } groupCall)
++            {
++                var checkBox = new CheckBox
++                {
++                    Content = Strings.VoipGroupInviteCanSpeak,
++                    IsChecked = groupCall.CanSelfUnmute,
++                    Margin = new Thickness(24, 0, 24, 0)
++                };
++
++                checkBox.Click += CanSelfUnmute_Click;
++                Header = checkBox;
++            }
+@@ -1288,0 +1586,8 @@
++        private void CanSelfUnmute_Click(object sender, RoutedEventArgs e)
++        {
++            if (sender is CheckBox checkBox && ViewModel.Configuration is ChooseChatsConfigurationGroupCall groupCall)
++            {
++                groupCall.CanSelfUnmute = checkBox.IsChecked is true;
++            }
++        }
++
+@@ -2058,1 +2363,3 @@
+-                ChooseChatsConfigurationCreateGroupCall => ViewModel.ClientService.Options.GroupCallParticipantCountMax,
++                // Less the current user, who takes a place as well.
++                ChooseChatsConfigurationCreateGroupCall => ViewModel.ClientService.Options.GroupCallParticipantCountMax - 1,
++                ChooseChatsConfigurationInviteToGroupCall inviteToGroupCall => inviteToGroupCall.MaxQuantity,
+

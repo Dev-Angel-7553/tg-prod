@@ -1,0 +1,108 @@
+diff --git a/src/file.rs b/src/file.rs
+@@ -27,1 +27,5 @@
+-    vf: Vec<bool>,
++    vf: Vec<bool>, // speech flags per frame, from the start: as far as the pieces have needed them (see `heard_to`)
++    frames: usize, // all of them
++    vad: VadState, // where the VAD is: its state, whether it's in speech, the samples it has heard
++    vad_in: bool,
++    vad_done: usize,
+@@ -46,13 +50,1 @@
+-        // speech flags per 40 ms frame, from p > vad_on until p <= vad_off (as live)
+-        let (vad_on, vad_off) = (m.asr.vad_on, m.asr.vad_off);
+-        let mut vf = Vec::with_capacity(a.len() / FR as usize);
+-        let (mut st, mut on, mut done) = (VadState::new(), false, 0);
+-        for f in 0..a.len() / FR as usize {
+-            let end = (f + 1) * FR as usize;
+-            while done + CHUNK <= end {
+-                let p = m.vad.chunk(&mut st, &a[done..done + CHUNK]);
+-                on = p > vad_on || (on && p > vad_off);
+-                done += CHUNK;
+-            }
+-            vf.push(on);
+-        }
++        let frames = a.len() / FR as usize;
+@@ -61,1 +53,2 @@
+-            m, audio: a, vf, lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, ended: true, last_end: 0.0,
++            m, audio: a, vf: Vec::with_capacity(frames), frames, vad: VadState::new(), vad_in: false, vad_done: 0,
++            lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, ended: true, last_end: 0.0,
+@@ -65,0 +59,31 @@
++    /// The speech flags (per 40 ms frame, from p > vad_on until p <= vad_off, as live) up to frame `to` (or the end):
++    /// the VAD goes on from where it stopped, so they are the same as heard all at once, and a long recording's first
++    /// piece doesn't wait for all of it to be heard.
++    fn heard_to(&mut self, to: usize) {
++        let to = to.min(self.frames);
++        let (vad_on, vad_off) = (self.m.asr.vad_on, self.m.asr.vad_off);
++        for f in self.vf.len()..to {
++            let end = (f + 1) * FR as usize;
++            while self.vad_done + CHUNK <= end {
++                let p = self.m.vad.chunk(&mut self.vad, &self.audio[self.vad_done..self.vad_done + CHUNK]);
++                self.vad_in = p > vad_on || (self.vad_in && p > vad_off);
++                self.vad_done += CHUNK;
++            }
++            self.vf.push(self.vad_in);
++        }
++    }
++
++    /// The first frame of speech from `from` on, if any (heard as far as it takes).
++    fn speech_from(&mut self, from: usize) -> Option<usize> {
++        const STEP: usize = 250; // 10 s heard at a time
++        let mut i = from;
++        while i < self.frames {
++            self.heard_to(i + STEP);
++            if let Some(f) = (i..self.vf.len()).find(|&f| self.vf[f]) {
++                return Some(f);
++            }
++            i = self.vf.len();
++        }
++        None
++    }
++
+@@ -98,0 +123,9 @@
++            if self.pending.is_empty() && !self.eof {
++                match m.with_threads(|| self.next_here()) {
++                    Some(w) => self.pending.push_back((w, self.lang)),
++                    None => self.eof = true,
++                }
++            }
++            // a piece tinypar asks nothing about (a recording's first ~300 characters…) reads no lookahead: it's out
++            // at once, the same as after the pieces below are decoded
++            let ready = self.pending.front().is_some_and(|(w, _)| !self.para.reads_lookahead(w));
+@@ -100,1 +133,1 @@
+-            while !self.eof && self.pending.len() < 5 {
++            while !ready && !self.eof && self.pending.len() < 5 {
+@@ -120,1 +153,1 @@
+-        let n = self.vf.len();
++        let n = self.frames;
+@@ -128,1 +161,1 @@
+-            let first = (self.open0..n).find(|&i| self.vf[i])?;
++            let first = self.speech_from(self.open0)?;
+@@ -130,0 +164,2 @@
++            // its flags, the 0.24 s looked into after it, and some for the words' times (see `out`)
++            self.heard_to(cap_end + 6 + (SR / FR) as usize);
+
+diff --git a/src/tinypar.rs b/src/tinypar.rs
+@@ -854,0 +855,23 @@
++    /// Whether [`Self::format_piece`] would ask the model about a sentence of `ws` now (the same steps, without the
++    /// model): if not, it reads no lookahead, and the piece comes out the same before the pieces after it are decoded
++    /// (a recording's first ~300 characters, sentences going on from the piece before).
++    pub(crate) fn reads_lookahead(&self, ws: &[Word]) -> bool {
++        let (mut first, mut prev_ended, mut total) = (self.hist_sents.is_empty(), self.prev_ended, self.total_chars);
++        for sp in split_into_sentences(ws.to_vec()) {
++            let text = join_words(&sp);
++            if text.is_empty() {
++                continue;
++            }
++            let ends_here = sp.last().is_some_and(|w| is_sent_end(&w.text));
++            total += text.chars().count();
++            let merged = !first && (!prev_ended || starts_lowercase(&text));
++            first = false;
++            prev_ended = ends_here;
++            if merged || total < MIN_PARA_CHARS {
++                continue;
++            }
++            return true;
++        }
++        false
++    }
++
+

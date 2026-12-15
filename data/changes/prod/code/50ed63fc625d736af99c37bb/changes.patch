@@ -1,0 +1,890 @@
+diff --git a/adnl/adnl-address-list.cpp b/adnl/adnl-address-list.cpp
+@@ -178,0 +179,16 @@
++td::Result<td::IPAddress> AdnlAddressList::get_quic_address() const {
++  if (!quic_addrs_.empty()) {
++    return quic_addrs_.front();
++  }
++  constexpr int quic_port_offset = 1000;
++  for (const auto &address : addrs_) {
++    auto ip = address->to_ip_address();
++    if (ip.is_ok() && ip.ok().get_port() != 0) {
++      auto endpoint = ip.move_as_ok();
++      endpoint.set_port((endpoint.get_port() + quic_port_offset) % 65536);
++      return endpoint;
++    }
++  }
++  return td::Status::Error("no valid ip address");
++}
++
+
+diff --git a/adnl/adnl-address-list.h b/adnl/adnl-address-list.h
+@@ -113,0 +114,4 @@
++  static bool is_valid_ipv4_endpoint(const td::IPAddress &address) {
++    return address.is_ipv4() && address.get_ipv4() != 0 && address.get_port() != 0;
++  }
++  td::Result<td::IPAddress> get_quic_address() const;
+
+diff --git a/adnl/adnl-peer-table.cpp b/adnl/adnl-peer-table.cpp
+@@ -18,0 +19,2 @@
++#include <algorithm>
++
+@@ -225,0 +228,20 @@
++std::set<td::uint32> AdnlPeerTableImpl::update_custom_quic_endpoints(AdnlNodeIdShort local_id, QuicEndpoints endpoints,
++                                                                     bool add) {
++  for (const auto &[peer_id, endpoint] : endpoints) {
++    auto path = std::make_pair(local_id, peer_id);
++    if (add) {
++      custom_quic_endpoints_.emplace(path, endpoint);
++    } else {
++      auto [begin, end] = custom_quic_endpoints_.equal_range(path);
++      auto it = std::find_if(begin, end, [&](const auto &entry) { return entry.second == endpoint; });
++      CHECK(it != end);
++      custom_quic_endpoints_.erase(it);
++    }
++  }
++  std::set<td::uint32> ips;
++  for (const auto &[_, endpoint] : custom_quic_endpoints_) {
++    ips.insert(endpoint.get_ipv4());
++  }
++  return ips;
++}
++
+@@ -416,0 +439,26 @@
++void AdnlPeerTableImpl::get_quic_endpoint(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, bool allow_discovery,
++                                          td::Promise<td::IPAddress> promise) {
++  auto custom = custom_quic_endpoints_.find({local_id, peer_id});
++  if (allow_discovery && custom == custom_quic_endpoints_.end()) {
++    get_peer_node(local_id, peer_id, promise.wrap([](AdnlNode node) { return node.addr_list().get_quic_address(); }));
++    return;
++  }
++  if (!local_ids_.contains(local_id)) {
++    promise.set_error(td::Status::Error("unknown local id"));
++    return;
++  }
++  // Isolated and explicitly configured paths never use cached peers, config static nodes or DHT.
++  if (auto it = static_nodes_.find(peer_id); it != static_nodes_.end()) {
++    auto endpoint = it->second.addr_list().get_quic_address();
++    if (endpoint.is_ok() && AdnlAddressList::is_valid_ipv4_endpoint(endpoint.ok())) {
++      promise.set_value(endpoint.move_as_ok());
++      return;
++    }
++  }
++  if (custom != custom_quic_endpoints_.end()) {
++    promise.set_value(td::IPAddress{custom->second});
++    return;
++  }
++  promise.set_error(td::Status::Error(ErrorCode::notready, "peer has no registry or configured QUIC endpoint"));
++}
++
+
+diff --git a/adnl/adnl-peer-table.h b/adnl/adnl-peer-table.h
+@@ -107,0 +108,2 @@
++  virtual void get_quic_endpoint(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, bool allow_discovery,
++                                 td::Promise<td::IPAddress> promise) = 0;
+
+diff --git a/adnl/adnl-peer-table.hpp b/adnl/adnl-peer-table.hpp
+@@ -82,0 +83,2 @@
++  std::set<td::uint32> update_custom_quic_endpoints(AdnlNodeIdShort local_id, QuicEndpoints endpoints,
++                                                    bool add) override;
+@@ -141,0 +144,2 @@
++  void get_quic_endpoint(AdnlNodeIdShort local_id, AdnlNodeIdShort peer_id, bool allow_discovery,
++                         td::Promise<td::IPAddress> promise) override;
+@@ -212,0 +217,2 @@
++  // Multiple overlays may independently register the same (local id, peer id) route.
++  std::multimap<std::pair<AdnlNodeIdShort, AdnlNodeIdShort>, td::IPAddress> custom_quic_endpoints_;
+
+diff --git a/adnl/adnl.h b/adnl/adnl.h
+@@ -20,0 +21,3 @@
++#include <map>
++#include <set>
++
+@@ -118,0 +122,5 @@
++  using QuicEndpoints = std::map<AdnlNodeIdShort, td::IPAddress>;
++  // Each local overlay membership registers its endpoints once. Return the IPs of all active registrations.
++  virtual std::set<td::uint32> update_custom_quic_endpoints(AdnlNodeIdShort local_id, QuicEndpoints endpoints,
++                                                            bool add) = 0;
++
+
+diff --git a/overlay/overlay.cpp b/overlay/overlay.cpp
+@@ -488,0 +489,1 @@
++  update_custom_quic_endpoints(true);
+@@ -492,0 +494,1 @@
++  update_custom_quic_endpoints(false);
+@@ -496,0 +499,14 @@
++void OverlayImpl::update_custom_quic_endpoints(bool add) {
++  if (opts_.quic_endpoints_.empty()) {
++    return;
++  }
++  // Forward snapshots directly from the peer table, including during overlay teardown.
++  auto on_ips = [quic = quic_](td::Result<std::set<td::uint32>> ips) {
++    if (ips.is_ok()) {
++      td::actor::send_closure(quic, &adnl::AdnlSenderEx::set_custom_overlay_ips, ips.move_as_ok());
++    }
++  };
++  td::actor::send_closure(adnl_, &adnl::Adnl::update_custom_quic_endpoints, local_id_,
++                          add ? opts_.quic_endpoints_ : std::move(opts_.quic_endpoints_), add, std::move(on_ips));
++}
++
+
+diff --git a/overlay/overlay.hpp b/overlay/overlay.hpp
+@@ -435,0 +436,1 @@
++  void update_custom_quic_endpoints(bool add);
+
+diff --git a/overlay/overlays.h b/overlay/overlays.h
+@@ -213,0 +214,1 @@
++  adnl::Adnl::QuicEndpoints quic_endpoints_;
+
+diff --git a/quic/quic-sender.cpp b/quic/quic-sender.cpp
+@@ -71,21 +70,0 @@
+-td::Result<td::IPAddress> QuicSender::get_ip_address(const adnl::AdnlNode &node) {
+-  const adnl::AdnlAddressList &addr_list = node.addr_list();
+-  if (!addr_list.quic_addrs().empty()) {
+-    td::IPAddress ip = addr_list.quic_addrs()[0];
+-    LOG(DEBUG) << "Quic addr of " << node.compute_short_id() << " is " << ip.get_ip_str() << ":" << ip.get_port();
+-    return ip;
+-  }
+-  for (const auto &addr : addr_list.adnl_addrs()) {
+-    auto r_ip = addr->to_ip_address();
+-    if (r_ip.is_ok() && r_ip.ok().get_port() != 0) {
+-      td::IPAddress ip = r_ip.move_as_ok();
+-      ip.set_port((ip.get_port() + NODE_PORT_OFFSET) % 65536);
+-      LOG(DEBUG) << "Quic addr of " << node.compute_short_id() << " is " << ip.get_ip_str() << ":" << ip.get_port()
+-                 << " (computed from adnl addr)";
+-      return ip;
+-    }
+-  }
+-  LOG(DEBUG) << "No quic addr for " << node.compute_short_id();
+-  return td::Status::Error("no valid ip address");
+-}
+-
+@@ -97,0 +77,1 @@
++    , registry_ips_(options.ip_allowlist)
+@@ -146,1 +126,1 @@
+-      TRY_RESULT(ip, get_ip_address(node));
++      TRY_RESULT(ip, node.addr_list().get_quic_address());
+@@ -156,1 +136,3 @@
+-  server_options_ = options;
++  options.ip_allowlist_enabled = server_options_.ip_allowlist_enabled;
++  options.ip_allowlist = std::move(server_options_.ip_allowlist);
++  server_options_ = std::move(options);
+@@ -160,0 +143,28 @@
++void QuicSender::set_transport_isolation(bool isolated, QuicServer::IpAllowlist ips) {
++  registry_ips_ = std::move(ips);
++  update_ip_allowlist(isolated);
++}
++
++void QuicSender::set_custom_overlay_ips(QuicServer::IpAllowlist ips) {
++  custom_ips_ = std::move(ips);
++  if (server_options_.ip_allowlist_enabled) {
++    update_ip_allowlist(true);
++  }
++}
++
++void QuicSender::update_ip_allowlist(bool isolated) {
++  QuicServer::IpAllowlist ips;
++  if (isolated) {
++    ips = registry_ips_;
++    ips.insert(custom_ips_.begin(), custom_ips_.end());
++  }
++  if (server_options_.ip_allowlist_enabled == isolated && server_options_.ip_allowlist == ips) {
++    return;
++  }
++  server_options_.ip_allowlist_enabled = isolated;
++  server_options_.ip_allowlist = std::move(ips);
++  for (auto &[_, server] : servers_by_port_) {
++    td::actor::send_closure(server, &QuicServer::set_ip_allowlist, isolated, server_options_.ip_allowlist);
++  }
++}
++
+@@ -357,1 +367,1 @@
+-  auto port = (co_await get_ip_address(node)).get_port();
++  auto port = (co_await node.addr_list().get_quic_address()).get_port();
+@@ -500,3 +510,11 @@
+-  auto node = co_await ask(adnl_, &adnl::Adnl::get_peer_node, path.first, path.second).trace("get_peer_node");
+-
+-  auto peer_addr = co_await get_ip_address(node);
++  bool isolated;
++  td::Result<td::IPAddress> endpoint;
++  // Retry if isolation changed while the lookup was in flight.
++  do {
++    isolated = server_options_.ip_allowlist_enabled;
++    endpoint = co_await ask(adnl_, &adnl::AdnlPeerTable::get_quic_endpoint, path.first, path.second, !isolated).wrap();
++  } while (isolated != server_options_.ip_allowlist_enabled);
++  if (endpoint.is_error()) {
++    co_return endpoint.move_as_error_prefix("QUIC peer lookup: ");
++  }
++  auto peer_addr = endpoint.move_as_ok();
+
+diff --git a/quic/quic-sender.h b/quic/quic-sender.h
+@@ -40,0 +41,2 @@
++  void set_transport_isolation(bool isolated, QuicServer::IpAllowlist ips);
++  void set_custom_overlay_ips(QuicServer::IpAllowlist ips) override;
+@@ -103,2 +104,0 @@
+-  static constexpr int NODE_PORT_OFFSET = 1000;
+-
+@@ -107,0 +108,3 @@
++  QuicServer::IpAllowlist registry_ips_;
++  QuicServer::IpAllowlist custom_ips_;
++  void update_ip_allowlist(bool isolated);
+@@ -187,2 +189,0 @@
+-
+-  static td::Result<td::IPAddress> get_ip_address(const adnl::AdnlNode& node);
+
+diff --git a/quic/quic-server.cpp b/quic/quic-server.cpp
+@@ -615,0 +616,19 @@
++bool QuicServer::allows_ip(const td::IPAddress &address) const {
++  return !options_.ip_allowlist_enabled || (address.is_ipv4() && options_.ip_allowlist.contains(address.get_ipv4()));
++}
++
++void QuicServer::set_ip_allowlist(bool enabled, IpAllowlist ips) {
++  options_.ip_allowlist_enabled = enabled;
++  options_.ip_allowlist = std::move(ips);
++  if (!enabled) {
++    return;
++  }
++  for (const auto &[cid, state] : connections_) {
++    if (!allows_ip(state->remote_address)) {
++      to_erase_connections_.emplace_back(cid, false);
++    }
++  }
++  erase_pending_connections();
++  update_alarm();
++}
++
+@@ -942,0 +962,3 @@
++  if (!allows_ip(remote_address)) {
++    return td::Status::Error("QUIC destination IP is outside the allowlist");
++  }
+@@ -1060,1 +1082,1 @@
+-          if (ingress_errors_[i].is_ok()) {
++          if (ingress_errors_[i].is_ok() && allows_ip(ingress_msg_[i].address)) {
+@@ -1088,0 +1111,6 @@
++      if (!allows_ip(ingress_msg_[i].address)) {
++        udp_wire_.dir.at(metrics::Direction::in)
++            .dropped.at(metrics::Reason::isolated)
++            .inc(datagram_count(ingress_messages_[i]));
++        continue;
++      }
+
+diff --git a/tl/generate/scheme/ton_api.tl b/tl/generate/scheme/ton_api.tl
+@@ -570,1 +569,0 @@
+-engine.validator.fullNodeConfig ext_messages_broadcast_disabled:Bool = engine.validator.FullNodeConfig;
+@@ -584,1 +582,0 @@
+-        fullnodeconfig:engine.validator.fullNodeConfig
+@@ -590,1 +588,2 @@
+-engine.validator.customOverlayNode adnl_id:int256 msg_sender:Bool msg_sender_priority:int block_sender:Bool accept_queries:Bool = engine.validator.CustomOverlayNode;
++engine.validator.customOverlayNode adnl_id:int256 msg_sender:Bool msg_sender_priority:int block_sender:Bool accept_queries:Bool
++    quic_ip:string quic_port:int = engine.validator.CustomOverlayNode;
+@@ -740,1 +738,0 @@
+-engine.validator.setExtMessagesBroadcastDisabled disabled:Bool = engine.validator.Success;
+
+diff --git a/validator-engine-console/validator-engine-console-query.cpp b/validator-engine-console/validator-engine-console-query.cpp
+@@ -1315,22 +1314,0 @@
+-td::Status SetExtMessagesBroadcastDisabledQuery::run() {
+-  TRY_RESULT(x, tokenizer_.get_token<int>());
+-  if (x < 0 || x > 1) {
+-    return td::Status::Error("value should be 0 or 1");
+-  }
+-  value = x;
+-  return td::Status::OK();
+-}
+-
+-td::Status SetExtMessagesBroadcastDisabledQuery::send() {
+-  auto b = ton::create_serialize_tl_object<ton::ton_api::engine_validator_setExtMessagesBroadcastDisabled>(value);
+-  td::actor::send_closure(console_, &ValidatorEngineConsole::envelope_send_query, std::move(b), create_promise());
+-  return td::Status::OK();
+-}
+-
+-td::Status SetExtMessagesBroadcastDisabledQuery::receive(td::BufferSlice data) {
+-  TRY_RESULT_PREFIX(f, ton::fetch_tl_object<ton::ton_api::engine_validator_success>(data.as_slice(), true),
+-                    "received incorrect answer: ");
+-  td::TerminalIO::out() << "success\n";
+-  return td::Status::OK();
+-}
+-
+@@ -1397,5 +1375,6 @@
+-      td::TerminalIO::out() << "  " << node->adnl_id_
+-                            << (node->msg_sender_
+-                                    ? (PSTRING() << " (msg sender, p=" << node->msg_sender_priority_ << ")")
+-                                    : "")
+-                            << (node->block_sender_ ? " (block sender)" : "") << "\n";
++      td::TerminalIO::out()
++          << "  " << node->adnl_id_
++          << (node->quic_ip_.empty() ? ""
++                                     : (PSTRING() << " (QUIC " << node->quic_ip_ << ":" << node->quic_port_ << ")"))
++          << (node->msg_sender_ ? (PSTRING() << " (msg sender, p=" << node->msg_sender_priority_ << ")") : "")
++          << (node->block_sender_ ? " (block sender)" : "") << "\n";
+
+diff --git a/validator-engine/validator-engine.cpp b/validator-engine/validator-engine.cpp
+@@ -176,3 +175,0 @@
+-  if (config.fullnodeconfig_) {
+-    full_node_config = ton::validator::fullnode::FullNodeConfig(config.fullnodeconfig_);
+-  }
+@@ -268,5 +264,0 @@
+-  ton::tl_object_ptr<ton::ton_api::engine_validator_fullNodeConfig> full_node_config_obj = {};
+-  if (full_node_config != ton::validator::fullnode::FullNodeConfig()) {
+-    full_node_config_obj = full_node_config.tl();
+-  }
+-
+@@ -326,3 +318,2 @@
+-      full_node.tl(), std::move(full_node_slaves_vec), std::move(full_node_masters_vec),
+-      std::move(full_node_config_obj), std::move(extra_config_obj), std::move(liteserver_vec), std::move(control_vec),
+-      std::move(shards_vec), std::move(gc_vec));
++      full_node.tl(), std::move(full_node_slaves_vec), std::move(full_node_masters_vec), std::move(extra_config_obj),
++      std::move(liteserver_vec), std::move(control_vec), std::move(shards_vec), std::move(gc_vec));
+@@ -2216,0 +2208,3 @@
++  if (transport_isolated_) {
++    td::actor::send_closure(dht_nodes_.at(id), &ton::dht::Dht::set_enabled, false);
++  }
+@@ -2252,0 +2247,18 @@
++void ValidatorEngine::set_transport_isolation(bool isolated, std::set<td::uint32> allowed_ips) {
++  td::actor::send_closure(quic_, &ton::quic::QuicSender::set_transport_isolation, isolated, std::move(allowed_ips));
++  if (transport_isolated_ == isolated) {
++    return;
++  }
++  transport_isolated_ = isolated;
++  LOG(WARNING) << (isolated ? "Isolating transport" : "Restoring public transport");
++  td::actor::send_closure(adnl_network_manager_, &ton::adnl::AdnlNetworkManager::set_enabled, !isolated);
++  for (auto &[_, dht] : dht_nodes_) {
++    td::actor::send_closure(dht, &ton::dht::Dht::set_enabled, !isolated);
++  }
++  td::actor::ActorId<ton::dht::Dht> dht;
++  if (!isolated && !default_dht_node_.is_zero()) {
++    dht = dht_nodes_.at(default_dht_node_).get();
++  }
++  td::actor::send_closure(adnl_, &ton::adnl::Adnl::register_dht_node, dht);
++}
++
+@@ -2329,2 +2341,3 @@
+-    ton::validator::fullnode::FullNodeOptions full_node_options = full_node_options_;
+-    full_node_options.config_ = config_.full_node_config;
++    auto transport_callback = [self = actor_id(this)](bool isolated, std::set<td::uint32> allowed_ips) {
++      td::actor::send_closure(self, &ValidatorEngine::set_transport_isolation, isolated, std::move(allowed_ips));
++    };
+@@ -2332,3 +2345,3 @@
+-        full_node_id_, validator_options_->zero_block_id().file_hash, full_node_options, keyring_.get(), adnl_.get(),
+-        default_dht_node_.is_zero() ? td::actor::ActorId<ton::dht::Dht>{} : dht_nodes_[default_dht_node_].get(),
+-        overlay_manager_.get(), validator_manager_.get(), full_node_client_.get(), db_root_, std::move(P));
++        full_node_id_, validator_options_->zero_block_id().file_hash, full_node_options_, keyring_.get(), adnl_.get(),
++        overlay_manager_.get(), validator_manager_.get(), full_node_client_.get(), db_root_,
++        std::move(transport_callback), std::move(P));
+@@ -2710,4 +2723,2 @@
+-    td::actor::send_closure(adnl_, &ton::adnl::Adnl::register_dht_node, d);
+-    td::actor::send_closure(overlay_manager_, &ton::overlay::Overlays::update_dht_node, d);
+-    if (!full_node_.empty()) {
+-      td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::update_dht_node, d);
++    if (!transport_isolated_) {
++      td::actor::send_closure(adnl_, &ton::adnl::Adnl::register_dht_node, d);
+@@ -2714,0 +2726,1 @@
++    td::actor::send_closure(overlay_manager_, &ton::overlay::Overlays::update_dht_node, d);
+@@ -3130,1 +3142,1 @@
+-                            ton::validator::fullnode::CustomOverlayParams::fetch(*overlay),
++                            ton::validator::fullnode::CustomOverlayParams::fetch(*overlay).ensure().move_as_ok(),
+@@ -4545,27 +4556,0 @@
+-void ValidatorEngine::run_control_query(ton::ton_api::engine_validator_setExtMessagesBroadcastDisabled &query,
+-                                        td::BufferSlice data, ton::PublicKeyHash src, td::uint32 perm,
+-                                        td::Promise<td::BufferSlice> promise) {
+-  if (!(perm & ValidatorEnginePermissions::vep_modify)) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::error, "not authorized")));
+-    return;
+-  }
+-  if (!started_) {
+-    promise.set_value(create_control_query_error(td::Status::Error(ton::ErrorCode::notready, "not started")));
+-    return;
+-  }
+-
+-  if (config_.full_node_config.ext_messages_broadcast_disabled_ == query.disabled_) {
+-    promise.set_value(ton::create_serialize_tl_object<ton::ton_api::engine_validator_success>());
+-    return;
+-  }
+-  config_.full_node_config.ext_messages_broadcast_disabled_ = query.disabled_;
+-  td::actor::send_closure(full_node_, &ton::validator::fullnode::FullNode::set_config, config_.full_node_config);
+-  write_config([promise = std::move(promise)](td::Result<> R) mutable {
+-    if (R.is_error()) {
+-      promise.set_value(create_control_query_error(R.move_as_error()));
+-    } else {
+-      promise.set_value(ton::create_serialize_tl_object<ton::ton_api::engine_validator_success>());
+-    }
+-  });
+-}
+-
+@@ -4583,9 +4567,0 @@
+-  auto &overlay = query.overlay_;
+-  std::vector<ton::adnl::AdnlNodeIdShort> nodes;
+-  std::map<ton::adnl::AdnlNodeIdShort, int> senders;
+-  for (const auto &node : overlay->nodes_) {
+-    nodes.emplace_back(node->adnl_id_);
+-    if (node->msg_sender_) {
+-      senders[ton::adnl::AdnlNodeIdShort{node->adnl_id_}] = node->msg_sender_priority_;
+-    }
+-  }
+@@ -4592,0 +4569,4 @@
++  if (params.is_error()) {
++    promise.set_value(create_control_query_error(params.move_as_error()));
++    return;
++  }
+@@ -4594,1 +4574,1 @@
+-      full_node_, &ton::validator::fullnode::FullNode::add_custom_overlay, std::move(params),
++      full_node_, &ton::validator::fullnode::FullNode::add_custom_overlay, params.move_as_ok(),
+
+diff --git a/validator/full-node-custom-overlays.cpp b/validator/full-node-custom-overlays.cpp
+@@ -122,1 +122,1 @@
+-  if (!inited_ || opts_.config_.ext_messages_broadcast_disabled_) {
++  if (!inited_) {
+@@ -278,0 +279,2 @@
++  quic_endpoints_.erase(local_id_);
++  overlay_options.quic_endpoints_ = std::move(quic_endpoints_);
+@@ -286,1 +288,1 @@
+-      overlay_options);
++      std::move(overlay_options));
+
+diff --git a/validator/full-node-custom-overlays.hpp b/validator/full-node-custom-overlays.hpp
+@@ -48,4 +47,0 @@
+-  void set_config(FullNodeConfig config) {
+-    opts_.config_ = std::move(config);
+-  }
+-
+@@ -65,0 +62,1 @@
++      , quic_endpoints_(std::move(params.quic_endpoints_))
+@@ -82,0 +80,1 @@
++  adnl::Adnl::QuicEndpoints quic_endpoints_;
+
+diff --git a/validator/full-node.cpp b/validator/full-node.cpp
+@@ -21,0 +22,1 @@
++#include <utility>
+@@ -101,3 +102,1 @@
+-  for (auto &p : custom_overlays_) {
+-    update_custom_overlay(p.second);
+-  }
++  update_custom_overlays();
+@@ -123,3 +122,1 @@
+-  for (auto &p : custom_overlays_) {
+-    update_custom_overlay(p.second);
+-  }
++  update_custom_overlays();
+@@ -141,0 +139,1 @@
++    update_custom_overlays();
+@@ -151,0 +150,1 @@
++  update_custom_overlays();
+@@ -220,18 +219,1 @@
+-  for (auto &p : custom_overlays_) {
+-    update_custom_overlay(p.second);
+-  }
+-}
+-
+-void FullNodeImpl::set_config(FullNodeConfig config) {
+-  opts_.config_ = config;
+-  for (auto &s : shards_) {
+-    if (!s.second.actor.empty()) {
+-      td::actor::send_closure(s.second.actor, &FullNodeShard::set_config, config);
+-    }
+-  }
+-  for (auto &overlay : custom_overlays_) {
+-    for (auto &actor : overlay.second.actors_) {
+-      td::actor::send_closure(actor.second, &FullNodeCustomOverlay::set_config, config);
+-    }
+-  }
+-  protected_overlays_.set_config(std::move(config));
++  update_custom_overlays();
+@@ -249,0 +232,11 @@
++  // QUIC shares connections across overlays, so each peer must have a consistent address.
++  for (const auto &[id, endpoint] : params.quic_endpoints_) {
++    for (const auto &[other_name, other] : custom_overlays_) {
++      const auto &addresses = other.params_.quic_endpoints_;
++      if (auto it = addresses.find(id); it != addresses.end() && it->second != endpoint) {
++        promise.set_error(
++            td::Status::Error(PSTRING() << "QUIC endpoint for " << id << " conflicts with overlay " << other_name));
++        return;
++      }
++    }
++  }
+@@ -331,1 +324,1 @@
+-    if (active || overlay_exists || !public_overlays_enabled_) {
++    if (active || overlay_exists || network_mode_ != NetworkMode::Public) {
+@@ -355,1 +348,1 @@
+-  if (!public_overlays_enabled_) {
++  if (network_mode_ != NetworkMode::Public) {
+@@ -379,2 +372,2 @@
+-void FullNodeImpl::set_public_overlays_enabled(bool enabled) {
+-  if (public_overlays_enabled_ == enabled) {
++void FullNodeImpl::set_network_mode(NetworkMode mode) {
++  if (network_mode_ == mode) {
+@@ -383,3 +376,4 @@
+-  public_overlays_enabled_ = enabled;
+-  LOG(WARNING) << (enabled ? "Enabling" : "Disabling") << " public overlays based on protected overlay eligibility";
+-  if (!enabled) {
++  auto previous_mode = std::exchange(network_mode_, mode);
++  if (mode == NetworkMode::Isolated) {
++    set_transport_isolation_(true, registry_addresses_->ips);
++    LOG(WARNING) << "Disabling public overlays based on protected overlay eligibility";
+@@ -391,0 +386,4 @@
++  if (previous_mode == NetworkMode::Isolated) {
++    set_transport_isolation_(false, {});
++  }
++  LOG(WARNING) << "Enabling public overlays based on protected overlay eligibility";
+@@ -401,1 +399,14 @@
+-void FullNodeImpl::update_public_overlay_mode(double protected_overlay_authority_until) {
++void FullNodeImpl::on_registry_addresses(ValidatorRegistryAddresses addresses) {
++  auto previous = std::exchange(registry_addresses_, std::move(addresses));
++  const bool refresh_allowlist =
++      previous && network_mode_ == NetworkMode::Isolated && previous->ips != registry_addresses_->ips;
++  if (!previous || previous->matching_local_ids != registry_addresses_->matching_local_ids) {
++    update_protected_and_public_overlays();
++  }
++  // A mode transition already installed or cleared the allowlist.
++  if (refresh_allowlist && network_mode_ == NetworkMode::Isolated) {
++    set_transport_isolation_(true, registry_addresses_->ips);
++  }
++}
++
++void FullNodeImpl::update_network_mode(double protected_overlay_authority_until) {
+@@ -408,1 +419,1 @@
+-    set_public_overlays_enabled(true);
++    set_network_mode(NetworkMode::Public);
+@@ -414,1 +424,0 @@
+-
+@@ -426,6 +436,3 @@
+-  if (enable_public_overlays_at > td::Clocks::system()) {
+-    set_public_overlays_enabled(false);
+-    enable_public_overlays_at_ = td::Timestamp::at_unix(enable_public_overlays_at);
+-    alarm_timestamp().relax(enable_public_overlays_at_);
+-  } else {
+-    set_public_overlays_enabled(true);
++  if (enable_public_overlays_at <= td::Clocks::system()) {
++    set_network_mode(NetworkMode::Public);
++    return;
+@@ -432,0 +440,12 @@
++  if (registry_addresses_) {
++    const auto &ids = protected_overlays_.local_transport_ids();
++    const auto &matching = registry_addresses_->matching_local_ids;
++    if (!std::includes(matching.begin(), matching.end(), ids.begin(), ids.end())) {
++      set_network_mode(NetworkMode::Public);
++      return;
++    }
++    set_network_mode(NetworkMode::Isolated);
++  }
++  // Keep the warmup deadline even while waiting for the first registry snapshot.
++  enable_public_overlays_at_ = td::Timestamp::at_unix(enable_public_overlays_at);
++  alarm_timestamp().relax(enable_public_overlays_at_);
+@@ -452,1 +471,1 @@
+-  update_public_overlay_mode(authority_until);
++  update_network_mode(authority_until);
+@@ -480,5 +499,3 @@
+-  if (!opts_.config_.ext_messages_broadcast_disabled_) {
+-    auto protected_overlay = protected_overlays_.choose_overlay(dst.as_leaf_shard()).first;
+-    if (!protected_overlay.empty()) {
+-      td::actor::send_closure(protected_overlay, &FullNodeProtectedOverlay::send_external_message, data.clone());
+-    }
++  auto protected_overlay = protected_overlays_.choose_overlay(dst.as_leaf_shard()).first;
++  if (!protected_overlay.empty()) {
++    td::actor::send_closure(protected_overlay, &FullNodeProtectedOverlay::send_external_message, data.clone());
+@@ -486,2 +503,1 @@
+-  bool is_validator_or_collator = !local_keys_.empty() || !local_collator_nodes_.empty();
+-  if (skip_public || opts_.config_.ext_messages_broadcast_disabled_ || is_validator_or_collator) {
++  if (skip_public) {
+@@ -492,1 +508,1 @@
+-    VLOG_IF(full_node, WARNING, public_overlays_enabled_) << "dropping OUT ext message to unknown shard";
++    VLOG_IF(full_node, WARNING, network_mode_ == NetworkMode::Public) << "dropping OUT ext message to unknown shard";
+@@ -500,1 +516,1 @@
+-  if (!opts_.public_rebroadcast_enabled_ || opts_.config_.ext_messages_broadcast_disabled_) {
++  if (!opts_.public_rebroadcast_enabled_) {
+@@ -532,1 +548,1 @@
+-      VLOG_IF(full_node, WARNING, public_overlays_enabled_)
++      VLOG_IF(full_node, WARNING, network_mode_ == NetworkMode::Public)
+@@ -555,1 +571,2 @@
+-      VLOG_IF(full_node, WARNING, public_overlays_enabled_) << "dropping OUT block finality broadcast to unknown shard";
++      VLOG_IF(full_node, WARNING, network_mode_ == NetworkMode::Public)
++          << "dropping OUT block finality broadcast to unknown shard";
+@@ -628,1 +645,1 @@
+-    set_public_overlays_enabled(true);
++    set_network_mode(NetworkMode::Public);
+@@ -797,1 +814,1 @@
+-  if (!client_.empty() || !public_overlays_enabled_) {
++  if (!client_.empty() || network_mode_ != NetworkMode::Public) {
+@@ -858,1 +875,3 @@
+-    update_private_overlays();
++    update_custom_overlays();
++    update_validator_telemetry_collector();
++    update_plumtree_stats_collector();
+@@ -1185,0 +1205,3 @@
++    void on_registry_addresses(ValidatorRegistryAddresses addresses) override {
++      td::actor::send_closure(id_, &FullNodeImpl::on_registry_addresses, std::move(addresses));
++    }
+@@ -1252,1 +1274,1 @@
+-void FullNodeImpl::update_private_overlays() {
++void FullNodeImpl::update_custom_overlays() {
+@@ -1256,6 +1277,0 @@
+-
+-  update_validator_telemetry_collector();
+-  update_plumtree_stats_collector();
+-  if (local_keys_.empty()) {
+-    return;
+-  }
+@@ -1268,0 +1285,3 @@
++    if (overlay.actors_.contains(local_id)) {
++      return;
++    }
+@@ -1281,0 +1301,3 @@
++  for (const auto &[id, _] : local_collator_nodes_) {
++    try_local_id(id);
++  }
+@@ -1327,1 +1349,1 @@
+-                           td::actor::ActorId<dht::Dht> dht, td::actor::ActorId<overlay::Overlays> overlays,
++                           td::actor::ActorId<overlay::Overlays> overlays,
+@@ -1330,1 +1352,1 @@
+-                           td::Promise<td::Unit> started_promise)
++                           TransportCallback set_transport_isolation, td::Promise<td::Unit> started_promise)
+@@ -1335,1 +1356,0 @@
+-    , dht_(dht)
+@@ -1339,0 +1361,1 @@
++    , set_transport_isolation_(std::move(set_transport_isolation))
+@@ -1342,1 +1363,0 @@
+-    , protected_overlays_(opts.config_)
+@@ -1350,1 +1371,1 @@
+-                                               td::actor::ActorId<adnl::Adnl> adnl, td::actor::ActorId<dht::Dht> dht,
++                                               td::actor::ActorId<adnl::Adnl> adnl,
+@@ -1353,0 +1375,1 @@
++                                               TransportCallback set_transport_isolation,
+@@ -1355,2 +1377,2 @@
+-  return td::actor::create_actor<FullNodeImpl>("fullnode", adnl_id, zero_state_file_hash, opts, keyring, adnl, dht,
+-                                               overlays, validator_manager, client, db_root,
++  return td::actor::create_actor<FullNodeImpl>("fullnode", adnl_id, zero_state_file_hash, opts, keyring, adnl, overlays,
++                                               validator_manager, client, db_root, std::move(set_transport_isolation),
+@@ -1360,8 +1381,0 @@
+-FullNodeConfig::FullNodeConfig(const tl_object_ptr<ton_api::engine_validator_fullNodeConfig> &obj)
+-    : ext_messages_broadcast_disabled_(obj->ext_messages_broadcast_disabled_) {
+-}
+-
+-tl_object_ptr<ton_api::engine_validator_fullNodeConfig> FullNodeConfig::tl() const {
+-  return create_tl_object<ton_api::engine_validator_fullNodeConfig>(ext_messages_broadcast_disabled_);
+-}
+-
+@@ -1374,1 +1388,1 @@
+-CustomOverlayParams CustomOverlayParams::fetch(const ton_api::engine_validator_customOverlay &f) {
++td::Result<CustomOverlayParams> CustomOverlayParams::fetch(const ton_api::engine_validator_customOverlay &f) {
+@@ -1378,1 +1392,13 @@
+-    c.nodes_.emplace_back(node->adnl_id_);
++    auto id = adnl::AdnlNodeIdShort{node->adnl_id_};
++    c.nodes_.push_back(id);
++    if (!node->quic_ip_.empty() || node->quic_port_ != 0) {
++      td::IPAddress endpoint;
++      TRY_STATUS(endpoint.init_ipv4_port(node->quic_ip_, node->quic_port_));
++      if (!adnl::AdnlAddressList::is_valid_ipv4_endpoint(endpoint)) {
++        return td::Status::Error("invalid custom overlay QUIC endpoint");
++      }
++      auto [it, inserted] = c.quic_endpoints_.emplace(id, endpoint);
++      if (!inserted && it->second != endpoint) {
++        return td::Status::Error(PSTRING() << "conflicting QUIC endpoints for " << id);
++      }
++    }
+@@ -1380,1 +1406,1 @@
+-      c.msg_senders_[adnl::AdnlNodeIdShort{node->adnl_id_}] = node->msg_sender_priority_;
++      c.msg_senders_[id] = node->msg_sender_priority_;
+@@ -1383,1 +1409,1 @@
+-      c.block_senders_.emplace(node->adnl_id_);
++      c.block_senders_.insert(id);
+@@ -1386,1 +1412,1 @@
+-      c.accept_queries_.emplace(node->adnl_id_);
++      c.accept_queries_.insert(id);
+
+diff --git a/validator/full-node.h b/validator/full-node.h
+@@ -20,0 +21,2 @@
++#include <functional>
++#include <set>
+@@ -26,1 +27,0 @@
+-#include "dht/dht.h"
+@@ -43,9 +43,0 @@
+-struct FullNodeConfig {
+-  FullNodeConfig() = default;
+-  FullNodeConfig(const tl_object_ptr<ton_api::engine_validator_fullNodeConfig>& obj);
+-  tl_object_ptr<ton_api::engine_validator_fullNodeConfig> tl() const;
+-  bool operator==(const FullNodeConfig& rhs) const = default;
+-
+-  bool ext_messages_broadcast_disabled_ = false;
+-};
+-
+@@ -53,1 +44,0 @@
+-  FullNodeConfig config_;
+@@ -73,0 +65,1 @@
++  adnl::Adnl::QuicEndpoints quic_endpoints_;
+@@ -82,1 +74,1 @@
+-  static CustomOverlayParams fetch(const ton_api::engine_validator_customOverlay& f);
++  static td::Result<CustomOverlayParams> fetch(const ton_api::engine_validator_customOverlay& f);
+@@ -135,2 +126,0 @@
+-  virtual void update_dht_node(td::actor::ActorId<dht::Dht> dht) = 0;
+-
+@@ -149,1 +138,0 @@
+-  virtual void set_config(FullNodeConfig config) = 0;
+@@ -188,0 +178,2 @@
++  using TransportCallback = std::function<void(bool isolated, std::set<td::uint32> allowed_ips)>;
++
+@@ -191,1 +182,1 @@
+-                                              td::actor::ActorId<adnl::Adnl> adnl, td::actor::ActorId<dht::Dht> dht,
++                                              td::actor::ActorId<adnl::Adnl> adnl,
+@@ -194,0 +186,1 @@
++                                              TransportCallback set_transport_isolation,
+
+diff --git a/validator/full-node.hpp b/validator/full-node.hpp
+@@ -26,0 +27,1 @@
++#include <optional>
+@@ -65,4 +65,0 @@
+-  void update_dht_node(td::actor::ActorId<dht::Dht> dht) override {
+-    dht_ = dht;
+-  }
+-
+@@ -81,1 +77,0 @@
+-  void set_config(FullNodeConfig config) override;
+@@ -87,0 +84,1 @@
++  void on_registry_addresses(ValidatorRegistryAddresses addresses);
+@@ -141,1 +138,1 @@
+-               td::actor::ActorId<dht::Dht> dht, td::actor::ActorId<overlay::Overlays> overlays,
++               td::actor::ActorId<overlay::Overlays> overlays,
+@@ -144,1 +141,1 @@
+-               td::Promise<td::Unit> started_promise);
++               TransportCallback set_transport_isolation, td::Promise<td::Unit> started_promise);
+@@ -169,0 +167,1 @@
++  enum class NetworkMode { Public, Isolated };
+@@ -171,2 +169,2 @@
+-  void set_public_overlays_enabled(bool enabled);
+-  void update_public_overlay_mode(double protected_overlay_authority_until);
++  void set_network_mode(NetworkMode mode);
++  void update_network_mode(double protected_overlay_authority_until);
+@@ -186,1 +184,2 @@
+-  bool public_overlays_enabled_ = false;
++  std::optional<NetworkMode> network_mode_;  // Unset until bootstrap needs a query or we can decide on isolation.
++  std::optional<ValidatorRegistryAddresses> registry_addresses_;
+@@ -194,1 +192,0 @@
+-  td::actor::ActorId<dht::Dht> dht_;
+@@ -209,0 +208,1 @@
++  TransportCallback set_transport_isolation_;
+@@ -229,1 +228,1 @@
+-  void update_private_overlays();
++  void update_custom_overlays();
+
+diff --git a/validator/interfaces/validator-manager.h b/validator/interfaces/validator-manager.h
+@@ -315,0 +316,2 @@
++  virtual void update_registry_addresses(ValidatorRegistryAddresses addresses) {
++  }
+
+diff --git a/validator/manager.cpp b/validator/manager.cpp
+@@ -2003,0 +2004,3 @@
++  // Shard downloads can need registry peers before the first regular masterchain update.
++  td::actor::send_closure(validator_registry_watcher_, &ValidatorRegistryWatcher::init_addresses,
++                          last_masterchain_state_);
+
+diff --git a/validator/manager.hpp b/validator/manager.hpp
+@@ -366,0 +367,4 @@
++  void update_registry_addresses(ValidatorRegistryAddresses addresses) override {
++    callback_->on_registry_addresses(std::move(addresses));
++  }
++
+
+diff --git a/validator/validator-registry-watcher.cpp b/validator/validator-registry-watcher.cpp
+@@ -412,1 +412,3 @@
+-    td::actor::send_closure(adnl_, &adnl::Adnl::add_local_id_callback, std::make_unique<Cb>(actor_id(this)));
++    // ADNL replays all existing local IDs before completing the registration.
++    td::actor::send_closure(adnl_, &adnl::Adnl::add_local_id_callback, std::make_unique<Cb>(actor_id(this)),
++                            td::promise_send_closure(actor_id(this), &ValidatorRegistryWatcherImpl::local_ids_loaded));
+@@ -427,0 +430,6 @@
++  void init_addresses(Ref<MasterchainState> mc_state) override {
++    auto new_registry_state = ValidatorRegistryState::fetch(std::move(mc_state));
++    read_adnl_id_diff(*new_registry_state);
++    registry_state_ = std::move(new_registry_state);
++  }
++
+@@ -443,1 +451,2 @@
+-  bool inited_ = false;
++  bool registry_loaded_ = false;
++  bool local_ids_loaded_ = false;
+@@ -489,0 +499,1 @@
++  void notify_registry_addresses();
+@@ -491,0 +502,8 @@
++  void local_ids_loaded(td::Result<td::Unit> result) {
++    if (result.is_error()) {
++      LOG(ERROR) << "Failed to register ADNL local ID callback: " << result.move_as_error();
++    }
++    local_ids_loaded_ = true;
++    notify_registry_addresses();
++  }
++
+@@ -494,2 +512,5 @@
+-    local_adnl_ids_.emplace(id_full.compute_short_id(),
+-                            LocalAdnlId{.id_full = id_full, .address_list = std::move(address_list)});
++    auto id = id_full.compute_short_id();
++    local_adnl_ids_.emplace(id, LocalAdnlId{.id_full = id_full, .address_list = std::move(address_list)});
++    if (stored_adnl_ids_.contains(id)) {
++      notify_registry_addresses();
++    }
+@@ -505,0 +527,3 @@
++    if (stored_adnl_ids_.contains(id)) {
++      notify_registry_addresses();
++    }
+@@ -509,0 +534,3 @@
++    if (stored_adnl_ids_.contains(id)) {
++      notify_registry_addresses();
++    }
+@@ -521,0 +549,1 @@
++  const bool first_block = mc_state_.is_null();
+@@ -556,1 +584,1 @@
+-  if (mc_state_->is_key_state() || !inited_) {
++  if (mc_state_->is_key_state() || first_block) {
+@@ -559,1 +586,0 @@
+-  inited_ = true;
+@@ -676,0 +704,1 @@
++  bool addresses_changed = !registry_loaded_;
+@@ -688,0 +717,1 @@
++            addresses_changed = true;
+@@ -697,0 +727,1 @@
++        addresses_changed = true;
+@@ -715,0 +746,37 @@
++  registry_loaded_ = true;
++  if (addresses_changed) {
++    notify_registry_addresses();
++  }
++}
++
++void ValidatorRegistryWatcherImpl::notify_registry_addresses() {
++  if (!registry_loaded_ || !local_ids_loaded_) {
++    return;
++  }
++  ValidatorRegistryAddresses addresses;
++  for (const auto& [id, stored] : stored_adnl_ids_) {
++    if (!stored.node) {
++      continue;
++    }
++    const auto& list = stored.node->addr_list();
++    for (const auto& address : list.quic_addrs()) {
++      if (adnl::AdnlAddressList::is_valid_ipv4_endpoint(address)) {
++        addresses.ips.insert(address.get_ipv4());
++      }
++    }
++    for (const auto& address : list.adnl_addrs()) {
++      auto ip = address->to_ip_address();
++      if (ip.is_ok() && adnl::AdnlAddressList::is_valid_ipv4_endpoint(ip.ok())) {
++        addresses.ips.insert(ip.ok().get_ipv4());
++      }
++    }
++    if (auto local = local_adnl_ids_.find(id); local != local_adnl_ids_.end()) {
++      auto registered = list.get_quic_address();
++      auto configured = local->second.address_list.get_quic_address();
++      if (registered.is_ok() && adnl::AdnlAddressList::is_valid_ipv4_endpoint(registered.ok()) && configured.is_ok() &&
++          registered.ok() == configured.ok()) {
++        addresses.matching_local_ids.insert(id);
++      }
++    }
++  }
++  td::actor::send_closure(manager_, &ValidatorManager::update_registry_addresses, std::move(addresses));
+
+diff --git a/validator/validator.h b/validator/validator.h
+@@ -22,0 +23,1 @@
++#include <set>
+@@ -263,0 +265,5 @@
++struct ValidatorRegistryAddresses {
++  std::set<td::uint32> ips;
++  std::set<adnl::AdnlNodeIdShort> matching_local_ids;
++};
++
+@@ -274,0 +281,2 @@
++    virtual void on_registry_addresses(ValidatorRegistryAddresses addresses) {
++    }
+

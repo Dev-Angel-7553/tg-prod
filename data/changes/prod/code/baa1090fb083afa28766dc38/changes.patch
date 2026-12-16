@@ -1,0 +1,1662 @@
+diff --git a/Telegram/SourceFiles/core/core_syntax_highlighting.cpp b/Telegram/SourceFiles/core/core_syntax_highlighting.cpp
+@@ -0,0 +1,300 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "core/core_syntax_highlighting.h"
++
++#include "core/version.h"
++#include "platform/platform_widget_helper.h"
++#include "spellcheck/spellcheck_highlight_syntax.h"
++#include "twidget/remote_stream.h"
++
++#include <QtCore/QtEndian>
++
++#include <atomic>
++#include <chrono>
++#include <future>
++
++namespace Core {
++namespace {
++
++constexpr auto kExitWait = crl::time(1000);
++constexpr auto kKillWait = crl::time(1000);
++constexpr auto kWireWait = std::chrono::seconds(3);
++constexpr auto kSizeBytes = uint64(4);
++constexpr auto kMaxOpeningBytes = uint64(4) << 20;
++constexpr auto kMaxRequestBytes = uint64(1) << 20;
++constexpr auto kMaxAnswerBytes = uint64(32) << 20;
++constexpr auto kAnswerBytesPerCodeByte = uint64(1024);
++
++using Clock = std::chrono::steady_clock;
++using Stream = twidget::SandboxRemoteStream;
++
++struct Answer {
++	std::optional<QByteArray> body;
++	QString failure;
++	bool closed = false;
++};
++
++class Highlighter final {
++public:
++	[[nodiscard]] std::optional<QByteArray> tokenize(
++		const QByteArray &grammars,
++		const QByteArray &language,
++		const QByteArray &code);
++	void finish();
++
++private:
++	[[nodiscard]] bool start(
++		const QByteArray &grammars,
++		Clock::duration &budget);
++	[[nodiscard]] Answer exchange(
++		const QByteArray &frame,
++		uint64 bound,
++		Clock::duration &budget);
++	void retire(const QString &reason);
++
++	std::optional<Platform::WidgetHelper::Launched> _helper;
++	bool _disabled = false;
++
++};
++
++auto Instance = (Highlighter*)nullptr;
++auto Stopping = std::atomic<bool>(false);
++auto ExitRetry = Fn<void()>();
++
++void AppendSize(QByteArray &to, uint64 size) {
++	const auto bytes = qToLittleEndian(quint32(size));
++	to.append(reinterpret_cast<const char*>(&bytes), sizeof(bytes));
++}
++
++[[nodiscard]] std::optional<QByteArray> Frame(
++		const QByteArray &first,
++		const QByteArray &second,
++		uint64 bound) {
++	const auto body = 2 * kSizeBytes
++		+ uint64(first.size())
++		+ uint64(second.size());
++	if (body > bound) {
++		return std::nullopt;
++	}
++	auto result = QByteArray();
++	result.reserve(qsizetype(kSizeBytes + body));
++	AppendSize(result, body);
++	AppendSize(result, first.size());
++	result.append(first);
++	AppendSize(result, second.size());
++	result.append(second);
++	return result;
++}
++
++[[nodiscard]] uint64 ReadExact(Stream &stream, char *data, uint64 size) {
++	auto filled = uint64();
++	while (filled < size) {
++		const auto read = stream.read(data + filled, size_t(size - filled));
++		if (!read) {
++			break;
++		}
++		filled += read;
++	}
++	return filled;
++}
++
++[[nodiscard]] Answer Exchange(
++		Stream &stream,
++		const QByteArray &frame,
++		uint64 bound) {
++	const auto ended = Answer{
++		.failure = u"its stream ended"_q,
++		.closed = true,
++	};
++	const auto bytes = std::string_view(
++		frame.constData(),
++		size_t(frame.size()));
++	if (!stream.write(bytes)) {
++		return ended;
++	}
++	char header[kSizeBytes] = { 0 };
++	const auto got = ReadExact(stream, header, kSizeBytes);
++	if (!got) {
++		return ended;
++	} else if (got != kSizeBytes) {
++		return { .failure = u"a cut answer"_q };
++	}
++	const auto size = qFromLittleEndian<quint32>(header);
++	if (size > bound) {
++		return { .failure = u"an answer past its bound"_q };
++	}
++	auto body = QByteArray(qsizetype(size), Qt::Uninitialized);
++	if (ReadExact(stream, body.data(), size) != size) {
++		return { .failure = u"a cut answer"_q };
++	}
++	return { .body = std::move(body) };
++}
++
++std::optional<QByteArray> Highlighter::tokenize(
++		const QByteArray &grammars,
++		const QByteArray &language,
++		const QByteArray &code) {
++	if (Stopping) {
++		return std::nullopt;
++	}
++	const auto request = Frame(language, code, kMaxRequestBytes);
++	if (!request) {
++		return std::nullopt;
++	}
++	const auto bound = std::min(
++		kMaxAnswerBytes,
++		kAnswerBytesPerCodeByte * (uint64(code.size()) + 1));
++	auto budget = Clock::duration(kWireWait);
++	const auto reused = _helper.has_value();
++	if (!reused && !start(grammars, budget)) {
++		return std::nullopt;
++	}
++	auto answer = exchange(*request, bound, budget);
++	if (reused && answer.closed) {
++		retire(answer.failure);
++		if (!start(grammars, budget)) {
++			return std::nullopt;
++		}
++		answer = exchange(*request, bound, budget);
++	}
++	if (!answer.body) {
++		retire(answer.failure);
++	}
++	return answer.body;
++}
++
++bool Highlighter::start(
++		const QByteArray &grammars,
++		Clock::duration &budget) {
++	if (_disabled || Stopping) {
++		return false;
++	}
++	const auto opening = Frame(
++		QByteArray::number(AppVersion),
++		grammars,
++		kMaxOpeningBytes);
++	if (!opening) {
++		return false;
++	}
++	auto launched = Platform::WidgetHelper::Launched();
++	try {
++		launched = Platform::WidgetHelper::Launch({
++			QString::fromLatin1(Platform::WidgetHelper::kHighlightArgument),
++		});
++	} catch (const std::exception &e) {
++		launched.error = QString::fromUtf8(e.what());
++	}
++	if (!launched.error.isEmpty()) {
++		LOG(("Highlighting Error: The helper could not start: %1."
++			).arg(launched.error));
++		if (launched.complete) {
++			_helper = std::move(launched);
++			retire(u"its start failed"_q);
++		}
++		return false;
++	}
++	_helper = std::move(launched);
++	LOG(("Highlighting: Helper %1 started.").arg(_helper->pid));
++	const auto ready = exchange(*opening, 0, budget);
++	if (!ready.body) {
++		retire(u"no Ready, "_q + ready.failure);
++		return false;
++	}
++	return true;
++}
++
++Answer Highlighter::exchange(
++		const QByteArray &frame,
++		uint64 bound,
++		Clock::duration &budget) {
++	const auto stream = _helper->stream;
++	const auto started = Clock::now();
++	auto result = Answer();
++	try {
++		auto running = std::async(std::launch::async, [=] {
++			return Exchange(*stream, frame, bound);
++		});
++		if (running.wait_for(budget) == std::future_status::ready) {
++			result = running.get();
++		} else {
++			stream->shutdown();
++			running.wait();
++			result.failure = u"no answer in time"_q;
++		}
++	} catch (const std::exception &e) {
++		result.failure = QString::fromUtf8(e.what());
++	}
++	budget -= std::min(budget, Clock::now() - started);
++	return result;
++}
++
++void Highlighter::retire(const QString &reason) {
++	auto helper = base::take(_helper);
++	if (helper->stream) {
++		helper->stream->shutdown();
++	}
++	const auto result = helper->complete(kExitWait, kKillWait);
++	const auto pid = QString::number(helper->pid);
++	LOG(("Highlighting: Helper %1 ended after %2, %3."
++		).arg(pid, reason, result.detail));
++	if (!result.reaped) {
++		_disabled = true;
++		LOG(("Highlighting Error: The helper %1 was not reaped, "
++			"it is not started again.").arg(pid));
++	}
++}
++
++void Highlighter::finish() {
++	if (_helper) {
++		retire(u"the quit"_q);
++	}
++}
++
++void Stopped() {
++	Instance = nullptr;
++	if (const auto retry = base::take(ExitRetry)) {
++		retry();
++	}
++}
++
++} // namespace
++
++void SetupSyntaxHighlighting() {
++	if (!Platform::WidgetHelper::Enabled()) {
++		return;
++	}
++	Instance = new Highlighter();
++	Spellchecker::SetSyntaxTokenizer([instance = Instance](
++			const QByteArray &grammars,
++			const QByteArray &language,
++			const QByteArray &code) {
++		return instance->tokenize(grammars, language, code);
++	});
++}
++
++bool IsSyntaxHighlightingExitPrevent(Fn<void()> retry) {
++	if (!Instance) {
++		return false;
++	} else if (!Stopping.exchange(true)) {
++		const auto instance = Instance;
++		const auto waiting = Spellchecker::StopSyntaxHighlighting([=] {
++			instance->finish();
++			crl::on_main([] {
++				Stopped();
++			});
++		});
++		if (!waiting) {
++			Instance = nullptr;
++			return false;
++		}
++	}
++	ExitRetry = std::move(retry);
++	return true;
++}
++
++} // namespace Core
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_quick_action.cpp b/Telegram/SourceFiles/dialogs/dialogs_quick_action.cpp
+@@ -19,1 +19,1 @@
+-#include "lang/lang_instance.h"
++#include "lang/lang_keys.h"
+@@ -51,26 +50,0 @@
+-const style::font &SwipeActionFont(
+-		Dialogs::Ui::QuickDialogActionLabel action,
+-		int availableWidth) {
+-	struct Entry final {
+-		Dialogs::Ui::QuickDialogActionLabel action;
+-		QString langId;
+-		style::font font;
+-	};
+-	static auto Fonts = std::vector<Entry>();
+-	for (auto &entry : Fonts) {
+-		if (entry.action == action) {
+-			if (entry.langId == Lang::GetInstance().id()) {
+-				return entry.font;
+-			}
+-		}
+-	}
+-	Fonts.emplace_back(Entry{
+-		.action = action,
+-		.langId = Lang::GetInstance().id(),
+-		.font = FitSwipeActionFont(
+-			ResolveQuickDialogLabel(action),
+-			availableWidth),
+-	});
+-	return Fonts.back().font;
+-}
+-
+@@ -329,1 +303,2 @@
+-	p.setFont(SwipeActionFont(label, availableWidth));
++	auto text = ResolveQuickDialogLabel(label);
++	p.setFont(SwipeActionFont(text, availableWidth));
+@@ -331,1 +305,0 @@
+-		auto text = ResolveQuickDialogLabel(label);
+@@ -334,1 +308,1 @@
+-			text = text.replace(index, 1, '\n');
++			text.replace(index, 1, '\n');
+@@ -336,9 +309,0 @@
+-		p.drawText(
+-			QRect(rect.x(), top, availableWidth, innerHeight),
+-			std::move(text),
+-			style::al_bottom);
+-	} else {
+-		p.drawText(
+-			QRect(rect.x(), top, availableWidth, innerHeight),
+-			ResolveQuickDialogLabel(label),
+-			style::al_bottom);
+@@ -345,0 +311,4 @@
++	p.drawText(
++		QRect(rect.x(), top, availableWidth, innerHeight),
++		std::move(text),
++		style::al_bottom);
+
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+@@ -1105,2 +1105,7 @@
+-		quick->ripple->paint(p, x, 0, size, &ripple->c);
+-		quick->rippleFg->paint(p, x, 0, size, &st::premiumButtonFg->c);
++		quick->ripple->paint(p, x, 0, geometry.width(), &ripple->c);
++		quick->rippleFg->paint(
++			p,
++			x,
++			0,
++			geometry.width(),
++			&st::premiumButtonFg->c);
+
+diff --git a/Telegram/SourceFiles/history/history_item_components.h b/Telegram/SourceFiles/history/history_item_components.h
+@@ -1013,3 +1013,2 @@
+-
+-	int transcribeUnit = -1;
+-	TextSelection transcribeHighlight;
++	QRect blobsRect;
++	int waveformWidth = 0;
+
+diff --git a/Telegram/SourceFiles/history/view/controls/voice_record/bubble_rhi.cpp b/Telegram/SourceFiles/history/view/controls/voice_record/bubble_rhi.cpp
+@@ -18,1 +17,0 @@
+-#include <QBackingStore>
+@@ -20,1 +18,0 @@
+-#include <qpa/qplatformbackingstore.h>
+@@ -189,47 +186,0 @@
+-bool CanShowRecordBubbleOverlay(QWidget *button) {
+-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) \
+-	&& !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
+-	if (!Ui::GL::WidgetsRhiEnabled()) {
+-		return false;
+-	}
+-	const auto window = button->window();
+-	const auto store = window->backingStore();
+-	const auto handle = store ? store->handle() : nullptr;
+-	const auto rhi = (handle && window->windowHandle())
+-		? handle->rhi(window->windowHandle())
+-		: nullptr;
+-	if (!rhi || rhi->isDeviceLost()) {
+-		return false;
+-	}
+-	// A topmost texture must yield to ordinary widgets above the button.
+-	auto area = button->rect();
+-	for (auto child = button; !child->isWindow();) {
+-		const auto parent = child->parentWidget();
+-		area.translate(child->pos());
+-		area &= parent->rect();
+-		if (area.isEmpty()
+-			|| (!parent->mask().isEmpty()
+-				&& !QRegion(area).subtracted(parent->mask()).isEmpty())) {
+-			return false;
+-		}
+-		const auto &siblings = parent->children();
+-		for (auto i = siblings.crbegin(); i != siblings.crend(); ++i) {
+-			if (*i == child) {
+-				break;
+-			}
+-			const auto above = qobject_cast<QWidget*>(*i);
+-			if (above
+-				&& above->isVisible()
+-				&& !above->isWindow()
+-				&& above->geometry().intersects(area)) {
+-				return false;
+-			}
+-		}
+-		child = parent;
+-	}
+-	return true;
+-#else
+-	return false;
+-#endif
+-}
+-
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -376,0 +377,1 @@
++		.gifCaptionRequested = [=] { closeModesHidingComposer(); },
+@@ -763,0 +765,3 @@
++		if (_composeControls->applySentRichDraft()) {
++			refreshTopBarActiveChat(); // makes the composer show the field
++		}
+@@ -772,1 +776,3 @@
+-			if (action.options.scheduled || !_justMarkingAsRead) {
++			if (!action.options.skipComposerCleanup
++				&& !action.keepReply
++				&& (action.options.scheduled || !_justMarkingAsRead)) {
+@@ -776,1 +782,2 @@
+-				if (mode() == Mode::History) {
++				if (mode() == Mode::History
++					&& action.options.suggest == suggestOptions()) {
+@@ -1002,0 +1010,1 @@
++		refreshTopBarActiveChat();
+@@ -1106,1 +1113,0 @@
+-	_suggestOptions = nullptr;
+@@ -1329,1 +1336,3 @@
+-	if ((_sublist && thread == _sublist) || (_topic && thread == _topic)) {
++	if ((_sublist && thread == _sublist)
++		|| (_topic && thread == _topic)
++		|| (thread == _history.get() && mode() == Mode::History)) {
+@@ -1493,1 +1502,2 @@
+-bool ChatWidget::monoforumReplyMissing() const {
++bool ChatWidget::monoforumReplyMissing(
++		std::optional<FullReplyTo> reply) const {
+@@ -1501,2 +1511,4 @@
+-	const auto reply = _composeControls->replyingToMessage();
+-	return !reply.messageId || (reply.messageId.peer != _peer->id);
++	const auto id = reply
++		? reply->messageId
++		: _composeControls->replyingToMessage().messageId;
++	return !id || (id.peer != _peer->id);
+@@ -1690,0 +1703,1 @@
++		invalidate_weak_ptrs(&_editPaymentGuard);
+@@ -1771,1 +1784,10 @@
+-		sendingFilesConfirmed(std::move(bundle), options);
++		options.suggest = suggestOptions();
++		sendingFilesConfirmed(std::move(bundle), options, replyTo());
++	}), [=](not_null<SendFilesBox*> box, Fn<void()> restoreText) {
++		_stash->setupBox(box, std::move(restoreText));
++	});
++	_composeControls->setSendAsFileReplyTo(crl::guard(this, [=] {
++		return SendFilesComposerReply{
++			.explicitReply = _composeControls->replyingToMessage().messageId,
++			.sendReply = replyTo().messageId,
++		};
+@@ -2173,1 +2195,2 @@
+-		const QString &insertTextOnCancel) {
++		const QString &insertTextOnCancel,
++		const TextWithTags *caption) {
+@@ -2183,1 +2206,1 @@
+-		_composeControls->getTextWithAppliedMarkdown(),
++		caption ? *caption : _composeControls->getTextWithAppliedMarkdown(),
+@@ -2187,0 +2211,6 @@
++	box->setComposerReplyTo(crl::guard(this, [=] {
++		return SendFilesComposerReply{
++			.explicitReply = _composeControls->replyingToMessage().messageId,
++			.sendReply = replyTo().messageId,
++		};
++	}));
+@@ -2198,1 +2227,2 @@
+-		sendingFilesConfirmed(std::move(bundle), options);
++		options.suggest = suggestOptions();
++		sendingFilesConfirmed(std::move(bundle), options, replyTo());
+@@ -2200,5 +2230,1 @@
+-	box->setStashCallbacks(
+-		crl::guard(this, [=] { return _stash->canTakeFromBox(); }),
+-		crl::guard(this, [=](SendFilesStashed &&stashed) {
+-			_stash->takeFromBox(std::move(stashed));
+-		}));
++	_stash->setupBox(box.data());
+@@ -2220,1 +2246,2 @@
+-		Fn<void(int)> withPaymentApproved) {
++		Fn<void(int)> withPaymentApproved,
++		Fn<void(int)> resendDisplaced) {
+@@ -2226,1 +2253,5 @@
+-		crl::guard(this, std::move(withPaymentApproved)));
++		(withPaymentApproved
++			? crl::guard(this, std::move(withPaymentApproved))
++			: Fn<void(int)>()),
++		{},
++		std::move(resendDisplaced));
+@@ -2231,2 +2262,11 @@
+-		Api::SendOptions options) {
+-	if (monoforumReplyMissing() || showSendingFilesError(*bundle)) {
++		Api::SendOptions options,
++		FullReplyTo reply) {
++	const auto ephemeralReply = session().ephemeralMessages()
++		.isEphemeralBotReply(reply.messageId);
++	if (monoforumReplyMissing(reply)
++		|| Data::ShowSendError(
++			controller()->uiShow(),
++			_peer,
++			*bundle,
++			false,
++			ephemeralReply)) {
+@@ -2235,2 +2274,0 @@
+-	const auto ephemeralReply = session().ephemeralMessages()
+-		.isEphemeralBotReply(replyTo().messageId);
+@@ -2243,1 +2281,1 @@
+-	auto action = prepareSendAction(options);
++	auto action = prepareSendAction(options, reply);
+@@ -2245,1 +2283,8 @@
+-	if (!ephemeralReply) {
++	if (options.skipComposerCleanup) {
++		action.options.sendAs = options.sendAs;
++	}
++	const auto ephemeralCaption = IsEphemeralCommandFile(
++		_history,
++		*bundle,
++		options);
++	if (!ephemeralReply && !ephemeralCaption) {
+@@ -2249,1 +2294,7 @@
+-			sendingFilesConfirmed(bundle, copy);
++			sendingFilesConfirmed(bundle, copy, reply);
++		};
++		const auto resendDisplaced = [=](int approved) {
++			auto copy = action.options;
++			copy.starsApproved = approved;
++			copy.skipComposerCleanup = true;
++			sendingFilesConfirmed(bundle, copy, reply);
+@@ -2254,1 +2305,4 @@
+-			withPaymentApproved);
++			(options.skipComposerCleanup
++				? Fn<void(int)>()
++				: crl::guard(this, withPaymentApproved)),
++			crl::guard(this, resendDisplaced));
+@@ -2268,0 +2323,3 @@
++	if (options.skipComposerCleanup) {
++		return;
++	}
+@@ -2273,0 +2331,3 @@
++	if (cancelSuggestPost()) {
++		api.saveCurrentDraftToCloud();
++	}
+@@ -2386,12 +2445,0 @@
+-bool ChatWidget::showSendingFilesError(
+-		const Ui::PreparedBundle &bundle) const {
+-	const auto ephemeralReply = session().ephemeralMessages()
+-		.isEphemeralBotReply(replyTo().messageId);
+-	return Data::ShowSendError(
+-		controller()->uiShow(),
+-		_peer,
+-		bundle,
+-		false,
+-		ephemeralReply);
+-}
+-
+@@ -2399,1 +2447,2 @@
+-		Api::SendOptions options) const {
++		Api::SendOptions options,
++		std::optional<FullReplyTo> reply) const {
+@@ -2401,1 +2450,1 @@
+-	result.replyTo = replyTo();
++	result.replyTo = reply ? std::move(*reply) : replyTo();
+@@ -2447,1 +2496,1 @@
+-	result.options.suggest = suggestOptions();
++	result.options.suggest = reply ? options.suggest : suggestOptions();
+@@ -2467,2 +2516,31 @@
+-	const auto withPaymentApproved = [=](int approved) {
+-		if (data.outdated && data.outdated()) {
++	if (data.outdated && data.outdated()) {
++		_composeControls->applyDraftHeldByRecording();
++		return;
++	}
++	auto action = prepareSendAction(data.options);
++	const auto ephemeralReply = session().ephemeralMessages()
++		.isEphemeralBotReply(action.replyTo.messageId);
++	if (ephemeralReply) {
++		_sendPayment.clearRetry();
++	} else {
++		const auto reply = replyTo();
++		const auto withPaymentApproved = [=](int approved) {
++			if (!CanRetryPaidMedia(&session(), reply, replyTo())) {
++				_composeControls->applyDraftHeldByRecording();
++				return;
++			}
++			auto copy = data;
++			copy.options.starsApproved = approved;
++			sendVoice(copy);
++		};
++		const auto checked = checkSendPayment(
++			1,
++			action.options,
++			withPaymentApproved,
++			PrepareDisplacedVoiceSend(
++				&_sendPayment,
++				controller()->uiShow(),
++				data,
++				action,
++				1));
++		if (!checked) {
+@@ -2471,11 +2548,0 @@
+-		auto copy = data;
+-		copy.options.starsApproved = approved;
+-		sendVoice(copy);
+-	};
+-	auto action = prepareSendAction(data.options);
+-	const auto checked = checkSendPayment(
+-		1 + int(_composeControls->forwardItems().size()),
+-		action.options,
+-		withPaymentApproved);
+-	if (!checked) {
+-		return;
+@@ -2493,1 +2560,4 @@
+-	_composeControls->clearListenState();
++	_composeControls->clearListenState(data.preview);
++	if (cancelSuggestPost()) {
++		session().api().saveCurrentDraftToCloud();
++	}
+@@ -2601,1 +2671,2 @@
+-		Api::SendOptions options) {
++		Api::SendOptions options,
++		std::optional<TextWithEntities> summary) {
+@@ -2605,2 +2676,8 @@
+-	const auto ephemeral = session().ephemeralMessages()
+-		.isEphemeralBotReply(replyTo().messageId);
++	const auto reply = replyTo();
++	if (!summary) {
++		summary = Iv::FlattenRichPageSummary(page);
++	}
++	const auto ephemeral = session().ephemeralMessages().wouldSendMedia(
++		_peer,
++		reply,
++		summary->text);
+@@ -2648,1 +2725,2 @@
+-			const auto weak = base::make_weak(this);
++			const auto ephemeralReply = session().ephemeralMessages()
++				.isEphemeralBotReply(reply.messageId);
+@@ -2651,1 +2729,1 @@
+-				&session(),
++				ephemeralReply ? nullptr : _peer.get(),
+@@ -2653,5 +2731,7 @@
+-				[=] {
+-					if (const auto strong = weak.get()) {
+-						strong->sendRichDraftWithoutFormatting(
+-							page,
+-							options);
++				crl::guard(this, [=] {
++					const auto valid = !ephemeralReply
++						|| (_composeControls->shownRichMessage() == page
++							&& session().ephemeralMessages()
++								.isEphemeralBotReply(reply.messageId));
++					if (valid && replyTo() == reply) {
++						sendRichDraftWithoutFormatting(page, options);
+@@ -2659,1 +2739,1 @@
+-				});
++				}));
+@@ -2669,3 +2749,5 @@
+-			auto copy = options;
+-			copy.starsApproved = approved;
+-			sendRichDraft(page, copy);
++			if (CanRetryPaidMedia(&session(), reply, replyTo())) {
++				auto copy = options;
++				copy.starsApproved = approved;
++				sendRichDraft(page, copy, summary);
++			}
+@@ -2676,1 +2758,1 @@
+-			withPaymentApproved);
++			crl::guard(this, withPaymentApproved));
+@@ -2680,0 +2763,3 @@
++	if (ephemeral) {
++		_sendPayment.clearRetry();
++	}
+@@ -2683,0 +2769,1 @@
++		*summary,
+@@ -2783,0 +2870,1 @@
++			const auto reply = replyTo();
+@@ -2784,0 +2872,4 @@
++				if (replyTo() != reply
++					|| session().ephemeralMessages().wouldSend(message)) {
++					return;
++				}
+@@ -2788,1 +2879,1 @@
+-					textWithTags,
++					message.textWithTags,
+@@ -2791,1 +2882,2 @@
+-					done);
++					done,
++					fromField);
+@@ -2796,1 +2888,1 @@
+-				withPaymentApproved);
++				crl::guard(&_textSendGuard, withPaymentApproved));
+@@ -2801,0 +2894,3 @@
++	if (ephemeral) {
++		_sendPayment.clearRetry();
++	}
+@@ -2912,0 +3008,1 @@
++	const auto submitted = _composeControls->fieldLastText();
+@@ -2919,1 +3015,3 @@
+-		if (draft && draft->reply.messageId == editingId) {
++		if (draft
++			&& draft->reply.messageId == editingId
++			&& draft->textWithTags.text == submitted) {
+@@ -2923,0 +3022,8 @@
++	const auto finishSave = [=](mtpRequestId requestId) {
++		if (requestId != *saveEditMsgRequestId) {
++			return false;
++		}
++		*saveEditMsgRequestId = 0;
++		return (_composeControls->editMsgId() == editingId)
++			&& (_composeControls->fieldLastText() == submitted);
++	};
+@@ -2926,7 +3032,5 @@
+-		crl::guard(weak, [=] {
+-			if (requestId == *saveEditMsgRequestId) {
+-				*saveEditMsgRequestId = 0;
+-				_composeControls->cancelEditMessage();
+-			}
+-		})();
+-		clearEditDraft();
++		if (!weak) {
++			clearEditDraft();
++		} else if (finishSave(requestId)) {
++			_composeControls->cancelEditMessage();
++		}
+@@ -2937,4 +3041,1 @@
+-			if (requestId == *saveEditMsgRequestId) {
+-				*saveEditMsgRequestId = 0;
+-			}
+-
++			const auto current = finishSave(requestId);
+@@ -2949,1 +3050,3 @@
+-				_composeControls->cancelEditMessage();
++				if (current) {
++					_composeControls->cancelEditMessage();
++				}
+@@ -2962,0 +3066,3 @@
++		if (!options.suggest) {
++			return;
++		}
+@@ -2976,0 +3083,3 @@
++		const auto messagesCount = hasMediaWithCaption
++			? 1
++			: (1 + int(_composeControls->forwardItems().size()));
+@@ -2978,1 +3087,1 @@
+-			1 + int(_composeControls->forwardItems().size()),
++			messagesCount,
+@@ -2980,1 +3089,1 @@
+-			withPaymentApproved);
++			crl::guard(&_editPaymentGuard, withPaymentApproved));
+@@ -3109,1 +3218,1 @@
+-void ChatWidget::sendBotStartCommand() {
++void ChatWidget::sendBotStartCommand(bool commandOnly) {
+@@ -3116,1 +3225,7 @@
+-	session().api().sendBotStart(controller()->uiShow(), _peer->asUser());
++	session().api().sendBotStart(
++		controller()->uiShow(),
++		_peer->asUser(),
++		nullptr,
++		QString(),
++		nullptr,
++		commandOnly);
+@@ -3247,1 +3362,1 @@
+-		if (isChoosingTheme() && !show.value_or(false)) {
++		if (show.has_value() ? !*show : isChoosingTheme()) {
+@@ -3248,0 +3364,1 @@
++			update();
+@@ -3252,3 +3367,0 @@
+-			update();
+-			updateControlsVisibility();
+-			updateControlsGeometry();
+@@ -3324,0 +3438,1 @@
++	const auto searching = _composeSearch && !_sublist;
+@@ -3339,1 +3453,1 @@
+-	if (active || choosingTheme) {
++	if (active || choosingTheme || searching) {
+@@ -3372,1 +3486,3 @@
+-		|| ShowSendPremiumError(controller(), document)) {
++		|| ShowSendPremiumError(controller(), document)
++		|| (messageToSend.textWithTags.text.isEmpty()
++			&& closeModesHidingReply())) {
+@@ -3375,1 +3491,5 @@
+-	if (!ephemeralReply) {
++	const auto ephemeralCaption = !ephemeralReply
++		&& Api::IsEphemeralCommandMedia(messageToSend);
++	if (ephemeralCaption) {
++		_sendPayment.clearRetry();
++	} else if (!ephemeralReply) {
+@@ -3411,0 +3532,1 @@
++	const auto reply = replyTo();
+@@ -3413,1 +3534,1 @@
+-		.isEphemeralBotReply(replyTo().messageId);
++		.isEphemeralBotReply(reply.messageId);
+@@ -3420,1 +3541,2 @@
+-	} else if (!ephemeralReply && showSlowmodeError()) {
++	} else if ((!ephemeralReply && showSlowmodeError())
++		|| closeModesHidingReply()) {
+@@ -3427,3 +3549,5 @@
+-			auto copy = options;
+-			copy.starsApproved = approved;
+-			sendExistingPhoto(photo, copy);
++			if (CanRetryPaidMedia(&session(), reply, replyTo())) {
++				auto copy = options;
++				copy.starsApproved = approved;
++				sendExistingPhoto(photo, copy);
++			}
+@@ -3434,1 +3558,1 @@
+-			withPaymentApproved);
++			crl::guard(this, withPaymentApproved));
+@@ -3474,0 +3599,1 @@
++		|| closeModesHidingReply()
+@@ -3482,0 +3608,1 @@
++	const auto reply = replyTo();
+@@ -3484,3 +3610,5 @@
+-		auto copy = options;
+-		copy.starsApproved = approved;
+-		sendInlineResult(result, bot, copy, localMessageId);
++		if (CanRetryPaidMedia(&session(), reply, replyTo())) {
++			auto copy = options;
++			copy.starsApproved = approved;
++			sendInlineResult(result, bot, copy, localMessageId);
++		}
+@@ -3491,1 +3619,1 @@
+-		withPaymentApproved);
++		crl::guard(this, withPaymentApproved));
+@@ -4213,0 +4342,1 @@
++				_maybeSendStart = false;
+@@ -4667,1 +4796,1 @@
+-		showAtPosition(Data::MessagePosition{
++		const auto position = Data::MessagePosition{
+@@ -4670,1 +4799,17 @@
+-		}, memento->originId(), params, memento->videoTimestamp());
++		};
++		const auto originId = memento->originId();
++		const auto videoTimestamp = memento->videoTimestamp();
++		const auto jump = [=] {
++			showAtPosition(position, originId, params, videoTimestamp);
++		};
++		const auto window = controller()->widget();
++		if (window->isHidden() && !window->positionInited()) {
++			// A new window gets its final layout only when it is shown.
++			_lastShownAt = position.fullId;
++			window->shownValue(
++			) | rpl::filter(
++				rpl::mappers::_1
++			) | rpl::take(1) | rpl::on_next(jump, lifetime());
++		} else {
++			jump();
++		}
+@@ -4692,1 +4837,2 @@
+-		sendBotStartCommand();
++		const auto commandOnly = true;
++		sendBotStartCommand(commandOnly);
+@@ -4852,0 +4999,11 @@
++QRect ChatWidget::suggestOptionsBarRect() const {
++	if (!_suggestOptions || _bottom->isButtonActive()) {
++		return QRect();
++	}
++	return QRect(
++		0,
++		_composeControlsTop - st::historyReplyHeight,
++		width(),
++		st::historyReplyHeight);
++}
++
+@@ -4866,1 +5023,2 @@
+-	if (_suggestOptions && !_bottom->isButtonActive()) {
++	const auto bar = suggestOptionsBarRect();
++	if (!bar.isEmpty()) {
+@@ -4868,13 +5026,14 @@
+-		const auto backy = _composeControlsTop
+-			- st::historyReplyHeight;
+-		const auto backh = st::historyReplyHeight;
+-		p.fillRect(
+-			myrtlrect(0, backy, width(), backh),
+-			st::historyReplyBg);
+-		_suggestOptions->paintIcon(p, 0, backy, width());
+-		_suggestOptions->paintLines(
+-			p,
+-			st::historyReplySkip,
+-			backy,
+-			width());
+-		_suggestOptions->paintBar(p, 0, backy, width());
++		p.fillRect(myrtlrect(bar), st::historyReplyBg);
++		_suggestOptions->paintBar(p, bar.x(), bar.y(), width());
++	}
++}
++
++void ChatWidget::mousePressEvent(QMouseEvent *e) {
++	if (suggestOptionsBarRect().contains(e->pos())
++		&& !animatingShow()
++		&& !_composeControls->isEditingMessage()
++		&& (e->button() == Qt::LeftButton)
++		&& !childAt(e->pos())) {
++		_suggestOptions->edit();
++	} else {
++		SectionWidget::mousePressEvent(e);
+@@ -5089,0 +5249,3 @@
++	} else if (_bottom->botStartShown()) {
++		controller()->showBackFromStack();
++		return;
+@@ -5831,0 +5994,3 @@
++		const auto groupReplyFromComposer = !request.replyTo
++			&& (mode() != Mode::History)
++			&& (_peer->isChat() || _peer->isMegagroup());
+@@ -5832,0 +5998,6 @@
++			if ((groupReplyFromComposer
++					&& (replyTo() != message.action.replyTo
++						|| session().ephemeralMessages().wouldSend(message)))
++				|| !Bot::CanRetryPaidCommand(request, toSend)) {
++				return;
++			}
+@@ -5840,1 +6011,1 @@
+-			withPaymentApproved);
++			crl::guard(this, withPaymentApproved));
+@@ -6590,0 +6762,1 @@
++			invalidate_weak_ptrs(&_textSendGuard);
+@@ -6597,0 +6770,1 @@
++			const auto rich = stash.draft.hasRichMessage();
+@@ -6599,0 +6773,3 @@
++			if (!rich) {
++				session().api().saveCurrentDraftToCloud();
++			}
+@@ -6601,0 +6778,1 @@
++		.sendReply = [=] { return replyTo().messageId; },
+@@ -6602,0 +6780,1 @@
++			invalidate_weak_ptrs(&_textSendGuard);
+@@ -6607,1 +6785,3 @@
+-		.openFiles = [=](Ui::PreparedList &list) -> SendFilesBox* {
++		.openFiles = [=](
++				Ui::PreparedList &list,
++				const TextWithTags *caption) -> SendFilesBox* {
+@@ -6611,1 +6791,1 @@
+-			return confirmSendingFiles(std::move(list), QString())
++			return confirmSendingFiles(std::move(list), QString(), caption)
+@@ -6649,6 +6829,1 @@
+-			if (_composeSearch) {
+-				_composeControls->hide();
+-			} else {
+-				_composeControls->show();
+-			}
+-			updateBotKeyboard();
++			updateControlsVisibility();
+@@ -6685,0 +6861,20 @@
++void ChatWidget::closeModesHidingComposer() {
++	if (_composeSearch) {
++		_composeSearch->hideAnimated();
++	}
++	toggleChooseChatTheme(_peer, false);
++	clearChooseReportMessages();
++}
++
++bool ChatWidget::closeModesHidingReply() {
++	const auto hidden = _composeSearch
++		|| isChoosingTheme()
++		|| (_chooseForReport && _chooseForReport->active);
++	if (!hidden || !_composeControls->replyingToMessage().replying()) {
++		return false;
++	}
++	_sendPayment.clearRetry();
++	closeModesHidingComposer();
++	return true;
++}
++
+@@ -6701,6 +6896,1 @@
+-				if (_composeSearch) {
+-					_composeControls->hide();
+-				} else {
+-					_composeControls->show();
+-				}
+-				updateBotKeyboard();
++				updateControlsVisibility();
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -682,0 +683,2 @@
++	Dialogs::Ui::SubscribeToVideoUserpicsPowerSaving(this, &_videoUserpics);
++
+@@ -6090,1 +6092,1 @@
+-		&& !_delegate->listAllowsDragForward()
++		&& (_selected.size() == 1 || !_delegate->listAllowsDragForward())
+@@ -7153,1 +7155,1 @@
+-QString ListWidget::accessibilityChildSubItemName(
++QString ListWidget::accessibilityChildSubItemDescription(
+@@ -7167,1 +7169,1 @@
+-QString ListWidget::accessibilityChildSubItemValue(
++QString ListWidget::accessibilityChildSubItemName(
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.cpp b/Telegram/SourceFiles/history/view/media/history_view_document.cpp
+@@ -34,0 +35,1 @@
++#include "ui/effects/animation_value_f.h"
+@@ -48,0 +50,2 @@
++#include <QtGui/QPaintEngine>
++
+@@ -60,1 +63,10 @@
+-constexpr auto kTranscribeHighlightOpacity = 0.25;
++constexpr auto kTranscribeChangeDuration = crl::time(320);
++constexpr auto kTranscribeSlideDuration = crl::time(150);
++constexpr auto kTranscribeShrinkTill = crl::time(60);
++constexpr auto kTranscribeGrowTill = crl::time(200);
++constexpr auto kTranscribeFadeInDuration = crl::time(120);
++constexpr auto kTranscribeFadeOutDuration = crl::time(150);
++constexpr auto kTranscribeShrinkScale = 0.82;
++constexpr auto kTranscribeGrowScale = 1.06;
++constexpr auto kTranscribePlatePadding = 0.09;
++constexpr auto kTranscribePlateRadius = 0.22;
+@@ -103,0 +116,67 @@
++[[nodiscard]] Api::Transcribes::Unit TranscribedUnitCore(
++		Api::Transcribes::Unit unit,
++		const QString &text) {
++	const auto edge = [](char32_t code) {
++		return QChar::isPunct(code) || QChar::isSymbol(code);
++	};
++	auto from = unit.from;
++	auto till = std::min(unit.till, int(text.size()));
++	while (from < till) {
++		const auto pair = (from + 1 < till)
++			&& text[from].isHighSurrogate()
++			&& text[from + 1].isLowSurrogate();
++		const auto code = pair
++			? QChar::surrogateToUcs4(text[from], text[from + 1])
++			: char32_t(text[from].unicode());
++		if (!edge(code)) {
++			break;
++		}
++		from += pair ? 2 : 1;
++	}
++	while (till > from) {
++		const auto pair = (till - 1 > from)
++			&& text[till - 2].isHighSurrogate()
++			&& text[till - 1].isLowSurrogate();
++		const auto code = pair
++			? QChar::surrogateToUcs4(text[till - 2], text[till - 1])
++			: char32_t(text[till - 1].unicode());
++		if (!edge(code)) {
++			break;
++		}
++		till -= pair ? 2 : 1;
++	}
++	if (from < till) {
++		unit.from = from;
++		unit.till = till;
++	}
++	return unit;
++}
++
++[[nodiscard]] float64 TranscribeBounce(float64 progress) {
++	const auto ms = progress * kTranscribeChangeDuration;
++	if (ms < kTranscribeShrinkTill) {
++		return 1. + anim::sineInOut(
++			kTranscribeShrinkScale - 1.,
++			ms / kTranscribeShrinkTill);
++	} else if (ms < kTranscribeGrowTill) {
++		return kTranscribeShrinkScale + anim::easeOutCubic(
++			kTranscribeGrowScale - kTranscribeShrinkScale,
++			((ms - kTranscribeShrinkTill)
++				/ (kTranscribeGrowTill - kTranscribeShrinkTill)));
++	}
++	return kTranscribeGrowScale + anim::sineInOut(
++		1. - kTranscribeGrowScale,
++		((ms - kTranscribeGrowTill)
++			/ (kTranscribeChangeDuration - kTranscribeGrowTill)));
++}
++
++[[nodiscard]] QRectF TranscribePlate(
++		const QRectF &from,
++		const QRectF &to,
++		float64 progress) {
++	const auto slide = std::min(
++		progress * kTranscribeChangeDuration / kTranscribeSlideDuration,
++		1.);
++	return anim::interpolatedRectF(from, to, anim::easeOutCubic(1., slide));
++}
++
+@@ -386,0 +466,12 @@
++struct Document::TranscribeHighlight {
++	TextSelection range;
++	QRectF from;
++	QRectF to;
++	Ui::Animations::Simple change;
++	Ui::Animations::Simple opacity;
++	float64 ratio = 0.;
++	int unit = -1;
++	int width = 0;
++	bool shown = false;
++};
++
+@@ -488,0 +580,1 @@
++	auto timedTranscribe = false;
+@@ -557,0 +650,1 @@
++				timedTranscribe = !entry.units.empty() && !entry.failed;
+@@ -568,2 +661,4 @@
+-		if (voice->playback) {
+-			voice->playback->transcribeUnit = -1;
++		if (!timedTranscribe) {
++			_transcribeHighlight = nullptr;
++		} else if (_transcribeHighlight) {
++			_transcribeHighlight->width = 0;
+@@ -1053,8 +1148,17 @@
+-		PaintWaveform(p,
+-			context,
+-			_transcribedRound ? _data->round() : _data->voice(),
+-			namewidth + st::msgWaveformSkip,
+-			progress,
+-			inTTLViewer,
+-			_voiceHoverProgress,
+-			inTTLViewer ? &voice->once->waveform : nullptr);
++		if (voice->playback && !inTTLViewer) {
++			voice->playback->waveformWidth = namewidth + st::msgWaveformSkip;
++		}
++		if (!voice->playback
++			|| voice->playback->blobsRect.isEmpty()
++			|| context.clip.isEmpty()
++			|| context.clip.right() >= nameleft) {
++			PaintWaveform(
++				p,
++				context,
++				_transcribedRound ? _data->round() : _data->voice(),
++				namewidth + st::msgWaveformSkip,
++				progress,
++				inTTLViewer,
++				_voiceHoverProgress,
++				inTTLViewer ? &voice->once->waveform : nullptr);
++		}
+@@ -1096,24 +1200,7 @@
+-		const auto range = voicePosition
+-			? transcribeHighlight(*voicePosition)
+-			: TextSelection();
+-		auto path = QPainterPath();
+-		auto highlight = Ui::Text::HighlightInfoRequest{
+-			.range = range,
+-			.outPath = &path,
+-		};
+-		p.setPen(stm->historyTextFg);
+-		voice->transcribeText.draw(p, {
+-			.position = { st::msgPadding.left(), bottom },
+-			.availableWidth = captionw,
+-			.clip = context.clip,
+-			.palette = context.textPalette,
+-			.paused = context.paused,
+-			.selection = selection,
+-			.highlight = range.empty() ? nullptr : &highlight,
+-		});
+-		if (!path.isEmpty()) {
+-			auto color = stm->textPalette.linkFg->c;
+-			color.setAlpha(int(kTranscribeHighlightOpacity * 255));
+-			path.setFillRule(Qt::WindingFill);
+-			p.fillPath(path, color);
+-		}
++		paintTranscribed(
++			p,
++			context,
++			{ st::msgPadding.left(), bottom },
++			captionw,
++			voicePosition,
++			selection);
+@@ -1771,1 +1858,88 @@
+-TextSelection Document::transcribeHighlight(int positionMs) const {
++void Document::paintTranscribed(
++		QPainter &p,
++		const PaintContext &context,
++		QPoint position,
++		int availableWidth,
++		std::optional<int> positionMs,
++		TextSelection selection) const {
++	if (!p.isActive()) {
++		return;
++	}
++	const auto &text = Get<HistoryDocumentVoice>()->transcribeText;
++	const auto stm = context.messageStyle();
++	auto args = Ui::Text::PaintContext{
++		.position = position,
++		.availableWidth = availableWidth,
++		.clip = context.clip,
++		.palette = context.textPalette,
++		.paused = context.paused,
++		.selection = selection,
++	};
++	const auto active = (positionMs || _transcribeHighlight)
++		&& validateTranscribeHighlight(
++			positionMs,
++			availableWidth,
++			p.paintEngine()->paintDevice()->devicePixelRatioF());
++	const auto state = _transcribeHighlight.get();
++	if (!state) {
++		p.setPen(stm->historyTextFg);
++		text.draw(p, args);
++		return;
++	}
++	const auto dark = context.st->dark();
++	const auto out = context.outbg;
++	const auto opacity = state->opacity.value(state->shown ? 1. : 0.);
++	if (opacity > 0.) {
++		const auto progress = state->change.value(1.);
++		const auto plate = TranscribePlate(state->from, state->to, progress);
++		auto rect = QRectF(
++			QPointF(),
++			plate.size() * TranscribeBounce(progress));
++		rect.moveCenter(plate.center() + QPointF(position));
++		const auto radius = rect.height() * kTranscribePlateRadius;
++		const auto alpha = (dark ? 0.25 : (out ? 0.21 : 0.14));
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(anim::with_alpha(stm->msgFileBg->c, alpha * opacity));
++		p.drawRoundedRect(rect, radius, radius);
++	}
++	const auto dimmed = QPen(anim::with_alpha(
++		stm->historyTextFg->c,
++		(dark ? (out ? 0.55 : 0.47) : (out ? 0.36 : 0.40))));
++	if (active && state->unit < 0) {
++		p.setPen(dimmed);
++	} else {
++		p.setPen(stm->historyTextFg);
++		if (active && !state->range.empty()) {
++			args.progress = {
++				.range = state->range,
++				.current = &stm->msgFileThumbLinkFg->p,
++				.future = &dimmed,
++			};
++		}
++	}
++	text.draw(p, args);
++}
++
++bool Document::validateTranscribeHighlight(
++		std::optional<int> positionMs,
++		int availableWidth,
++		float64 ratio) const {
++	const auto update = [=] { repaint(); };
++	const auto untracked = Ui::Animations::Simple::Tracking::None;
++	if (!positionMs) {
++		const auto state = _transcribeHighlight.get();
++		if (base::take(state->shown)) {
++			state->width = 0;
++			state->opacity.start(
++				update,
++				state->opacity.value(1.),
++				0.,
++				kTranscribeFadeOutDuration,
++				anim::sineInOut,
++				untracked);
++		} else if (!state->opacity.animating()) {
++			_transcribeHighlight = nullptr;
++		}
++		return false;
++	}
+@@ -1773,2 +1947,10 @@
+-	const auto &units = session->api().transcribes().entry(_realParent).units;
+-	const auto i = ranges::upper_bound(
++	const auto &entry = session->api().transcribes().entry(_realParent);
++	const auto &units = entry.units;
++	if (units.empty() || entry.failed) {
++		_transcribeHighlight = nullptr;
++		return false;
++	} else if (!_transcribeHighlight) {
++		_transcribeHighlight = std::make_unique<TranscribeHighlight>();
++	}
++	const auto state = _transcribeHighlight.get();
++	const auto index = int(ranges::upper_bound(
+@@ -1776,1 +1958,1 @@
+-		positionMs,
++		*positionMs,
+@@ -1778,12 +1960,74 @@
+-		&Api::Transcribes::Unit::startMs);
+-	if (i == begin(units)) {
+-		return {};
+-	}
+-	const auto index = int(i - begin(units)) - 1;
+-	const auto voice = Get<HistoryDocumentVoice>();
+-	const auto playback = voice->playback.get();
+-	if (playback->transcribeUnit != index) {
+-		playback->transcribeUnit = index;
+-		playback->transcribeHighlight = TranscribedUnitSelection(
+-			units[index],
+-			voice->transcribeText);
++		&Api::Transcribes::Unit::startMs) - begin(units)) - 1;
++	if (state->unit == index
++		&& state->width == availableWidth
++		&& state->ratio == ratio) {
++		return true;
++	}
++	const auto changed = (state->unit != index);
++	state->unit = index;
++	state->width = availableWidth;
++	state->ratio = ratio;
++
++	const auto &text = Get<HistoryDocumentVoice>()->transcribeText;
++	state->range = (index >= 0)
++		? TranscribedUnitSelection(units[index], text)
++		: TextSelection();
++	auto target = QRectF();
++	if (!state->range.empty()) {
++		const auto core = TranscribedUnitSelection(
++			TranscribedUnitCore(units[index], entry.result),
++			text);
++		const auto rects = text.countHighlightRects({ &core, 1 }, {
++			.geometry = Ui::Text::SimpleGeometry(
++				std::min(availableWidth, text.maxWidth()),
++				0,
++				0,
++				false),
++			.ratio = ratio,
++		});
++		if (!rects.empty()) {
++			const auto padding = kTranscribePlatePadding
++				* st::messageTextStyle.font->size();
++			target = QRectF(rects.front()).marginsAdded(
++				{ padding, 0., padding, 0. });
++		}
++	}
++
++	if (target.isEmpty()) {
++		state->shown = false;
++		state->change.stop();
++		state->opacity.stop();
++	} else if (!state->shown) {
++		state->shown = true;
++		state->from = state->to = target;
++		state->change.stop();
++		state->change.start(
++			update,
++			0.,
++			1.,
++			kTranscribeChangeDuration,
++			anim::linear,
++			untracked);
++		state->opacity.start(
++			update,
++			state->opacity.value(0.),
++			1.,
++			kTranscribeFadeInDuration,
++			anim::sineInOut,
++			untracked);
++	} else if (changed) {
++		const auto progress = state->change.value(1.);
++		state->from = (state->to.y() == target.y())
++			? TranscribePlate(state->from, state->to, progress)
++			: target;
++		state->to = target;
++		state->change.stop();
++		state->change.start(
++			update,
++			0.,
++			1.,
++			kTranscribeChangeDuration,
++			anim::linear,
++			untracked);
++	} else if (state->to != target) {
++		state->from = state->to = target;
+@@ -1791,1 +2035,1 @@
+-	return playback->transcribeHighlight;
++	return true;
+@@ -1941,0 +2186,12 @@
++	const auto margin = int(playback.blobs->maxRadius())
++		+ st::lineWidth
++		- inner.width() / 2;
++	const auto bounds = inner.adjusted(-margin, -margin, margin, margin);
++	playback.blobsRect = (_parent->media() == this
++		&& !_transcribedRound
++		&& !context.gestureHorizontal.visualTranslationFor(
++			_realParent->id.bare)
++		&& !_parent->delegate()->elementInSelectionMode(_parent).progress)
++		? bounds.translated(_parent->mediaTopLeft())
++		: QRect();
++
+@@ -1981,1 +2237,7 @@
+-			const auto dt = (now - voice->playback->progressAnimation.started())
++			auto &playback = *voice->playback;
++			const auto activeWidth = [&] {
++				return base::SafeRound(
++					playback.waveformWidth * playback.progress.current());
++			};
++			const auto before = activeWidth();
++			const auto dt = (now - playback.progressAnimation.started())
+@@ -1984,2 +2246,2 @@
+-				voice->playback->progressAnimation.stop();
+-				voice->playback->progress.finish();
++				playback.progressAnimation.stop();
++				playback.progress.finish();
+@@ -1987,3 +2249,11 @@
+-				voice->playback->progress.update(
+-					std::min(dt, 1.),
+-					anim::linear);
++				playback.progress.update(std::min(dt, 1.), anim::linear);
++			}
++			if (dt < 1.
++				&& !playback.blobsRect.isEmpty()
++				&& playback.waveformWidth > 0
++				&& before == activeWidth()
++				&& !voice->seeking()
++				&& voice->transcribeText.isEmpty()) {
++				_parent->repaint(playback.blobsRect);
++			} else {
++				repaint();
+@@ -1991,1 +2260,0 @@
+-			repaint();
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.h b/Telegram/SourceFiles/history/view/media/history_view_document.h
+@@ -113,0 +114,2 @@
++	struct TranscribeHighlight;
++
+@@ -152,1 +154,11 @@
+-	[[nodiscard]] TextSelection transcribeHighlight(int positionMs) const;
++	void paintTranscribed(
++		QPainter &p,
++		const PaintContext &context,
++		QPoint position,
++		int availableWidth,
++		std::optional<int> positionMs,
++		TextSelection selection) const;
++	[[nodiscard]] bool validateTranscribeHighlight(
++		std::optional<int> positionMs,
++		int availableWidth,
++		float64 ratio) const;
+@@ -191,0 +204,1 @@
++	mutable std::unique_ptr<TranscribeHighlight> _transcribeHighlight;
+
+diff --git a/Telegram/SourceFiles/mainwidget.cpp b/Telegram/SourceFiles/mainwidget.cpp
+@@ -274,0 +275,19 @@
++namespace {
++
++[[nodiscard]] HistoryView::ChatMemento *OrdinaryChatMemento(
++		not_null<StackItem*> item) {
++	if (item->type() != SectionStackItem) {
++		return nullptr;
++	}
++	const auto section = static_cast<StackItemSection*>(item.get());
++	const auto memento = dynamic_cast<HistoryView::ChatMemento*>(
++		section->memento());
++	return (memento
++		&& !memento->id().repliesRootId
++		&& !memento->id().sublist)
++		? memento
++		: nullptr;
++}
++
++} // namespace
++
+@@ -735,0 +755,4 @@
++		if (draft.ids.empty()) {
++			dialogsCancelled();
++			return _controller->forwardDroppedPost(thread, data);
++		}
+@@ -1534,1 +1557,8 @@
+-		_controller->window().activate();
++		// firstShow() lays out the new chat window before the message jump.
++		const auto jumpOnFirstShow = !_controller->widget()->positionInited()
++			&& windowId().chat()
++			&& OptionUseNewChatView.value()
++			&& (IsServerMsgId(showAtMsgId) || IsServerMsgId(-showAtMsgId));
++		if (!jumpOnFirstShow) {
++			_controller->window().activate();
++		}
+@@ -1563,9 +1592,0 @@
+-				} else if (item->type() == SectionStackItem) {
+-					const auto section
+-						= static_cast<StackItemSection*>(item);
+-					const auto memento = dynamic_cast<ChatMemento*>(
+-						section->memento());
+-					return memento
+-						&& (memento->id().history->peer->id == peerId)
+-						&& !memento->id().repliesRootId
+-						&& !memento->id().sublist;
+@@ -1573,1 +1594,3 @@
+-				return false;
++				const auto memento = OrdinaryChatMemento(item);
++				return memento
++					&& (memento->id().history->peer->id == peerId);
+@@ -1577,7 +1600,3 @@
+-					if (_stack.at(i)->type() == SectionStackItem) {
+-						const auto section = static_cast<StackItemSection*>(
+-							_stack.at(i).get());
+-						if (const auto memento = dynamic_cast<ChatMemento*>(
+-								section->memento())) {
+-							replyReturns = memento->replyReturns();
+-						}
++					if (const auto memento = OrdinaryChatMemento(
++							_stack.at(i).get())) {
++						replyReturns = memento->replyReturns();
+@@ -2534,0 +2554,36 @@
++	auto ownWindow = base::weak_ptr<Window::Controller>();
++	if (_dialogs
++		&& OptionUseNewChatView.value()
++		&& params.activation != anim::activation::background) {
++		while (!_stack.empty()) {
++			const auto memento = OrdinaryChatMemento(_stack.back().get());
++			if (!memento) {
++				break;
++			}
++			const auto id = memento->id();
++			const auto peer = id.history->peer;
++			if (id.history->asForum() || peer->monoforum()) {
++				break;
++			}
++			const auto window = Core::App().separateWindowFor(peer);
++			const auto content = window
++				? window->widget()->sessionContent()
++				: nullptr;
++			const auto chat = content
++				? dynamic_cast<HistoryView::ChatWidget*>(
++					content->_mainSection.data())
++				: nullptr;
++			if (!chat || chat->id() != id) {
++				break;
++			} else if (!ownWindow) {
++				ownWindow = window;
++			}
++			_stack.pop_back();
++		}
++	}
++	const auto activateOwnWindow = gsl::finally([&] {
++		if (const auto window = ownWindow.get()) {
++			window->activate();
++		}
++	});
++
+
+diff --git a/Telegram/SourceFiles/platform/mac/widget_helper_store_mac.mm b/Telegram/SourceFiles/platform/mac/widget_helper_store_mac.mm
+@@ -31,1 +31,17 @@
+-constexpr auto kServiceSuffix = ".WidgetHelper";
++
++struct ServiceBundle {
++	const char *suffix = nullptr;
++	const char *path = nullptr;
++	std::span<const details::BuiltDigest> digests;
++};
++
++constexpr auto kWidgetService = ServiceBundle{
++	.suffix = ".WidgetHelper",
++	.path = "Contents/XPCServices/TelegramWidgetHelper.xpc",
++	.digests = details::kBuiltDigests,
++};
++constexpr auto kHighlighterService = ServiceBundle{
++	.suffix = ".CodeHighlighter",
++	.path = "Contents/XPCServices/TelegramCodeHighlighter.xpc",
++	.digests = details::kBuiltHighlighterDigests,
++};
+@@ -288,3 +304,6 @@
+-	const auto name = bundle + QString::fromLatin1(kServiceSuffix);
+-	const auto path = details::BundledPath(
+-		"Contents/XPCServices/TelegramWidgetHelper.xpc");
++	const auto mode = QString::fromLatin1(kHighlightArgument);
++	const auto &selected = (arguments == QStringList{ mode })
++		? kHighlighterService
++		: kWidgetService;
++	const auto name = bundle + QString::fromLatin1(selected.suffix);
++	const auto path = details::BundledPath(selected.path);
+@@ -294,1 +313,4 @@
+-	auto requirement = details::HelperRequirementText(name, path);
++	auto requirement = details::HelperRequirementText(
++		name,
++		path,
++		selected.digests);
+
+diff --git a/Telegram/SourceFiles/ui/controls/rhi_overlay.cpp b/Telegram/SourceFiles/ui/controls/rhi_overlay.cpp
+@@ -0,0 +1,80 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "ui/controls/rhi_overlay.h"
++
++#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) \
++	&& !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
++#include "ui/gl/gl_detection.h"
++#include "ui/widgets/shadow.h"
++#include "ui/resize_area.h"
++
++#include <QBackingStore>
++#include <qpa/qplatformbackingstore.h>
++#include <rhi/qrhi.h>
++#endif
++
++namespace Ui {
++
++QRect RhiOverlayRect(QWidget *widget) {
++#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) \
++	&& !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
++	if (!Ui::GL::WidgetsRhiEnabled()) {
++		return {};
++	}
++	const auto window = widget->window();
++	const auto store = window->backingStore();
++	const auto handle = store ? store->handle() : nullptr;
++	const auto rhi = (handle && window->windowHandle())
++		? handle->rhi(window->windowHandle())
++		: nullptr;
++	if (!rhi || rhi->isDeviceLost()) {
++		return {};
++	}
++	// A topmost texture must yield to ordinary widgets above the widget.
++	auto area = widget->rect();
++	auto offset = QPoint();
++	for (auto child = widget; !child->isWindow();) {
++		const auto parent = child->parentWidget();
++		offset += child->pos();
++		area.translate(child->pos());
++		area &= parent->rect();
++		if (area.isEmpty()
++			|| (!parent->mask().isEmpty()
++				&& !QRegion(area).subtracted(parent->mask()).isEmpty())) {
++			return {};
++		}
++		const auto &siblings = parent->children();
++		for (auto i = siblings.crbegin(); i != siblings.crend(); ++i) {
++			if (*i == child) {
++				break;
++			}
++			const auto above = qobject_cast<QWidget*>(*i);
++			if (above
++				&& above->isVisible()
++				&& !above->isWindow()
++				&& above->geometry().intersects(area)
++				&& !dynamic_cast<ResizeArea*>(above)) {
++				if (dynamic_cast<PlainShadow*>(above)) {
++					const auto rest = QRegion(area) - above->geometry();
++					if (rest.rectCount() == 1) {
++						area = rest.boundingRect();
++						continue;
++					}
++				}
++				return {};
++			}
++		}
++		child = parent;
++	}
++	return area.translated(-offset);
++#else
++	return {};
++#endif
++}
++
++} // namespace Ui

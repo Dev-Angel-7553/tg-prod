@@ -1,0 +1,26 @@
+diff --git a/Telegram/SourceFiles/speech/speech_native.cpp b/Telegram/SourceFiles/speech/speech_native.cpp
+@@ -65,1 +65,4 @@
+-LoadedModels LoadRecognizer(const QByteArray &model, const QByteArray &vad) {
++LoadedModels LoadRecognizer(
++		const QByteArray &model,
++		const QByteArray &vad,
++		const QByteArray &paragraphs) {
+@@ -89,0 +93,11 @@
++	const auto paragraphed = !paragraphs.isEmpty()
++		&& (tinyasr_set_para(
++			models,
++			Bytes(paragraphs),
++			size_t(paragraphs.size()),
++			error.data(),
++			error.size()) == 1);
++	if (!paragraphs.isEmpty() && !paragraphed) {
++		LOG(("Speech Error: tinyasr_set_para failed: %1."
++			).arg(QString::fromUtf8(error.data())));
++	}
+@@ -91,0 +106,1 @@
++		.paragraphs = paragraphed,
+@@ -158,1 +173,2 @@
+-		Beam());
++		Beam(),
++		0);
+

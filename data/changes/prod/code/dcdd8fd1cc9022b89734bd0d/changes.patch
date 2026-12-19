@@ -1,0 +1,2515 @@
+diff --git a/include/tinyasr.h b/include/tinyasr.h
+@@ -32,0 +33,3 @@
++/* Same as tinyasr_load, reading directly from disk paths (std builds): streams the .tzf one tensor at a time so the
++ * raw file buffer is never held in RAM alongside the packed model. */
++tinyasr_models *tinyasr_load_file(const char *asr_path, const char *vad_path, char *err, size_t err_len);
+@@ -36,0 +40,1 @@
++int tinyasr_set_para_file(tinyasr_models *m, const char *para_path, char *err, size_t err_len);
+@@ -133,3 +137,8 @@
+-/* A recorded file (copied; langs and beam as for sessions): only the full-context pass, piece by piece. next returns the next piece's final
+- * words as a JSON array of {"text","start","end"} (seconds), or NULL at the end. NULL if m is NULL. */
+-tinyasr_file *tinyasr_file_new(const tinyasr_models *m, const float *pcm, size_t n, const char *langs, uint32_t beam);
++/* A recorded file, fed in chunks (16 kHz mono float; langs and beam as for sessions): only the full-context pass,
++ * piece by piece, with a bounded sliding window (~2-3 MiB RAM even for hour-long recordings).
++ * Call tinyasr_file_push with chunks of audio, drain ready pieces with tinyasr_file_next (returns a JSON array of
++ * {"text","start","end"} in seconds, or NULL when more audio is needed), then call tinyasr_file_finish and drain
++ * tinyasr_file_next until NULL. NULL if m is NULL. */
++tinyasr_file *tinyasr_file_new(const tinyasr_models *m, const char *langs, uint32_t beam);
++void tinyasr_file_push(tinyasr_file *f, const float *pcm, size_t n);
++void tinyasr_file_finish(tinyasr_file *f);
+@@ -138,1 +147,2 @@
+-float tinyasr_file_progress(const tinyasr_file *f); /* 0..1; -1 for NULL */
++float tinyasr_file_progress(const tinyasr_file *f); /* 0..1 of audio pushed so far; -1 for NULL */
++float tinyasr_file_position(const tinyasr_file *f); /* decoded position in seconds; -1 for NULL */
+
+diff --git a/src/compat.rs b/src/compat.rs
+@@ -11,1 +11,1 @@
+-    #![allow(unsafe_code)]
++    #![allow(unsafe_code, dead_code)]
+@@ -107,0 +108,48 @@
++
++/// Lightweight string concatenation helpers so `no_std` builds don't pull in `core::fmt`.
++#[inline(never)]
++pub(crate) fn cat2(a: &str, b: &str) -> alloc::string::String {
++    let mut s = alloc::string::String::with_capacity(a.len() + b.len());
++    s.push_str(a);
++    s.push_str(b);
++    s
++}
++
++#[inline(never)]
++pub(crate) fn cat3(a: &str, b: &str, c: &str) -> alloc::string::String {
++    let mut s = alloc::string::String::with_capacity(a.len() + b.len() + c.len());
++    s.push_str(a);
++    s.push_str(b);
++    s.push_str(c);
++    s
++}
++
++#[inline(never)]
++pub(crate) fn cat_idx(a: &str, mut i: usize, b: &str) -> alloc::string::String {
++    let mut buf = [0u8; 20];
++    let mut p = 20;
++    loop {
++        p -= 1;
++        buf[p] = b'0' + (i % 10) as u8;
++        i /= 10;
++        if i == 0 {
++            break;
++        }
++    }
++    let digits = &buf[p..];
++    let mut s = alloc::string::String::with_capacity(a.len() + digits.len() + b.len());
++    s.push_str(a);
++    for &d in digits {
++        s.push(d as char);
++    }
++    s.push_str(b);
++    s
++}
++
++#[inline(never)]
++pub(crate) fn cat_char(a: &str, c: char) -> alloc::string::String {
++    let mut s = alloc::string::String::with_capacity(a.len() + c.len_utf8());
++    s.push_str(a);
++    s.push(c);
++    s
++}
+diff --git a/src/fbank.rs b/src/fbank.rs
+@@ -82,4 +82,10 @@
+-        for (j, v) in w.iter_mut().enumerate() {
+-            let mut s = start + j as isize;
+-            while s < 0 || s >= n {
+-                s = if s < 0 { -s - 1 } else { 2 * n - 1 - s };
++        if start >= off as isize && (start as usize + LEN) <= off + x.len() {
++            let s0 = start as usize - off;
++            w.copy_from_slice(&x[s0..s0 + LEN]);
++        } else {
++            for (j, v) in w.iter_mut().enumerate() {
++                let mut s = start + j as isize;
++                while s < 0 || s >= n {
++                    s = if s < 0 { -s - 1 } else { 2 * n - 1 - s };
++                }
++                *v = x[s as usize - off];
+@@ -87,1 +92,0 @@
+-            *v = x[s as usize - off];
+@@ -95,4 +100,7 @@
+-        let mut re = [0f32; FFT];
+-        let mut im = [0f32; FFT];
+-        for j in 0..LEN {
+-            re[j] = w[j] * self.window[j];
++        // Real 512-point FFT via 256-point complex FFT: pack even samples in re, odd samples in im.
++        const H: usize = FFT / 2;
++        let mut re = [0f32; H];
++        let mut im = [0f32; H];
++        for k in 0..LEN / 2 {
++            re[k] = w[2 * k] * self.window[2 * k];
++            im[k] = w[2 * k + 1] * self.window[2 * k + 1];
+@@ -100,4 +108,16 @@
+-        self.fft(&mut re, &mut im);
+-        let mut pow = [0f32; FFT / 2];
+-        for k in 0..FFT / 2 {
+-            pow[k] = re[k] * re[k] + im[k] * im[k];
++        self.fft_half(&mut re, &mut im);
++        let mut pow = [0f32; H];
++        let x0 = re[0] + im[0];
++        pow[0] = x0 * x0;
++        for k in 1..H / 2 {
++            let nk = H - k;
++            let (zr, zi) = (re[k], im[k]);
++            let (znr, zni) = (re[nk], im[nk]);
++            let (er, ei) = (0.5 * (zr + znr), 0.5 * (zi - zni));
++            let (or, oi) = (0.5 * (zi + zni), 0.5 * (znr - zr));
++            let (c, s) = self.tw[k];
++            let (tr, ti) = (or * c - oi * s, or * s + oi * c);
++            let (ar, ai) = (er + tr, ei + ti);
++            let (br, bi) = (er - tr, ti - ei);
++            pow[k] = ar * ar + ai * ai;
++            pow[nk] = br * br + bi * bi;
+@@ -104,0 +125,2 @@
++        let q = H / 2;
++        pow[q] = re[q] * re[q] + im[q] * im[q];
+@@ -128,2 +150,3 @@
+-    /// In-place radix-2 FFT of length 512.
+-    fn fft(&self, re: &mut [f32; FFT], im: &mut [f32; FFT]) {
++    /// In-place radix-2 FFT of length FFT / 2 (256), reusing even-indexed twiddles from `self.tw`.
++    fn fft_half(&self, re: &mut [f32; FFT / 2], im: &mut [f32; FFT / 2]) {
++        const H: usize = FFT / 2;
+@@ -131,2 +154,2 @@
+-        for i in 1..FFT {
+-            let mut bit = FFT >> 1;
++        for i in 1..H {
++            let mut bit = H >> 1;
+@@ -144,1 +167,1 @@
+-        while len <= FFT {
++        while len <= H {
+@@ -146,1 +169,1 @@
+-            for s in (0..FFT).step_by(len) {
++            for s in (0..H).step_by(len) {
+
+diff --git a/src/ffi.rs b/src/ffi.rs
+@@ -6,1 +5,0 @@
+-use alloc::format;
+@@ -62,0 +62,42 @@
++fn push_u64(o: &mut String, mut n: u64) {
++    let mut buf = [0u8; 20];
++    let mut i = 20;
++    loop {
++        i -= 1;
++        buf[i] = b'0' + (n % 10) as u8;
++        n /= 10;
++        if n == 0 {
++            break;
++        }
++    }
++    for &b in &buf[i..] {
++        o.push(b as char);
++    }
++}
++
++fn push_fixed(o: &mut String, v: f32, dp: u32) {
++    if !v.is_finite() {
++        o.push_str(if dp == 3 { "0.000" } else { "0.00" });
++        return;
++    }
++    let scale = if dp == 3 { 1000.0f64 } else { 100.0f64 };
++    let mut n = v as f64 * scale;
++    if n < 0.0 {
++        o.push('-');
++        n = -n;
++    }
++    let scaled = (n + 0.5) as u64;
++    let div = if dp == 3 { 1000 } else { 100 };
++    push_u64(o, scaled / div);
++    o.push('.');
++    let frac = scaled % div;
++    if dp == 3 {
++        o.push((b'0' + (frac / 100) as u8) as char);
++        o.push((b'0' + ((frac / 10) % 10) as u8) as char);
++        o.push((b'0' + (frac % 10) as u8) as char);
++    } else {
++        o.push((b'0' + (frac / 10) as u8) as char);
++        o.push((b'0' + (frac % 10) as u8) as char);
++    }
++}
++
+@@ -70,1 +111,7 @@
+-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
++            c if (c as u32) < 0x20 => {
++                const HEX: &[u8; 16] = b"0123456789abcdef";
++                let v = c as usize;
++                o.push_str("\\u00");
++                o.push(HEX[(v >> 4) & 15] as char);
++                o.push(HEX[v & 15] as char);
++            }
+@@ -85,1 +132,4 @@
+-        o.push_str(&format!(",\"start\":{:.2},\"end\":{:.2}", w.start, w.end));
++        o.push_str(",\"start\":");
++        push_fixed(o, w.start, 2);
++        o.push_str(",\"end\":");
++        push_fixed(o, w.end, 2);
+@@ -123,1 +173,7 @@
+-            Event::Eou { at, p } => o.push_str(&format!("{{\"type\":\"eou\",\"at\":{at:.2},\"p\":{p:.3}}}")),
++            Event::Eou { at, p } => {
++                o.push_str("{\"type\":\"eou\",\"at\":");
++                push_fixed(&mut o, *at, 2);
++                o.push_str(",\"p\":");
++                push_fixed(&mut o, *p, 3);
++                o.push('}');
++            }
+@@ -172,0 +229,71 @@
++/// Load the models directly from disk paths (std builds). The `.tzf` recognizer is streamed one tensor at a time so
++/// the full raw file is never held in RAM alongside the packed model. On failure returns null and writes the reason
++/// to `err` if not null.
++#[cfg(feature = "std")]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_load_file(
++    asr_path: *const c_char,
++    vad_path: *const c_char,
++    err: *mut c_char,
++    err_len: usize,
++) -> *mut Models {
++    let r = (|| {
++        // SAFETY: caller passes null or NUL-terminated UTF-8 path strings.
++        let asr = unsafe { text(asr_path) };
++        let vad = unsafe { text(vad_path) };
++        if asr.is_empty() {
++            return Err("no recognizer model");
++        }
++        if vad.is_empty() {
++            return Err("no VAD model");
++        }
++        Models::load_file(asr, vad)
++    })();
++    match r {
++        Ok(m) => Box::into_raw(Box::new(m)),
++        Err(e) => {
++            if !err.is_null() && err_len > 0 {
++                let n = e.len().min(err_len - 1);
++                // SAFETY: err has err_len bytes.
++                unsafe {
++                    core::ptr::copy_nonoverlapping(e.as_ptr(), err as *mut u8, n);
++                    *err.add(n) = 0;
++                }
++            }
++            core::ptr::null_mut()
++        }
++    }
++}
++
++/// Bind an optional `tinypar` model from a file path (std builds). Pass null or empty string to disable.
++#[cfg(feature = "std")]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_set_para_file(
++    m: *mut Models,
++    para_path: *const c_char,
++    err: *mut c_char,
++    err_len: usize,
++) -> i32 {
++    // SAFETY: m is null or came from tinyasr_load / tinyasr_load_file.
++    let Some(m) = (unsafe { m.as_mut() }) else {
++        return 0;
++    };
++    // SAFETY: caller passes null or a NUL-terminated path string.
++    let p = unsafe { text(para_path) };
++    let path = if p.is_empty() { None } else { Some(std::path::Path::new(p)) };
++    match m.set_para_file(path) {
++        Ok(()) => 1,
++        Err(e) => {
++            if !err.is_null() && err_len > 0 {
++                let n = e.len().min(err_len - 1);
++                // SAFETY: err has err_len bytes.
++                unsafe {
++                    core::ptr::copy_nonoverlapping(e.as_ptr(), err as *mut u8, n);
++                    *err.add(n) = 0;
++                }
++            }
++            0
++        }
++    }
++}
++
+@@ -363,1 +490,2 @@
+-/// A recorded file (n samples, 16 kHz, copied): VAD runs here. `langs` and `beam` as for sessions.
++/// A recorded file, fed in chunks (16 kHz mono float) via `tinyasr_file_push` and ended with `tinyasr_file_finish`.
++/// `langs` and `beam` as for sessions.
+@@ -365,3 +493,2 @@
+-pub unsafe extern "C" fn tinyasr_file_new(m: *const Models, pcm: *const f32, n: usize, lang_list: *const c_char, beam: u32) -> *mut CFile {
+-    // SAFETY: m is null or came from tinyasr_load and outlives the file; pcm is null or points to n floats; lang is
+-    // null or a C string.
++pub unsafe extern "C" fn tinyasr_file_new(m: *const Models, lang_list: *const c_char, beam: u32) -> *mut CFile {
++    // SAFETY: m is null or came from tinyasr_load and outlives the file; lang_list is null or a C string.
+@@ -371,1 +497,0 @@
+-    let x = unsafe { samples(pcm, n) };
+@@ -373,1 +499,1 @@
+-    let f = Transcription::new(m, x, &unsafe { langs(lang_list) }, beam);
++    let f = Transcription::new(m, &unsafe { langs(lang_list) }, beam);
+@@ -376,0 +503,18 @@
++/// Append `n` samples (16 kHz mono float) to the file transcription.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_file_push(f: *mut CFile, pcm: *const f32, n: usize) {
++    // SAFETY: f is null or came from tinyasr_file_new; pcm is null or points to n floats.
++    if let Some(f) = unsafe { f.as_mut() } {
++        f.f.push(unsafe { samples(pcm, n) });
++    }
++}
++
++/// Signal end-of-audio so `tinyasr_file_next` flushes the remaining pieces.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_file_finish(f: *mut CFile) {
++    // SAFETY: f is null or came from tinyasr_file_new.
++    if let Some(f) = unsafe { f.as_mut() } {
++        f.f.finish();
++    }
++}
++
+@@ -383,1 +527,2 @@
+-/// The next piece's final words (JSON array of {"text", "start", "end"}), or null when the file is done.
++/// The next piece's final words (JSON array of {"text", "start", "end"}), or null when more audio is needed
++/// (before `tinyasr_file_finish`) or when all pieces have been emitted (after `tinyasr_file_finish`).
+@@ -400,1 +545,1 @@
+-/// How far the file is recognized (0..1); -1 for null.
++/// How far the file is recognized (0..1 of audio pushed so far); -1 for null.
+@@ -410,0 +556,7 @@
++/// Current decoded position in seconds; -1 for null.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_file_position(f: *const CFile) -> f32 {
++    // SAFETY: f is null or came from tinyasr_file_new.
++    unsafe { f.as_ref() }.map_or(-1.0, |f| f.f.position())
++}
++
+@@ -417,0 +570,18 @@
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn events_json_formats_floats_and_escapes() {
++        let ev = [
++            Event::Commit(vec![Word { text: "hi\t\"\\\n".into(), start: 0.0, end: 1.236, join: true }]),
++            Event::Eou { at: 12.344, p: 0.9876 },
++        ];
++        let got = events_json(&ev);
++        assert_eq!(
++            got,
++            r#"[{"type":"commit","words":[{"text":"hi\u0009\"\\\n","start":0.00,"end":1.24,"join":true}]},{"type":"eou","at":12.34,"p":0.988}]"#
++        );
++    }
++}
+diff --git a/src/file.rs b/src/file.rs
+@@ -1,1 +1,1 @@
+-//! A finished recording: only the full-context pass, piece by piece.
++//! A finished recording: only the full-context pass, piece by piece, fed in chunks.
+@@ -3,6 +3,8 @@
+-//! Silero VAD marks speech over the whole file first. Then each piece runs from the end of the last one to the end of the sentence: a pause where
+-//! the end-of-turn head says the speaker has finished (asked at 0.24 s into each pause, as live), or 3 s of silence; at
+-//! most 20 s. It is decoded with the live session's pause compression and left context (a piece the head ended: from
+-//! the encoder output the head read, `next_here`); a piece cut at 20 s keeps
+-//! its words up to the last . ? ! (else up to its longest pause) and the rest is decoded again with the next piece,
+-//! as the live session does.
++//! Audio is fed via [`Transcription::push`] in arbitrary chunks (and ended with [`Transcription::finish`]). Silero VAD
++//! runs incrementally as audio arrives, and already-decoded audio is drained behind a sliding window so long
++//! recordings (tens of minutes or hours) use constant RAM (~2–3 MiB). Each piece runs from the end of the last one to
++//! the end of the sentence: a pause where the end-of-turn head says the speaker has finished (asked at 0.24 s into
++//! each pause, as live), or 3 s of silence; at most 20 s. It is decoded with the live session's pause compression and
++//! left context (a piece the head ended: from the encoder output the head read, `next_here`); a piece cut at 20 s
++//! keeps its words up to the last . ? ! (else up to its longest pause) and the rest is decoded again with the next
++//! piece, as the live session does.
+@@ -10,1 +11,0 @@
+-use alloc::format;
+@@ -23,1 +24,1 @@
+-/// Recognition of a whole recording; an iterator over its pieces' final words, in order.
++/// Recognition of a recording fed in chunks; pull decoded pieces with [`Self::next`] (or `Iterator`).
+@@ -26,4 +27,6 @@
+-    audio: Vec<f32>, // whole frames
+-    vf: Vec<bool>, // speech flags per frame, from the start: as far as the pieces have needed them (see `heard_to`)
+-    frames: usize, // all of them
+-    vad: VadState, // where the VAD is: its state, whether it's in speech, the samples it has heard
++    audio: Vec<f32>, // sliding window from `base_frame * FR` onward (may end with a partial frame before `finish`)
++    vf: Vec<bool>,   // speech flags per frame from `base_frame` onward (as far as needed; see `heard_to`)
++    base_frame: usize,
++    total_samples: usize, // total samples pushed so far (excluding final zero-padding)
++    audio_eof: bool,      // true after `finish()`
++    vad: VadState,        // where the VAD is: its state, whether it's in speech, the global samples it has heard
+@@ -35,2 +38,3 @@
+-    open0: usize, // frame where the next piece starts
+-    ctx: usize,   // frames of left context for it
++    open0: usize,        // global frame where the next piece starts
++    ctx: usize,          // frames of left context for it
++    eou_tried_to: usize, // global frame up to which EOU was already checked for the current `open0`
+@@ -45,1 +49,3 @@
+-    /// `audio`: 16 kHz. `langs`: as for [`crate::Session::new`] (with several, the recognizer picks for each piece).
++    /// Start a chunked full-context transcription. Feed 16 kHz mono audio with [`Self::push`], call [`Self::finish`]
++    /// at end-of-audio, and pull decoded pieces via [`Iterator::next`].
++    /// `langs`: as for [`crate::Session::new`] (with several, the recognizer picks for each piece).
+@@ -47,4 +53,1 @@
+-    pub fn new(m: &'m Models, audio: &[f32], langs: &[&str], beam: usize) -> Transcription<'m> {
+-        let mut a = audio.to_vec();
+-        a.resize(a.len().div_ceil(FR as usize) * FR as usize, 0.0);
+-        let frames = a.len() / FR as usize;
++    pub fn new(m: &'m Models, langs: &[&str], beam: usize) -> Transcription<'m> {
+@@ -53,2 +56,3 @@
+-            m, audio: a, vf: Vec::with_capacity(frames), frames, vad: VadState::new(), vad_in: false, vad_done: 0,
+-            lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, ended: true, last_end: 0.0,
++            m, audio: Vec::new(), vf: Vec::new(), base_frame: 0, total_samples: 0, audio_eof: false,
++            vad: VadState::new(), vad_in: false, vad_done: 0,
++            lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
+@@ -59,1 +63,56 @@
+-    /// The speech flags (per 40 ms frame, from p > vad_on until p <= vad_off, as live) up to frame `to` (or the end):
++    /// Append a chunk of 16 kHz mono f32 samples. Ignored after [`Self::finish`].
++    pub fn push(&mut self, pcm: &[f32]) {
++        if self.audio_eof || pcm.is_empty() {
++            return;
++        }
++        self.audio.extend_from_slice(pcm);
++        self.total_samples += pcm.len();
++    }
++
++    /// Mark end-of-audio: pads any trailing partial 40 ms frame with zeros and allows remaining pieces to flush.
++    pub fn finish(&mut self) {
++        if self.audio_eof {
++            return;
++        }
++        self.audio_eof = true;
++        let rem = self.audio.len() % FR as usize;
++        if rem != 0 {
++            self.audio.resize(self.audio.len() + (FR as usize - rem), 0.0);
++        }
++    }
++
++    /// Global count of complete 40 ms frames available so far.
++    #[inline]
++    fn total_frames(&self) -> usize {
++        self.base_frame + self.audio.len() / FR as usize
++    }
++
++    #[inline]
++    fn audio_slice(&self, f0: usize, f1: usize) -> &[f32] {
++        &self.audio[(f0 - self.base_frame) * FR as usize..(f1 - self.base_frame) * FR as usize]
++    }
++
++    #[inline]
++    fn vf_slice(&self, f0: usize, f1: usize) -> &[bool] {
++        &self.vf[f0 - self.base_frame..f1 - self.base_frame]
++    }
++
++    #[inline]
++    fn vf_at(&self, f: usize) -> bool {
++        self.vf[f - self.base_frame]
++    }
++
++    /// Drop audio and VAD flags behind the active sliding window (`open0 - ctx`).
++    fn drain_old(&mut self) {
++        let keep = self.open0.saturating_sub(self.ctx.max(2)).min(self.vad_done / FR as usize);
++        if keep > self.base_frame {
++            let drop_f = (keep - self.base_frame).min(self.vf.len()).min(self.audio.len() / FR as usize);
++            if drop_f > 0 {
++                self.audio.drain(..drop_f * FR as usize);
++                self.vf.drain(..drop_f);
++                self.base_frame += drop_f;
++            }
++        }
++    }
++
++    /// The speech flags (per 40 ms frame, from p > vad_on until p <= vad_off, as live) up to global frame `to`:
+@@ -63,1 +122,1 @@
+-        let to = to.min(self.frames);
++        let to = to.min(self.total_frames());
+@@ -65,1 +124,2 @@
+-        for f in self.vf.len()..to {
++        let base_samp = self.base_frame * FR as usize;
++        for f in self.base_frame + self.vf.len()..to {
+@@ -68,1 +128,2 @@
+-                let p = self.m.vad.chunk(&mut self.vad, &self.audio[self.vad_done..self.vad_done + CHUNK]);
++                let off = self.vad_done - base_samp;
++                let p = self.m.vad.chunk(&mut self.vad, &self.audio[off..off + CHUNK]);
+@@ -76,1 +137,1 @@
+-    /// The first frame of speech from `from` on, if any (heard as far as it takes).
++    /// The first global frame of speech from `from` on, if any (heard as far as available).
+@@ -78,0 +140,1 @@
++        let n = self.total_frames();
+@@ -80,1 +142,1 @@
+-        while i < self.frames {
++        while i < n {
+@@ -82,1 +144,2 @@
+-            if let Some(f) = (i..self.vf.len()).find(|&f| self.vf[f]) {
++            let end = self.base_frame + self.vf.len();
++            if let Some(f) = (i..end).find(|&f| self.vf_at(f)) {
+@@ -85,1 +148,1 @@
+-            i = self.vf.len();
++            i = end;
+@@ -95,1 +158,1 @@
+-    /// Audio length (s).
++    /// Audio length fed so far (s).
+@@ -97,1 +160,2 @@
+-        self.audio.len() as f32 / SR as f32
++        let padded = self.total_samples.div_ceil(FR as usize) * FR as usize;
++        padded as f32 / SR as f32
+@@ -107,0 +172,1 @@
++        let base = self.base_frame;
+@@ -109,1 +174,1 @@
+-        let sp = spans(&ws, self.last_end, |f| usize::try_from(f).ok().and_then(|i| vf.get(i).copied()));
++        let sp = spans(&ws, self.last_end, |f| usize::try_from(f).ok().and_then(|i| i.checked_sub(base)).and_then(|i| vf.get(i).copied()));
+@@ -126,1 +191,7 @@
+-                    None => self.eof = true,
++                    None => {
++                        if self.audio_eof {
++                            self.eof = true;
++                        } else {
++                            return None;
++                        }
++                    }
+@@ -136,1 +207,7 @@
+-                    None => self.eof = true,
++                    None => {
++                        if self.audio_eof {
++                            self.eof = true;
++                        } else {
++                            return None;
++                        }
++                    }
+@@ -153,1 +230,2 @@
+-        let n = self.frames;
++        let n = self.total_frames();
++        let tail_pad = (SR / FR) as usize;
+@@ -161,1 +239,9 @@
+-            let first = self.speech_from(self.open0)?;
++            let Some(first) = self.speech_from(self.open0) else {
++                if !self.audio_eof && self.ctx == 0 {
++                    // Discard pure silence behind `open0` so long silent stretches don't grow the buffer.
++                    self.open0 = n;
++                    self.eou_tried_to = 0;
++                    self.drain_old();
++                }
++                return None;
++            };
+@@ -165,1 +251,1 @@
+-            self.heard_to(cap_end + 6 + (SR / FR) as usize);
++            self.heard_to(cap_end + 6 + tail_pad);
+@@ -170,1 +256,1 @@
+-                quiet = if self.vf[b] { 0 } else { quiet + 1 };
++                quiet = if self.vf_at(b) { 0 } else { quiet + 1 };
+@@ -173,7 +259,22 @@
+-                if quiet == 6 && self.m.asr.has_head() && self.vf[b..(b + 6).min(n)].iter().all(|v| !v) {
+-                    let p = if share && self.ctx == 0 {
+-                        // the turn as a decoding hears it (long silences cut), up to this point of the pause
+-                        let (mut x, map) = compress(&self.audio[self.open0 * FR as usize..b * FR as usize], &self.vf[self.open0..b], self.open0 as i64);
+-                        x.truncate(map.len() * FR as usize);
+-                        let e = self.m.asr.encode_audio(&x, self.lang);
+-                        let p = e.as_ref().and_then(|(enc, te)| self.m.asr.head_on(enc, *te, self.lang).1);
++                if quiet == 6 && self.m.asr.has_head() {
++                    if !self.audio_eof && b + 6 + tail_pad > n {
++                        // Need 0.24 s to confirm the pause + 1.0 s lookahead for `spans` before running EOU.
++                        return None;
++                    }
++                    if b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {
++                        self.eou_tried_to = b;
++                        let p = if share && self.ctx == 0 {
++                            // the turn as a decoding hears it (long silences cut), up to this point of the pause
++                            let (mut x, map) = compress(self.audio_slice(self.open0, b), self.vf_slice(self.open0, b), self.open0 as i64);
++                            x.truncate(map.len() * FR as usize);
++                            let e = self.m.asr.encode_audio(&x, self.lang);
++                            let p = e.as_ref().and_then(|(enc, te)| self.m.asr.head_on(enc, *te, self.lang).1);
++                            if p.is_some_and(|p| p > 0.5) {
++                                pre = e.map(|e| (map, e));
++                                heard = Some((b as i64 * FR) as f64 / SR as f64);
++                            }
++                            p
++                        } else {
++                            let from = self.open0.max(b.saturating_sub(750));
++                            self.m.eou(self.audio_slice(from, b), self.lang)
++                        };
+@@ -181,2 +282,3 @@
+-                            pre = e.map(|e| (map, e));
+-                            heard = Some((b as i64 * FR) as f64 / SR as f64);
++                            b = (b + 6).min(n);
++                            eou = true;
++                            break;
+@@ -184,9 +285,0 @@
+-                        p
+-                    } else {
+-                        let from = self.open0.max(b.saturating_sub(750));
+-                        self.m.eou(&self.audio[from * FR as usize..b * FR as usize], self.lang)
+-                    };
+-                    if p.is_some_and(|p| p > 0.5) {
+-                        b = (b + 6).min(n);
+-                        eou = true;
+-                        break;
+@@ -197,2 +290,9 @@
+-            let full = !end && b >= cap_end && b < n; // cut short: more speech may follow
+-            let last = !end && b >= n; // the audio ends inside the sentence
++            if !self.audio_eof {
++                // Before EOF, wait until the piece reaches a boundary (EOU, 3 s silence, or 20 s cap)
++                // plus 1 s of VAD lookahead for `spans`.
++                if (!end && b < cap_end) || b + tail_pad > n {
++                    return None;
++                }
++            }
++            let full = !end && b >= cap_end && (b < n || !self.audio_eof); // cut short: more speech may follow
++            let last = !end && self.audio_eof && b >= n; // the audio ends inside the sentence
+@@ -203,1 +303,1 @@
+-                    let (x, map) = compress(&self.audio[a * FR as usize..b * FR as usize], &self.vf[a..b], a as i64);
++                    let (x, map) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
+@@ -223,1 +323,1 @@
+-                            last.w = format!("{}{}", trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
++                            last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
+@@ -231,1 +331,1 @@
+-                    let mut turn = self.audio[from * FR as usize..b * FR as usize].to_vec();
++                    let mut turn = self.audio_slice(from, b).to_vec();
+@@ -246,2 +345,0 @@
+-            self.open0 = next;
+-            self.ctx = ctx;
+@@ -248,0 +347,4 @@
++                self.open0 = next;
++                self.ctx = ctx;
++                self.eou_tried_to = 0;
++                self.drain_old();
+@@ -255,0 +358,4 @@
++            self.open0 = next;
++            self.ctx = ctx;
++            self.eou_tried_to = 0;
++            self.drain_old();
+
+diff --git a/src/lib.rs b/src/lib.rs
+@@ -144,0 +145,13 @@
++    /// Load models directly from disk paths. The `.tzf` recognizer is streamed one tensor at a time so the full raw
++    /// file is never held in RAM alongside the packed model.
++    #[cfg(feature = "std")]
++    pub fn load_file(asr: impl AsRef<std::path::Path>, vad: impl AsRef<std::path::Path>) -> Result<Models, &'static str> {
++        let vad_bytes = std::fs::read(vad).map_err(|_| "vad file: cannot read")?;
++        Ok(Models {
++            asr: crate::model::Model::from_file(asr.as_ref())?,
++            vad: Vad::from_onnx(&vad_bytes)?,
++            para: None,
++            exec: None,
++        })
++    }
++
+@@ -153,0 +167,13 @@
++    /// Bind an optional `tinypar` model from a file path. `None` disables paragraphing.
++    #[cfg(feature = "std")]
++    pub fn set_para_file(&mut self, para: Option<&std::path::Path>) -> Result<(), &'static str> {
++        self.para = match para {
++            Some(p) => {
++                let bytes = std::fs::read(p).map_err(|_| "para file: cannot read")?;
++                if bytes.is_empty() { None } else { Some(tinypar::TinyPar::from_bytes(&bytes)?) }
++            }
++            None => None,
++        };
++        Ok(())
++    }
++
+
+diff --git a/src/lid/mod.rs b/src/lid/mod.rs
+@@ -22,1 +21,0 @@
+-mod gemm;
+@@ -31,2 +30,1 @@
+-use crate::kernels::exp;
+-use gemm::{Packed, gemm};
++use crate::kernels::{Linear, Packed, Quant, Weight, gelu_inplace, gemm, gemm_attn_qk, gemm_attn_wv, layer_norm_inplace, ln, softmax_inplace};
+@@ -33,0 +32,1 @@
++use crate::pool::{clear, give};
+@@ -56,7 +55,2 @@
+-    q: Packed,
+-    q_b: Vec<f32>,
+-    k: Packed,
+-    v: Packed,
+-    v_b: Vec<f32>,
+-    o: Packed,
+-    o_b: Vec<f32>,
++    qkv: Linear, // fused [q * (1/sqrt(dh)); k; v] (3d x d)
++    o: Linear,
+@@ -64,4 +58,2 @@
+-    fc1: Packed,
+-    fc1_b: Vec<f32>,
+-    fc2: Packed,
+-    fc2_b: Vec<f32>,
++    fc1: Linear,
++    fc2: Linear,
+@@ -78,1 +70,1 @@
+-    dft: Packed,         // (2 * N_BINS) x N_FFT: Hann-windowed cos/sin rows
++    fft: Fft400,         // 400-point Hann-windowed FFT (16 x 25 Cooley-Tukey)
+@@ -80,4 +72,2 @@
+-    conv1: Packed,
+-    conv1_b: Vec<f32>,
+-    conv2: Packed,
+-    conv2_b: Vec<f32>,
++    conv1: Linear,
++    conv2: Linear,
+@@ -89,2 +79,1 @@
+-    head: Packed,
+-    head_b: Vec<f32>,
++    head: Linear,
+@@ -157,2 +146,136 @@
+-    fn packed(&mut self, rows: usize, cols: usize) -> Result<Packed, &'static str> {
+-        Ok(Packed::from_rows(&self.mat(rows, cols)?, rows, cols))
++    /// Load a linear weight (rows x cols): keeps INT4 weights quantized (`Quant`) when group divides cols and is a
++    /// multiple of 16, else packs as f32.
++    #[cold]
++    fn weight(&mut self, rows: usize, cols: usize) -> Result<Weight, &'static str> {
++        let kind = self.u8()?;
++        if self.u32()? != rows || self.u32()? != cols {
++            return Err("unexpected tensor shape");
++        }
++        let n = rows.checked_mul(cols).ok_or("unexpected tensor shape")?;
++        match kind {
++            0 => Ok(Weight::F32(Packed::from_rows(&self.f32s(n)?, rows, cols))),
++            1 => {
++                let group = self.u32()?;
++                if group == 0 || n % group != 0 || n % 2 != 0 {
++                    return Err("bad quantization group");
++                }
++                let scales: Vec<f32> = self
++                    .take(n / group * 2)?
++                    .chunks_exact(2)
++                    .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
++                    .collect();
++                let packed = self.take(n / 2)?;
++                if cols % group == 0 && group % 16 == 0 {
++                    let gpr = cols / group;
++                    let q = Quant::new(
++                        rows,
++                        cols,
++                        group,
++                        true,
++                        |j, kk| {
++                            let i = j * cols + kk;
++                            let b = packed[i / 2];
++                            (if i % 2 == 0 { b & 15 } else { b >> 4 }) as i8 - 8
++                        },
++                        |j, c| scales[j * gpr + c],
++                    );
++                    Ok(Weight::Int(q))
++                } else {
++                    let data: Vec<f32> = (0..n).map(|i| (((packed[i / 2] >> (4 * (i % 2))) & 15) as f32 - 8.0) * scales[i / group]).collect();
++                    Ok(Weight::F32(Packed::from_rows(&data, rows, cols)))
++                }
++            }
++            _ => Err("unknown tensor kind"),
++        }
++    }
++
++    fn linear(&mut self, rows: usize, cols: usize, bias: bool) -> Result<Linear, &'static str> {
++        let w = self.weight(rows, cols)?;
++        let b = if bias { Some(self.vec(rows)?) } else { None };
++        Ok(Linear { w, b })
++    }
++
++    /// Read `q` (d x d), `q_b` (d), `k` (d x d, no bias), `v` (d x d), `v_b` (d),
++    /// baking `q_scale = 1/sqrt(dh)` into `q` and fusing all three into one (3d x d) `Linear`.
++    #[cold]
++    fn linear_qkv(&mut self, d: usize, q_scale: f32) -> Result<Linear, &'static str> {
++        let read_raw = |r: &mut Self| -> Result<(u8, usize, Vec<f32>, &'a [u8], Vec<f32>), &'static str> {
++            let kind = r.u8()?;
++            if r.u32()? != d || r.u32()? != d {
++                return Err("unexpected tensor shape");
++            }
++            let n = d.checked_mul(d).ok_or("unexpected tensor shape")?;
++            match kind {
++                0 => Ok((0, 0, Vec::new(), &[], r.f32s(n)?)),
++                1 => {
++                    let group = r.u32()?;
++                    if group == 0 || n % group != 0 || n % 2 != 0 {
++                        return Err("bad quantization group");
++                    }
++                    let scales: Vec<f32> = r
++                        .take(n / group * 2)?
++                        .chunks_exact(2)
++                        .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
++                        .collect();
++                    let packed = r.take(n / 2)?;
++                    Ok((1, group, scales, packed, Vec::new()))
++                }
++                _ => Err("unknown tensor kind"),
++            }
++        };
++        let (k0, g0, mut s0, p0, mut f0) = read_raw(self)?;
++        let q_b = self.vec(d)?;
++        let (k1, g1, s1, p1, f1) = read_raw(self)?;
++        let (k2, g2, s2, p2, f2) = read_raw(self)?;
++        let v_b = self.vec(d)?;
++        // Bake q_scale into q weights and q_b.
++        s0.iter_mut().for_each(|v| *v *= q_scale);
++        f0.iter_mut().for_each(|v| *v *= q_scale);
++        let mut bias = vec![0.0f32; 3 * d];
++        for i in 0..d {
++            bias[i] = q_b[i] * q_scale;
++        }
++        bias[2 * d..].copy_from_slice(&v_b);
++        let w = if k0 == 1 && k1 == 1 && k2 == 1 && g0 == g1 && g0 == g2 && d % g0 == 0 && g0 % 16 == 0 {
++            let gpr = d / g0;
++            let q = Quant::new(
++                3 * d,
++                d,
++                g0,
++                true,
++                |j, kk| {
++                    let (pk, jj) = if j < d {
++                        (p0, j)
++                    } else if j < 2 * d {
++                        (p1, j - d)
++                    } else {
++                        (p2, j - 2 * d)
++                    };
++                    let i = jj * d + kk;
++                    let b = pk[i / 2];
++                    (if i % 2 == 0 { b & 15 } else { b >> 4 }) as i8 - 8
++                },
++                |j, c| {
++                    if j < d {
++                        s0[j * gpr + c]
++                    } else if j < 2 * d {
++                        s1[(j - d) * gpr + c]
++                    } else {
++                        s2[(j - 2 * d) * gpr + c]
++                    }
++                },
++            );
++            Weight::Int(q)
++        } else {
++            let n = d * d;
++            let mut data = Vec::with_capacity(3 * n);
++            for (kind, g, sc, pk, fl) in [(k0, g0, &s0, p0, &f0), (k1, g1, &s1, p1, &f1), (k2, g2, &s2, p2, &f2)] {
++                if kind == 0 {
++                    data.extend_from_slice(fl);
++                } else {
++                    data.extend((0..n).map(|i| (((pk[i / 2] >> (4 * (i % 2))) & 15) as f32 - 8.0) * sc[i / g]));
++                }
++            }
++            Weight::F32(Packed::from_rows(&data, 3 * d, d))
++        };
++        Ok(Linear { w, b: Some(bias) })
+@@ -187,0 +311,8 @@
++    /// Load a model directly from a file path.
++    #[cfg(feature = "std")]
++    #[cold]
++    pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Model, &'static str> {
++        let buf = std::fs::read(path).map_err(|_| "tinylid file: cannot read")?;
++        Self::from_bytes(&buf)
++    }
++
+@@ -188,0 +320,1 @@
++    #[cold]
+@@ -215,4 +347,3 @@
+-        let conv1 = r.packed(d, n_mels * 3)?;
+-        let conv1_b = r.vec(d)?;
+-        let conv2 = r.packed(d, d * 3)?;
+-        let conv2_b = r.vec(d)?;
++        let conv1 = r.linear(d, n_mels * 3, true)?;
++        let conv2 = r.linear(d, d * 3, true)?;
++        let q_scale = 1.0 / ((d / heads) as f32).sqrt();
+@@ -223,7 +354,2 @@
+-                q: r.packed(d, d)?,
+-                q_b: r.vec(d)?,
+-                k: r.packed(d, d)?,
+-                v: r.packed(d, d)?,
+-                v_b: r.vec(d)?,
+-                o: r.packed(d, d)?,
+-                o_b: r.vec(d)?,
++                qkv: r.linear_qkv(d, q_scale)?,
++                o: r.linear(d, d, true)?,
+@@ -231,4 +357,2 @@
+-                fc1: r.packed(f, d)?,
+-                fc1_b: r.vec(f)?,
+-                fc2: r.packed(d, f)?,
+-                fc2_b: r.vec(d)?,
++                fc1: r.linear(f, d, true)?,
++                fc2: r.linear(d, f, true)?,
+@@ -241,2 +365,1 @@
+-        let head = r.packed(n_langs, d)?;
+-        let head_b = r.vec(n_langs)?;
++        let head = r.linear(n_langs, d, true)?;
+@@ -253,1 +376,1 @@
+-            dft: Packed::from_rows(&dft_basis(), 2 * N_BINS, N_FFT),
++            fft: Fft400::new(),
+@@ -256,1 +378,0 @@
+-            conv1_b,
+@@ -258,1 +379,0 @@
+-            conv2_b,
+@@ -265,1 +385,0 @@
+-            head_b,
+@@ -392,1 +512,4 @@
+-        self.classify(&mel, padded / HOP, valid)
++        let probs = self.classify(&mel, padded / HOP, valid);
++        give(mel);
++        clear();
++        probs
+@@ -425,3 +548,17 @@
+-        let mut idx: Vec<usize> = (0..probs.len().min(self.langs.len())).collect();
+-        idx.sort_by(|&a, &b| probs[b].total_cmp(&probs[a]));
+-        idx.into_iter().take(n).map(|i| (self.langs[i].as_str(), probs[i])).collect()
++        let len = probs.len().min(self.langs.len());
++        let k = n.min(len);
++        if k == 0 {
++            return Vec::new();
++        }
++        let mut best: Vec<usize> = Vec::with_capacity(k + 1);
++        for i in 0..len {
++            let p = probs[i];
++            if best.len() < k || p.total_cmp(&probs[*best.last().unwrap()]).is_gt() {
++                let pos = best.iter().position(|&j| p.total_cmp(&probs[j]).is_gt()).unwrap_or(best.len());
++                best.insert(pos, i);
++                if best.len() > k {
++                    best.pop();
++                }
++            }
++        }
++        best.into_iter().map(|i| (self.langs[i].as_str(), probs[i])).collect()
+@@ -450,10 +587,21 @@
+-        let mut windows = vec![0.0; frames * N_FFT];
+-        for (t, w) in windows.chunks_exact_mut(N_FFT).enumerate() {
+-            for (j, v) in w.iter_mut().enumerate() {
+-                // centered frames with reflect padding (torch.stft center=True)
+-                let mut i = (t * HOP + j) as isize - (N_FFT / 2) as isize;
+-                if i < 0 {
+-                    i = -i;
+-                }
+-                if i > last {
+-                    i = 2 * last - i;
++        let mut power = crate::pool::any(frames * N_BINS);
++        par::chunks_mut(&mut power, 64 * N_BINS, frames * 8_000, |blk, out| {
++            let t0 = blk * 64;
++            let mut win = [0.0f32; N_FFT];
++            for (j, prow) in out.chunks_exact_mut(N_BINS).enumerate() {
++                let t = t0 + j;
++                let start = (t * HOP) as isize - (N_FFT / 2) as isize;
++                if start >= 0 && (start as usize + N_FFT) <= audio.len() {
++                    let s0 = start as usize;
++                    win.copy_from_slice(&audio[s0..s0 + N_FFT]);
++                } else {
++                    for (k, v) in win.iter_mut().enumerate() {
++                        let mut i = start + k as isize;
++                        if i < 0 {
++                            i = -i;
++                        }
++                        if i > last {
++                            i = 2 * last - i;
++                        }
++                        *v = audio[i.clamp(0, last) as usize];
++                    }
+@@ -461,1 +609,1 @@
+-                *v = audio[i.clamp(0, last) as usize];
++                self.fft.power(&win, prow);
+@@ -463,3 +611,1 @@
+-        }
+-        let spec = gemm(&windows, frames, &self.dft, None);
+-        let power: Vec<f32> = spec.chunks_exact(2).map(|c| c[0] * c[0] + c[1] * c[1]).collect();
++        });
+@@ -466,0 +613,1 @@
++        give(power);
+@@ -467,0 +615,1 @@
++        let log10_e = core::f32::consts::LOG10_E;
+@@ -469,2 +617,4 @@
+-            *v = v.max(1e-10).log10();
+-            max = max.max(*v);
++            *v = ln(v.max(1e-10)) * log10_e;
++            if *v > max {
++                max = *v;
++            }
+@@ -482,2 +632,3 @@
+-        let mut h = gemm(&col, frames, &self.conv1, Some(&self.conv1_b));
+-        h.iter_mut().for_each(|v| *v = gelu(*v));
++        let mut h = self.conv1.apply(&col, frames);
++        give(col);
++        gelu_inplace(&mut h);
+@@ -487,1 +638,4 @@
+-        let mut x = gemm(&col, t, &self.conv2, Some(&self.conv2_b));
++        give(h);
++        let mut x = self.conv2.apply(&col, t);
++        give(col);
++        gelu_inplace(&mut x);
+@@ -489,1 +643,1 @@
+-            *v = gelu(*v) + p;
++            *v += p;
+@@ -494,1 +648,3 @@
+-            x = self.layer(&x, t, rows, layer);
++            let next = self.layer(&x, t, rows, layer);
++            give(x);
++            x = next;
+@@ -505,0 +662,1 @@
++        give(x);
+@@ -507,1 +664,1 @@
+-        let mut probs = gemm(&pooled, 1, &self.head, Some(&self.head_b));
++        let mut probs = self.head.apply(&pooled, 1);
+@@ -519,5 +676,2 @@
+-        let mut q = gemm(&h, rows, &l.q, Some(&l.q_b));
+-        let scale = 1.0 / (dh as f32).sqrt();
+-        q.iter_mut().for_each(|v| *v *= scale);
+-        let k = gemm(&h, t, &l.k, None);
+-        let v = gemm(&h, t, &l.v, Some(&l.v_b));
++        let qkv = l.qkv.apply(&h, t);
++        give(h);
+@@ -527,6 +681,2 @@
+-            let cols = hd * dh..(hd + 1) * dh;
+-            let (mut qh, mut kh, mut vh) = (vec![0.0; rows * dh], vec![0.0; t * dh], vec![0.0; t * dh]);
+-            for i in 0..t {
+-                kh[i * dh..(i + 1) * dh].copy_from_slice(&k[i * d..][cols.clone()]);
+-                vh[i * dh..(i + 1) * dh].copy_from_slice(&v[i * d..][cols.clone()]);
+-            }
++            let col0 = hd * dh;
++            let mut qh = crate::pool::any(rows * dh);
+@@ -534,1 +684,1 @@
+-                qh[i * dh..(i + 1) * dh].copy_from_slice(&q[i * d..][cols.clone()]);
++                qh[i * dh..(i + 1) * dh].copy_from_slice(&qkv[i * 3 * d + col0..i * 3 * d + col0 + dh]);
+@@ -536,1 +686,2 @@
+-            let mut att = gemm(&qh, rows, &Packed::from_rows(&kh, t, dh), None);
++            let mut att = gemm_attn_qk(&qh, rows, &qkv, t, dh, 3 * d, d + col0);
++            give(qh);
+@@ -538,1 +689,3 @@
+-            gemm(&att, rows, &Packed::from_cols(&vh, t, dh), None)
++            let out = gemm_attn_wv(&att, rows, t, &qkv, dh, 3 * d, 2 * d + col0);
++            give(att);
++            out
+@@ -540,1 +693,2 @@
+-        let mut ctx = vec![0.0; rows * d];
++        give(qkv);
++        let mut ctx = crate::pool::any(rows * d);
+@@ -546,0 +701,3 @@
++        for out in heads_out {
++            give(out);
++        }
+@@ -548,1 +705,2 @@
+-        let o = gemm(&ctx, rows, &l.o, Some(&l.o_b));
++        let o = l.o.apply(&ctx, rows);
++        give(ctx);
+@@ -549,0 +708,1 @@
++        give(o);
+@@ -553,3 +712,5 @@
+-        let mut f = gemm(&h, rows, &l.fc1, Some(&l.fc1_b));
+-        f.iter_mut().for_each(|v| *v = gelu(*v));
+-        let o = gemm(&f, rows, &l.fc2, Some(&l.fc2_b));
++        let mut f = l.fc1.apply(&h, rows);
++        give(h);
++        gelu_inplace(&mut f);
++        let o = l.fc2.apply(&f, rows);
++        give(f);
+@@ -556,0 +718,1 @@
++        give(o);
+@@ -579,4 +741,11 @@
+-/// Rows 2k / 2k+1: periodic-Hann-windowed cos / sin of frequency bin k.
+-fn dft_basis() -> Vec<f32> {
+-    let mut b = vec![0.0; 2 * N_BINS * N_FFT];
+-    for k in 0..N_BINS {
++/// 400-point real-input Hann-windowed FFT via 16 x 25 Cooley-Tukey (25 = 5 x 5).
++struct Fft400 {
++    hann: [f32; N_FFT],
++    tw16: [(f32, f32); 8],
++    tw25: [(f32, f32); 25],
++    tw400: [(f32, f32); N_FFT],
++}
++
++impl Fft400 {
++    fn new() -> Self {
++        let mut hann = [0.0f32; N_FFT];
+@@ -584,4 +753,114 @@
+-            let w = 0.5 - 0.5 * (2.0 * PI * n as f64 / N_FFT as f64).cos();
+-            let a = 2.0 * PI * ((k * n) % N_FFT) as f64 / N_FFT as f64;
+-            b[2 * k * N_FFT + n] = (w * a.cos()) as f32;
+-            b[(2 * k + 1) * N_FFT + n] = (w * a.sin()) as f32;
++            hann[n] = (0.5 - 0.5 * (2.0 * PI * n as f64 / N_FFT as f64).cos()) as f32;
++        }
++        let mut tw16 = [(0.0f32, 0.0f32); 8];
++        for k in 0..8 {
++            let a = -2.0 * PI * k as f64 / 16.0;
++            tw16[k] = (a.cos() as f32, a.sin() as f32);
++        }
++        let mut tw25 = [(0.0f32, 0.0f32); 25];
++        for k in 0..25 {
++            let a = -2.0 * PI * k as f64 / 25.0;
++            tw25[k] = (a.cos() as f32, a.sin() as f32);
++        }
++        let mut tw400 = [(0.0f32, 0.0f32); N_FFT];
++        for k in 0..N_FFT {
++            let a = -2.0 * PI * k as f64 / N_FFT as f64;
++            tw400[k] = (a.cos() as f32, a.sin() as f32);
++        }
++        Self { hann, tw16, tw25, tw400 }
++    }
++
++    #[inline(always)]
++    fn fft5(r: &mut [f32; 5], i: &mut [f32; 5]) {
++        const C1: f32 = 0.309_017; // cos(2pi/5)
++        const S1: f32 = 0.951_056_5; // sin(2pi/5)
++        const C2: f32 = -0.809_017; // cos(4pi/5)
++        const S2: f32 = 0.587_785_24; // sin(4pi/5)
++        let (t1r, t1i) = (r[1] + r[4], i[1] + i[4]);
++        let (t2r, t2i) = (r[2] + r[3], i[2] + i[3]);
++        let (t3r, t3i) = (r[1] - r[4], i[1] - i[4]);
++        let (t4r, t4i) = (r[2] - r[3], i[2] - i[3]);
++        let (r0, i0) = (r[0], i[0]);
++        r[0] = r0 + t1r + t2r;
++        i[0] = i0 + t1i + t2i;
++        let (m1r, m1i) = (r0 + C1 * t1r + C2 * t2r, i0 + C1 * t1i + C2 * t2i);
++        let (m2r, m2i) = (r0 + C2 * t1r + C1 * t2r, i0 + C2 * t1i + C1 * t2i);
++        let (s1r, s1i) = (S1 * t3i + S2 * t4i, -(S1 * t3r + S2 * t4r));
++        let (s2r, s2i) = (S2 * t3i - S1 * t4i, -(S2 * t3r - S1 * t4r));
++        r[1] = m1r + s1r;
++        i[1] = m1i + s1i;
++        r[4] = m1r - s1r;
++        i[4] = m1i - s1i;
++        r[2] = m2r + s2r;
++        i[2] = m2i + s2i;
++        r[3] = m2r - s2r;
++        i[3] = m2i - s2i;
++    }
++
++    fn power(&self, x: &[f32; N_FFT], out: &mut [f32]) {
++        const BITREV16: [usize; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
++        // Stage 1: 25 x 16-point radix-2 FFTs over n = 25*n1 + n2, then twiddle by W_400^(k1*n2).
++        let mut gr = [[0.0f32; 25]; 16];
++        let mut gi = [[0.0f32; 25]; 16];
++        for n2 in 0..25 {
++            let mut rr = [0.0f32; 16];
++            let mut ii = [0.0f32; 16];
++            for n1 in 0..16 {
++                let idx = 25 * n1 + n2;
++                rr[BITREV16[n1]] = x[idx] * self.hann[idx];
++            }
++            for s in (0..16).step_by(2) {
++                let (a, b) = (rr[s], rr[s + 1]);
++                rr[s] = a + b;
++                rr[s + 1] = a - b;
++            }
++            let mut len = 4;
++            while len <= 16 {
++                let half = len / 2;
++                let step = 16 / len;
++                for s in (0..16).step_by(len) {
++                    for k in 0..half {
++                        let (c, d) = self.tw16[k * step];
++                        let (a, b) = (s + k, s + k + half);
++                        let (xr, xi) = (rr[b] * c - ii[b] * d, rr[b] * d + ii[b] * c);
++                        rr[b] = rr[a] - xr;
++                        ii[b] = ii[a] - xi;
++                        rr[a] += xr;
++                        ii[a] += xi;
++                    }
++                }
++                len <<= 1;
++            }
++            for k1 in 0..16 {
++                let (c, d) = self.tw400[(k1 * n2) % N_FFT];
++                gr[k1][n2] = rr[k1] * c - ii[k1] * d;
++                gi[k1][n2] = rr[k1] * d + ii[k1] * c;
++            }
++        }
++        // Stage 2: 16 x 25-point (5 x 5) FFTs; output bin k = 16*k2 + k1 for k < N_BINS (201).
++        for k1 in 0..16 {
++            let (ar, ai) = (&gr[k1], &gi[k1]);
++            let mut tr = [[0.0f32; 5]; 5];
++            let mut ti = [[0.0f32; 5]; 5];
++            // 5 x 5-pt FFTs along m1 (stride 5)
++            for m2 in 0..5 {
++                let mut r = [ar[m2], ar[5 + m2], ar[10 + m2], ar[15 + m2], ar[20 + m2]];
++                let mut i = [ai[m2], ai[5 + m2], ai[10 + m2], ai[15 + m2], ai[20 + m2]];
++                Self::fft5(&mut r, &mut i);
++                for q1 in 0..5 {
++                    let (c, d) = self.tw25[(q1 * m2) % 25];
++                    tr[q1][m2] = r[q1] * c - i[q1] * d;
++                    ti[q1][m2] = r[q1] * d + i[q1] * c;
++                }
++            }
++            // 5 x 5-pt FFTs along m2
++            for q1 in 0..5 {
++                Self::fft5(&mut tr[q1], &mut ti[q1]);
++                for q2 in 0..5 {
++                    let k2 = 5 * q2 + q1;
++                    let k = 16 * k2 + k1;
++                    if k < N_BINS {
++                        out[k] = tr[q1][q2] * tr[q1][q2] + ti[q1][q2] * ti[q1][q2];
++                    }
++                }
++            }
+@@ -590,1 +868,0 @@
+-    b
+@@ -771,9 +1048,0 @@
+-/// Exact GELU, 0.5 x (1 + erf(x / sqrt 2)), with erf from Abramowitz-Stegun 7.1.26 (|err| < 1.5e-7).
+-fn gelu(x: f32) -> f32 {
+-    let z = x * core::f32::consts::FRAC_1_SQRT_2;
+-    let t = 1.0 / (1.0 + 0.327_591_1 * z.abs());
+-    let poly = t * (0.254_829_6 + t * (-0.284_496_74 + t * (1.421_413_7 + t * (-1.453_152 + t * 1.061_405_4))));
+-    let erf = 1.0 - poly * exp(-z * z);
+-    0.5 * x * (1.0 + if z < 0.0 { -erf } else { erf })
+-}
+-
+@@ -782,8 +1051,1 @@
+-    for r in x.chunks_exact_mut(d) {
+-        let mean = r.iter().sum::<f32>() / d as f32;
+-        let var = r.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
+-        let inv = 1.0 / (var + 1e-5).sqrt();
+-        for ((v, w), b) in r.iter_mut().zip(w).zip(b) {
+-            *v = (*v - mean) * inv * w + b;
+-        }
+-    }
++    layer_norm_inplace(x, d, w, b);
+@@ -793,17 +1055,1 @@
+-    // 8 independent lanes so the reductions vectorize (float max/sum are not reassociated otherwise)
+-    let mut m = [f32::MIN; 8];
+-    for c in x.chunks(8) {
+-        for (m, v) in m.iter_mut().zip(c) {
+-            *m = m.max(*v);
+-        }
+-    }
+-    let max = m.iter().copied().fold(f32::MIN, f32::max);
+-    x.iter_mut().for_each(|v| *v = exp(*v - max));
+-    let mut s = [0f32; 8];
+-    for c in x.chunks(8) {
+-        for (s, v) in s.iter_mut().zip(c) {
+-            *s += v;
+-        }
+-    }
+-    let inv = 1.0 / s.iter().sum::<f32>();
+-    x.iter_mut().for_each(|v| *v *= inv);
++    softmax_inplace(x);
+
+diff --git a/src/model.rs b/src/model.rs
+@@ -9,0 +10,1 @@
++use alloc::borrow::Cow;
+@@ -19,2 +20,1 @@
+-use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm, ln, sigmoid, tanh};
+-use alloc::format;
++use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm_attn_qk, gemm_attn_wv, ln, sigmoid, tanh};
+@@ -23,0 +24,43 @@
++enum Source<'a> {
++    Bytes(&'a [u8]),
++    #[cfg(feature = "std")]
++    File(std::fs::File),
++}
++
++impl<'a> Source<'a> {
++    fn read_slice(&mut self, off: u64, len: usize) -> R<Cow<'a, [u8]>> {
++        match self {
++            Source::Bytes(b) => {
++                let s = off as usize;
++                let e = s.checked_add(len).ok_or(TRUNCATED)?;
++                Ok(Cow::Borrowed(b.get(s..e).ok_or(TRUNCATED)?))
++            }
++            #[cfg(feature = "std")]
++            Source::File(f) => {
++                use std::io::{Read, Seek, SeekFrom};
++                f.seek(SeekFrom::Start(off)).map_err(|_| TRUNCATED)?;
++                let mut buf = vec![0u8; len];
++                f.read_exact(&mut buf).map_err(|_| TRUNCATED)?;
++                Ok(Cow::Owned(buf))
++            }
++        }
++    }
++}
++
++enum TensorMeta {
++    F32 {
++        off: u64,
++        len: usize,
++    },
++    Int {
++        bits: u8,
++        group: usize,
++        row: usize,
++        raw_off: u64,
++        raw_len: usize,
++        scale_off: u64,
++        scale_len: usize,
++        st: u8,
++    },
++}
++
+@@ -27,1 +70,2 @@
+-    t: BTreeMap<String, (Vec<usize>, Data<'a>)>,
++    t: BTreeMap<String, (Vec<usize>, TensorMeta)>,
++    src: Source<'a>,
+@@ -39,3 +83,3 @@
+-    bits: u8,
+-    group: usize,
+-    row: usize, // padded row length (multiple of group)
++    pub(crate) bits: u8,
++    pub(crate) group: usize,
++    pub(crate) row: usize, // padded row length (multiple of group)
+@@ -43,1 +87,1 @@
+-    raw: &'a [u8], // rows x row codes: int8, or int4 offset by 8, two per byte (low nibble first)
++    raw: Cow<'a, [u8]>, // rows x row codes: int8, or int4 offset by 8, two per byte (low nibble first)
+@@ -128,3 +172,4 @@
+-struct Rd<'a> {
+-    b: &'a [u8],
+-    p: usize,
++enum Cursor<'a> {
++    Bytes(&'a [u8], usize),
++    #[cfg(feature = "std")]
++    File(std::io::BufReader<std::fs::File>, u64, u64),
+@@ -133,6 +178,28 @@
+-impl<'a> Rd<'a> {
+-    fn take(&mut self, n: usize) -> R<&'a [u8]> {
+-        let end = self.p.checked_add(n).ok_or(TRUNCATED)?;
+-        let s = self.b.get(self.p..end).ok_or(TRUNCATED)?;
+-        self.p = end;
+-        Ok(s)
++impl<'a> Cursor<'a> {
++    fn pos(&self) -> u64 {
++        match self {
++            Cursor::Bytes(_, p) => *p as u64,
++            #[cfg(feature = "std")]
++            Cursor::File(_, p, _) => *p,
++        }
++    }
++    fn read_exact(&mut self, dst: &mut [u8]) -> R<()> {
++        match self {
++            Cursor::Bytes(b, p) => {
++                let end = p.checked_add(dst.len()).ok_or(TRUNCATED)?;
++                dst.copy_from_slice(b.get(*p..end).ok_or(TRUNCATED)?);
++                *p = end;
++                Ok(())
++            }
++            #[cfg(feature = "std")]
++            Cursor::File(r, p, len) => {
++                use std::io::Read;
++                let end = p.checked_add(dst.len() as u64).ok_or(TRUNCATED)?;
++                if end > *len {
++                    return Err(TRUNCATED);
++                }
++                r.read_exact(dst).map_err(|_| TRUNCATED)?;
++                *p = end;
++                Ok(())
++            }
++        }
+@@ -140,2 +207,28 @@
+-    fn align4(&mut self) {
+-        self.p = self.p.saturating_add((4 - self.p % 4) % 4);
++    fn skip(&mut self, n: usize) -> R<u64> {
++        let start = self.pos();
++        match self {
++            Cursor::Bytes(b, p) => {
++                let end = p.checked_add(n).ok_or(TRUNCATED)?;
++                if end > b.len() {
++                    return Err(TRUNCATED);
++                }
++                *p = end;
++            }
++            #[cfg(feature = "std")]
++            Cursor::File(r, p, len) => {
++                let end = p.checked_add(n as u64).ok_or(TRUNCATED)?;
++                if end > *len {
++                    return Err(TRUNCATED);
++                }
++                r.seek_relative(n as i64).map_err(|_| TRUNCATED)?;
++                *p = end;
++            }
++        }
++        Ok(start)
++    }
++    fn align4(&mut self) -> R<()> {
++        let pad = ((4 - (self.pos() % 4)) % 4) as usize;
++        if pad != 0 {
++            let _ = self.skip(pad)?;
++        }
++        Ok(())
+@@ -144,1 +237,3 @@
+-        Ok(self.take(1)?[0])
++        let mut b = [0u8; 1];
++        self.read_exact(&mut b)?;
++        Ok(b[0])
+@@ -147,2 +242,3 @@
+-        let s = self.take(2)?;
+-        Ok(u16::from_le_bytes([s[0], s[1]]) as usize)
++        let mut b = [0u8; 2];
++        self.read_exact(&mut b)?;
++        Ok(u16::from_le_bytes(b) as usize)
+@@ -151,2 +247,8 @@
+-        let s = self.take(4)?;
+-        Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
++        let mut b = [0u8; 4];
++        self.read_exact(&mut b)?;
++        Ok(u32::from_le_bytes(b) as usize)
++    }
++    fn i32(&mut self) -> R<i32> {
++        let mut b = [0u8; 4];
++        self.read_exact(&mut b)?;
++        Ok(i32::from_le_bytes(b))
+@@ -156,1 +258,10 @@
+-        core::str::from_utf8(self.take(n)?).map(String::from).map_err(|_| "model file: bad utf-8")
++        let mut buf = vec![0u8; n];
++        self.read_exact(&mut buf)?;
++        String::from_utf8(buf).map_err(|_| "model file: bad utf-8")
++    }
++    fn into_source(self) -> Source<'a> {
++        match self {
++            Cursor::Bytes(b, _) => Source::Bytes(b),
++            #[cfg(feature = "std")]
++            Cursor::File(r, _, _) => Source::File(r.into_inner()),
++        }
+@@ -163,0 +275,1 @@
++    #[cold]
+@@ -165,2 +277,15 @@
+-        let mut r = Rd { b, p: 0 };
+-        let (v2, v3) = match r.take(4)? {
++        Self::parse_cursor(Cursor::Bytes(b, 0))
++    }
++
++    #[cfg(feature = "std")]
++    #[cold]
++    pub fn parse_file(file: std::fs::File) -> R<Tensors<'static>> {
++        let len = file.metadata().map_err(|_| "model file: cannot stat")?.len();
++        Tensors::parse_cursor(Cursor::File(std::io::BufReader::with_capacity(64 * 1024, file), 0, len))
++    }
++
++    #[cold]
++    fn parse_cursor(mut r: Cursor<'a>) -> R<Tensors<'a>> {
++        let mut magic = [0u8; 4];
++        r.read_exact(&mut magic)?;
++        let (v2, v3) = match &magic {
+@@ -181,2 +306,2 @@
+-            let v = r.take(4)?;
+-            cfg.insert(k, i32::from_le_bytes([v[0], v[1], v[2], v[3]]));
++            let v = r.i32()?;
++            cfg.insert(k, v);
+@@ -199,4 +324,4 @@
+-                r.align4();
+-                let raw = r.take(n.checked_mul(4).ok_or(BAD)?)?;
+-                let v = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+-                t.insert(k, (dims, Data::F32(v)));
++                r.align4()?;
++                let len = n.checked_mul(4).ok_or(BAD)?;
++                let off = r.skip(len)?;
++                t.insert(k, (dims, TensorMeta::F32 { off, len }));
+@@ -209,1 +334,1 @@
+-            r.align4();
++            r.align4()?;
+@@ -213,3 +338,3 @@
+-            let raw = match bits {
+-                8 => r.take(total)?,
+-                4 => r.take(total.div_ceil(2))?,
++            let raw_len = match bits {
++                8 => total,
++                4 => total.div_ceil(2),
+@@ -218,1 +343,2 @@
+-            r.align4();
++            let raw_off = r.skip(raw_len)?;
++            r.align4()?;
+@@ -220,6 +346,3 @@
+-            let scale = if st == 1 {
+-                r.take(ns.checked_mul(2).ok_or(BAD)?)?.chunks_exact(2).map(|c| f16(u16::from_le_bytes([c[0], c[1]]))).collect()
+-            } else {
+-                r.take(ns.checked_mul(4).ok_or(BAD)?)?.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+-            };
+-            t.insert(k, (dims, Data::Int(Ints { bits, group, row, scale, raw })));
++            let scale_len = ns.checked_mul(if st == 1 { 2 } else { 4 }).ok_or(BAD)?;
++            let scale_off = r.skip(scale_len)?;
++            t.insert(k, (dims, TensorMeta::Int { bits, group, row, raw_off, raw_len, scale_off, scale_len, st }));
+@@ -228,1 +351,1 @@
+-        Ok(Tensors { cfg, text, t, pieces })
++        Ok(Tensors { cfg, text, t, src: r.into_source(), pieces })
+@@ -238,1 +361,1 @@
+-        let (d, v) = self.t.remove(k).ok_or(MISSING)?;
++        let (d, v) = self.take(k)?;
+@@ -259,1 +382,1 @@
+-    /// The tensor itself (f32 or integer codes), removed.
++    /// The tensor itself (f32 or integer codes), removed and read from the backing source.
+@@ -261,1 +384,19 @@
+-        self.t.remove(k).ok_or(MISSING)
++        let (dims, meta) = self.t.remove(k).ok_or(MISSING)?;
++        let data = match meta {
++            TensorMeta::F32 { off, len } => {
++                let raw = self.src.read_slice(off, len)?;
++                let v = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
++                Data::F32(v)
++            }
++            TensorMeta::Int { bits, group, row, raw_off, raw_len, scale_off, scale_len, st } => {
++                let raw = self.src.read_slice(raw_off, raw_len)?;
++                let sraw = self.src.read_slice(scale_off, scale_len)?;
++                let scale = if st == 1 {
++                    sraw.chunks_exact(2).map(|c| f16(u16::from_le_bytes([c[0], c[1]]))).collect()
++                } else {
++                    sraw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
++                };
++                Data::Int(Ints { bits, group, row, scale, raw })
++            }
++        };
++        Ok((dims, data))
+@@ -271,2 +412,2 @@
+-        let b = if bias { Some(alloc::format!("{k}.bias")) } else { None };
+-        self.linear_named(&alloc::format!("{k}.weight"), b.as_deref(), n, kk)
++        let b = if bias { Some(crate::compat::cat2(k, ".bias")) } else { None };
++        self.linear_named(&crate::compat::cat2(k, ".weight"), b.as_deref(), n, kk)
+@@ -280,1 +421,1 @@
+-        let (d, data) = self.take(&alloc::format!("{k}.weight"))?;
++        let (d, data) = self.take(&crate::compat::cat2(k, ".weight"))?;
+@@ -284,1 +425,1 @@
+-        let b = Some(self.vec(&alloc::format!("{k}.bias"), cout)?);
++        let b = Some(self.vec(&crate::compat::cat2(k, ".bias"), cout)?);
+@@ -299,0 +441,1 @@
++    #[cold]
+@@ -301,1 +443,1 @@
+-        let (d, data) = self.t.remove(name).ok_or(MISSING)?;
++        let (d, data) = self.take(name)?;
+@@ -340,1 +482,1 @@
+-    #[cfg(target_arch = "aarch64")]
++    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
+@@ -357,1 +499,1 @@
+-        Ok(BiasNorm { bias: w.vec(&alloc::format!("{k}.bias"), dim)?, scale: exp(w.scalar(&alloc::format!("{k}.log_scale"))?) })
++        Ok(BiasNorm { bias: w.vec(&crate::compat::cat2(k, ".bias"), dim)?, scale: exp(w.scalar(&crate::compat::cat2(k, ".log_scale"))?) })
+@@ -360,0 +503,1 @@
++        let inv_d = 1.0 / d as f32;
+@@ -362,1 +505,1 @@
+-            let ms = r.iter().zip(&self.bias).map(|(v, b)| (v - b) * (v - b)).sum::<f32>() / d as f32;
++            let ms = crate::kernels::sum_diff_sq(r, &self.bias) * inv_d;
+@@ -471,1 +614,1 @@
+-            let (mut qh, mut kh, mut pt) = (zeros(t * qd), zeros(tk * qd), zeros(pd * np));
++            let (mut qh, mut pt) = (zeros(t * qd), zeros(pd * np));
+@@ -476,5 +619,3 @@
+-            for j in 0..tk {
+-                kh[j * qd..(j + 1) * qd].copy_from_slice(&k[j * qdim + hh * qd..j * qdim + (hh + 1) * qd]);
+-            }
+-            // into this head's rows of the weights (no copy of its own)
+-            crate::kernels::gemm_into(&qh, t, &Packed::from_rows(&kh, tk, qd), None, out);
++            let sc = gemm_attn_qk(&qh, t, &k, tk, qd, qdim, hh * qd);
++            out.copy_from_slice(&sc);
++            give(sc);
+@@ -500,5 +641,1 @@
+-                let m = row.iter().cloned().fold(f32::MIN, f32::max);
+-                crate::kernels::map(row, |v| exp(v - m));
+-                let s = row.iter().fold(0.0, |s, v| s + v);
+-                let inv = 1.0 / s;
+-                row.iter_mut().for_each(|v| *v *= inv);
++                crate::kernels::softmax_inplace(row);
+@@ -506,1 +643,1 @@
+-            [qh, kh, pt].into_iter().for_each(give);
++            [qh, pt].into_iter().for_each(give);
+@@ -578,10 +715,1 @@
+-        // values of this head, transposed (d x tk): the right-hand matrix of W_h (t x tk) V_h
+-        let mut vt = zeros(d * tk);
+-        for j in 0..tk {
+-            for c in 0..d {
+-                vt[c * tk + j] = v[j * vd + hh * d + c];
+-            }
+-        }
+-        let o = gemm(&wts[hh * t * tk..(hh + 1) * t * tk], t, &Packed::from_rows(&vt, d, tk), None);
+-        give(vt);
+-        o
++        gemm_attn_wv(&wts[hh * t * tk..(hh + 1) * t * tk], t, tk, v, d, vd, hh * d)
+@@ -711,3 +839,21 @@
+-                for c in 0..d {
+-                    let (le, re) = (le.map_or(0.0, |v| v[c]), re.map_or(0.0, |v| v[c]));
+-                    a[c] += b[c] * (1.0 + le + re);
++                match (le, re) {
++                    (None, None) => {
++                        for c in 0..d {
++                            a[c] += b[c];
++                        }
++                    }
++                    (Some(le), None) => {
++                        for c in 0..d {
++                            a[c] += b[c] * (1.0 + le[c]);
++                        }
++                    }
++                    (None, Some(re)) => {
++                        for c in 0..d {
++                            a[c] += b[c] * (1.0 + re[c]);
++                        }
++                    }
++                    (Some(le), Some(re)) => {
++                        for c in 0..d {
++                            a[c] += b[c] * (1.0 + le[c] + re[c]);
++                        }
++                    }
+@@ -1104,0 +1251,10 @@
++        let d = match self {
++            Emb::F32(_, d) | Emb::I8 { d, .. } => *d,
++        };
++        let mut out = vec![0.0; d];
++        self.row_into(id, &mut out);
++        out
++    }
++
++    /// Writes the embedding of token `id` into `out[..d]`.
++    fn row_into(&self, id: u32, out: &mut [f32]) {
+@@ -1107,2 +1263,7 @@
+-            Emb::F32(v, d) => v[id * d..(id + 1) * d].to_vec(),
+-            Emb::I8 { q, s, d } => q[id * d..(id + 1) * d].iter().map(|&c| c as f32 * s[id]).collect(),
++            Emb::F32(v, d) => out[..*d].copy_from_slice(&v[id * d..(id + 1) * d]),
++            Emb::I8 { q, s, d } => {
++                let sc = s[id];
++                for (o, &c) in out[..*d].iter_mut().zip(&q[id * d..(id + 1) * d]) {
++                    *o = c as f32 * sc;
++                }
++            }
+@@ -1227,1 +1388,1 @@
+-        LangInfo { code: code.into(), code0: format!("{code}\0"), full_stop: '.', quotes: None, own: String::new(), units: Units::Word,
++        LangInfo { code: code.into(), code0: crate::compat::cat2(code, "\0"), full_stop: '.', quotes: None, own: String::new(), units: Units::Word,
+@@ -1237,1 +1398,1 @@
+-        (0..n).map(|k| w.c(&format!("lang.{k}"), 0, V2.len() - 1).map(|i| V2[i])).collect::<R<_>>()?
++        (0..n).map(|k| w.c(&crate::compat::cat_idx("lang.", k, ""), 0, V2.len() - 1).map(|i| V2[i])).collect::<R<_>>()?
+@@ -1259,0 +1421,1 @@
++#[cold]
+@@ -1261,1 +1423,1 @@
+-    let one = |k: usize, key: &str| w.text.get(&format!("lang.{k}.{key}")).and_then(|s| s.chars().next());
++    let one = |k: usize, key: &str| w.text.get(&crate::compat::cat2(&crate::compat::cat_idx("lang.", k, "."), key)).and_then(|s| s.chars().next());
+@@ -1264,1 +1426,1 @@
+-            let code = w.text.get(&format!("lang.{k}")).filter(|c| !c.is_empty()).ok_or(SETTING)?;
++            let code = w.text.get(&crate::compat::cat_idx("lang.", k, "")).filter(|c| !c.is_empty()).ok_or(SETTING)?;
+@@ -1267,1 +1429,1 @@
+-            l.quotes = w.text.get(&format!("lang.{k}.quotes")).and_then(|q| {
++            l.quotes = w.text.get(&crate::compat::cat_idx("lang.", k, ".quotes")).and_then(|q| {
+@@ -1271,1 +1433,1 @@
+-            l.own = w.text.get(&format!("lang.{k}.own")).cloned().unwrap_or_default();
++            l.own = w.text.get(&crate::compat::cat_idx("lang.", k, ".own")).cloned().unwrap_or_default();
+@@ -1273,1 +1435,1 @@
+-            if w.cfg.get(&format!("lang.{k}.syllables")).is_some_and(|&v| v != 0) {
++            if w.cfg.get(&crate::compat::cat_idx("lang.", k, ".syllables")).is_some_and(|&v| v != 0) {
+@@ -1276,1 +1438,1 @@
+-            match w.text.get(&format!("lang.{k}.units")).map(String::as_str) {
++            match w.text.get(&crate::compat::cat_idx("lang.", k, ".units")).map(String::as_str) {
+@@ -1283,2 +1445,2 @@
+-            l.ends = w.text.get(&format!("lang.{k}.ends")).cloned().unwrap_or_default();
+-            l.trim = w.text.get(&format!("lang.{k}.trim")).cloned().unwrap_or_default();
++            l.ends = w.text.get(&crate::compat::cat_idx("lang.", k, ".ends")).cloned().unwrap_or_default();
++            l.trim = w.text.get(&crate::compat::cat_idx("lang.", k, ".trim")).cloned().unwrap_or_default();
+@@ -1312,0 +1475,1 @@
++    #[cold]
+@@ -1314,1 +1477,14 @@
+-        let mut w = Tensors::parse(b)?;
++        Self::from_tensors(Tensors::parse(b)?)
++    }
++
++    /// Load a `.tzf` model directly from disk, reading one tensor at a time (~1 MiB scratch buffer)
++    /// instead of holding the full raw file in RAM alongside the packed model.
++    #[cfg(feature = "std")]
++    #[cold]
++    pub fn from_file(path: &std::path::Path) -> Result<Model, &'static str> {
++        let file = std::fs::File::open(path).map_err(|_| "model file: cannot open")?;
++        Self::from_tensors(Tensors::parse_file(file)?)
++    }
++
++    #[cold]
++    fn from_tensors(mut w: Tensors<'_>) -> Result<Model, &'static str> {
+@@ -1328,1 +1504,1 @@
+-            let g = |w: &Tensors, k: &str, lo, hi| w.c(&format!("{k}.{s}"), lo, hi);
++            let g = |w: &Tensors, k: &str, lo, hi| w.c(&crate::compat::cat_idx(&crate::compat::cat2(k, "."), s, ""), lo, hi);
+@@ -1338,1 +1514,1 @@
+-            let base = if ds == 1 { format!("encoder.encoders.{s}") } else { format!("encoder.encoders.{s}.encoder") };
++            let base = crate::compat::cat_idx("encoder.encoders.", s, if ds == 1 { "" } else { ".encoder" });
+@@ -1341,1 +1517,1 @@
+-                let p = format!("{base}.layers.{l}");
++                let p = crate::compat::cat_idx(&crate::compat::cat2(&base, ".layers."), l, "");
+@@ -1343,2 +1519,3 @@
+-                    let inp = w.linear(&format!("{p}.{n}.in_proj"), true, None, dim)?;
+-                    let out = w.linear(&format!("{p}.{n}.out_proj"), true, Some(dim), inp.n())?;
++                    let pn = crate::compat::cat3(&p, ".", n);
++                    let inp = w.linear(&crate::compat::cat2(&pn, ".in_proj"), true, None, dim)?;
++                    let out = w.linear(&crate::compat::cat2(&pn, ".out_proj"), true, Some(dim), inp.n())?;
+@@ -1348,1 +1525,2 @@
+-                    let q = |x: &str| format!("{p}.{n}.{x}");
++                    let pn = crate::compat::cat3(&p, ".", n);
++                    let q = |x: &str| crate::compat::cat3(&pn, ".", x);
+@@ -1366,1 +1544,2 @@
+-                    let inp = w.linear(&format!("{p}.{n}.in_proj"), true, None, dim)?;
++                    let pn = crate::compat::cat3(&p, ".", n);
++                    let inp = w.linear(&crate::compat::cat2(&pn, ".in_proj"), true, None, dim)?;
+@@ -1370,1 +1549,1 @@
+-                    let out = w.linear(&format!("{p}.{n}.out_proj"), true, Some(dim), inp.n())?;
++                    let out = w.linear(&crate::compat::cat2(&pn, ".out_proj"), true, Some(dim), inp.n())?;
+@@ -1375,2 +1554,2 @@
+-                        in_proj: w.linear(&format!("{p}.self_attn_weights.in_proj"), true, Some(2 * heads * qd + heads * pd), dim)?,
+-                        pos: w.linear(&format!("{p}.self_attn_weights.linear_pos"), false, Some(heads * pd), pos_dim)?,
++                        in_proj: w.linear(&crate::compat::cat2(&p, ".self_attn_weights.in_proj"), true, Some(2 * heads * qd + heads * pd), dim)?,
++                        pos: w.linear(&crate::compat::cat2(&p, ".self_attn_weights.linear_pos"), false, Some(heads * pd), pos_dim)?,
+@@ -1385,2 +1564,2 @@
+-                        inp: w.linear(&format!("{p}.nonlin_attention.in_proj"), true, Some(3 * hid), dim)?,
+-                        out: w.linear(&format!("{p}.nonlin_attention.out_proj"), true, Some(dim), hid)?,
++                        inp: w.linear(&crate::compat::cat2(&p, ".nonlin_attention.in_proj"), true, Some(3 * hid), dim)?,
++                        out: w.linear(&crate::compat::cat2(&p, ".nonlin_attention.out_proj"), true, Some(dim), hid)?,
+@@ -1393,3 +1572,3 @@
+-                    norm: BiasNorm::load(&mut w, &format!("{p}.norm"), dim)?,
+-                    bypass: w.vec(&format!("{p}.bypass.bypass_scale"), dim)?,
+-                    bypass_mid: w.vec(&format!("{p}.bypass_mid.bypass_scale"), dim)?,
++                    norm: BiasNorm::load(&mut w, &crate::compat::cat2(&p, ".norm"), dim)?,
++                    bypass: w.vec(&crate::compat::cat2(&p, ".bypass.bypass_scale"), dim)?,
++                    bypass_mid: w.vec(&crate::compat::cat2(&p, ".bypass_mid.bypass_scale"), dim)?,
+@@ -1408,1 +1587,1 @@
+-                (softmax(&w.vec(&format!("encoder.encoders.{s}.downsample.bias"), ds)?), w.vec(&format!("encoder.encoders.{s}.out_combiner.bypass_scale"), dim)?)
++                (softmax(&w.vec(&crate::compat::cat_idx("encoder.encoders.", s, ".downsample.bias"), ds)?), w.vec(&crate::compat::cat_idx("encoder.encoders.", s, ".out_combiner.bypass_scale"), dim)?)
+@@ -1477,1 +1656,19 @@
+-        let dec_conv = w.vec("decoder.conv.weight", dec_dim * 4 * k1)?;
++        let dec_conv_raw = w.vec("decoder.conv.weight", dec_dim * 4 * k1)?;
++        // Pack dec_conv into ((g * k1 + k) * 4 + i) * 4 + (o % 4) when dec_dim % 4 == 0 for fast NEON 4x4 grouped conv.
++        let dec_conv = if dec_dim % 4 == 0 {
++            let ng = dec_dim / 4;
++            let mut packed = vec![0.0f32; ng * k1 * 16];
++            for g in 0..ng {
++                for l in 0..4 {
++                    let o = g * 4 + l;
++                    for i in 0..4 {
++                        for k in 0..k1 {
++                            packed[(g * k1 + k) * 16 + i * 4 + l] = dec_conv_raw[(o * 4 + i) * k1 + k];
++                        }
++                    }
++                }
++            }
++            packed
++        } else {
++            dec_conv_raw
++        };
+@@ -1689,5 +1886,33 @@
+-        let mut ys: Vec<f32> = Vec::with_capacity(n * d);
+-        for (dec, &id) in decs.iter_mut().zip(ids) {
+-            dec.ctx.push(id);
+-            ys.extend(self.decoder_y(&dec.ctx));
+-        }
++        let mut ys: Vec<f32> = if let Some(c2) = &self.dec_conv2 {
++            // Batch c2.lin_in and c2.lin_out across all `n` hypotheses instead of running m=1 per hypothesis.
++            let mut dws = vec![0.0f32; n * d];
++            let mut last_h1s = vec![0.0f32; n * d];
++            for (b, (dec, &id)) in decs.iter_mut().zip(ids).enumerate() {
++                dec.ctx.push(id);
++                self.decoder_conv2_pre(&dec.ctx, c2, &mut dws[b * d..(b + 1) * d], &mut last_h1s[b * d..(b + 1) * d]);
++            }
++            let vg = c2.lin_in.apply(&dws, n);
++            let half = d / 2;
++            let mut mids = vec![0.0f32; n * half];
++            for b in 0..n {
++                let vgr = &vg[b * d..(b + 1) * d];
++                let mr = &mut mids[b * half..(b + 1) * half];
++                for j in 0..half {
++                    let g = vgr[half + j];
++                    mr[j] = vgr[j] * (g * sigmoid(g));
++                }
++            }
++            let res = c2.lin_out.apply(&mids, n);
++            let gate = c2.gate;
++            for o in 0..n * d {
++                last_h1s[o] += gate * res[o];
++            }
++            last_h1s
++        } else {
++            let mut ys = Vec::with_capacity(n * d);
++            for (dec, &id) in decs.iter_mut().zip(ids) {
++                dec.ctx.push(id);
++                ys.extend(self.decoder_y(&dec.ctx));
++            }
++            ys
++        };
+@@ -1788,2 +2013,3 @@
+-    /// Decoder output before the joiner's projection (dec_dim), for the last `context` tokens of `ctx`.
+-    fn decoder_y(&self, ctx: &[u32]) -> Vec<f32> {
++    /// Computes the first grouped conv + depthwise conv2 stage of `decoder_y` for one context,
++    /// writing `dw[..d]` and `last_h1[..d]`.
++    fn decoder_conv2_pre(&self, ctx: &[u32], c2: &DecConv2, dw: &mut [f32], last_h1: &mut [f32]) {
+@@ -1792,5 +2018,12 @@
+-        let rows: Vec<Vec<f32>> = ctx[ctx.len() - c..].iter().map(|&tok| self.dec_emb.row(tok)).collect();
+-        if let Some(c2) = &self.dec_conv2 {
+-            let k2 = c2.k2;
+-            let k1 = c + 1 - k2;
+-            let mut h1 = vec![0.0f32; k2 * d];
++        let k2 = c2.k2;
++        let k1 = c + 1 - k2;
++        let mut rows = vec![0.0f32; c * d];
++        for (idx, &tok) in ctx[ctx.len() - c..].iter().enumerate() {
++            self.dec_emb.row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
++        }
++        let mut h1 = vec![0.0f32; k2 * d];
++        if d % 4 == 0 {
++            for t in 0..k2 {
++                crate::kernels::dec_conv_g4(&self.dec_conv, &rows[t * d..(t + k1) * d], d, k1, &mut h1[t * d..(t + 1) * d]);
++            }
++        } else {
+@@ -1804,1 +2037,1 @@
+-                            a += self.dec_conv[(o * 4 + i) * k1 + k] * rows[t + k][g * 4 + i];
++                            a += self.dec_conv[(o * 4 + i) * k1 + k] * rows[(t + k) * d + g * 4 + i];
+@@ -1810,7 +2043,5 @@
+-            let mut dw = vec![0.0f32; d];
+-            for o in 0..d {
+-                let mut a = c2.dw_b[o];
+-                for t in 0..k2 {
+-                    a += c2.dw_w[o * k2 + t] * h1[t * d + o];
+-                }
+-                dw[o] = a;
++        }
++        for o in 0..d {
++            let mut a = c2.dw_b[o];
++            for t in 0..k2 {
++                a += c2.dw_w[o * k2 + t] * h1[t * d + o];
+@@ -1817,0 +2049,13 @@
++            dw[o] = a;
++        }
++        last_h1.copy_from_slice(&h1[(k2 - 1) * d..k2 * d]);
++    }
++
++    /// Decoder output before the joiner's projection (dec_dim), for the last `context` tokens of `ctx`.
++    fn decoder_y(&self, ctx: &[u32]) -> Vec<f32> {
++        let d = self.dec_dim;
++        let c = self.context;
++        if let Some(c2) = &self.dec_conv2 {
++            let mut dw = vec![0.0f32; d];
++            let mut y = vec![0.0f32; d];
++            self.decoder_conv2_pre(ctx, c2, &mut dw, &mut y);
+@@ -1826,2 +2069,0 @@
+-            let last_h1 = &h1[(k2 - 1) * d..k2 * d];
+-            let mut y = vec![0.0f32; d];
+@@ -1829,1 +2071,1 @@
+-                y[o] = last_h1[o] + c2.gate * res[o];
++                y[o] += c2.gate * res[o];
+@@ -1832,0 +2075,4 @@
++        let mut rows = vec![0.0f32; c * d];
++        for (idx, &tok) in ctx[ctx.len() - c..].iter().enumerate() {
++            self.dec_emb.row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
++        }
+@@ -1834,6 +2080,10 @@
+-        for o in 0..d {
+-            let g = o / 4;
+-            let mut a = 0.0;
+-            for i in 0..4 {
+-                for (k, row) in rows.iter().enumerate() {
+-                    a += self.dec_conv[(o * 4 + i) * c + k] * row[g * 4 + i];
++        if d % 4 == 0 {
++            crate::kernels::dec_conv_g4(&self.dec_conv, &rows, d, c, &mut y);
++        } else {
++            for o in 0..d {
++                let g = o / 4;
++                let mut a = 0.0;
++                for i in 0..4 {
++                    for k in 0..c {
++                        a += self.dec_conv[(o * 4 + i) * c + k] * rows[k * d + g * 4 + i];
++                    }
+@@ -1840,0 +2091,1 @@
++                y[o] = a.max(0.0);
+@@ -1842,1 +2092,0 @@
+-            y[o] = a.max(0.0);
+@@ -1886,0 +2137,2 @@
++        let mut cand: Vec<(f32, usize, usize, f32)> = Vec::with_capacity(beam + 1); // (score, hyp, output index, token logp)
++        let mut pend: Vec<u32> = Vec::with_capacity(beam);
+@@ -1888,1 +2140,1 @@
+-            let mut cand: Vec<(f32, usize, usize, f32)> = Vec::new(); // (score, hyp, output index, token logp)
++            cand.clear();
+@@ -1898,1 +2150,8 @@
+-                    cand.push((hy.logp + v - lse, hi, k, v - lse));
++                    let score = hy.logp + v - lse;
++                    if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt() {
++                        let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
++                        cand.insert(pos, (score, hi, k, v - lse));
++                        if cand.len() > beam {
++                            cand.pop();
++                        }
++                    }
+@@ -1901,3 +2160,1 @@
+-            let n = beam.min(cand.len());
+-            cand.select_nth_unstable_by(n - 1, |a, b| b.0.total_cmp(&a.0));
+-            cand.truncate(n);
++            let n = cand.len();
+@@ -1920,1 +2177,2 @@
+-            let pend: Vec<u32> = next.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id).collect();
++            pend.clear();
++            pend.extend(next.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id));
+@@ -1931,1 +2189,1 @@
+-        let lsm = |v: &[f32]| {
++        let lsm_into = |v: &[f32], dst: &mut Vec<f32>| {
+@@ -1934,1 +2192,2 @@
+-            v.iter().map(|x| x - lse).collect::<Vec<f32>>()
++            dst.clear();
++            dst.extend(v.iter().map(|x| x - lse));
+@@ -1950,0 +2210,5 @@
++        let mut lt: Vec<f32> = Vec::new();
++        let mut ld: Vec<f32> = Vec::new();
++        let mut pend: Vec<u32> = Vec::with_capacity(beam);
++        let mut top: Vec<(f32, usize)> = Vec::with_capacity(beam + 1);
++        let mut cand: Vec<(f32, usize, usize)> = Vec::with_capacity(beam + 1);
+@@ -1958,2 +2222,11 @@
+-                cur.sort_by(|a, b| b.logp.total_cmp(&a.logp));
+-                cur.truncate(beam);
++                let keep = beam.min(cur.len());
++                for j in 0..keep {
++                    let mut best = j;
++                    for m in j + 1..cur.len() {
++                        if cur[m].logp.total_cmp(&cur[best].logp).is_gt() {
++                            best = m;
++                        }
++                    }
++                    cur.swap(j, best);
++                }
++                cur.truncate(keep);
+@@ -1961,1 +2234,2 @@
+-                    let pend: Vec<u32> = cur.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id).collect();
++                    pend.clear();
++                    pend.extend(cur.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id));
+@@ -1972,2 +2246,2 @@
+-                    let lt = lsm(&lgall[hi * vn..(hi + 1) * vn]);
+-                    let ld = lsm(&ldall[hi * dn..(hi + 1) * dn]);
++                    lsm_into(&lgall[hi * vn..(hi + 1) * vn], &mut lt);
++                    lsm_into(&ldall[hi * dn..(hi + 1) * dn], &mut ld);
+@@ -1975,5 +2249,13 @@
+-                    let mut cand: Vec<(f32, usize, usize)> = Vec::new();
+-                    let mut order: Vec<usize> = (0..lt.len()).collect();
+-                    let kk = beam.min(order.len());
+-                    order.select_nth_unstable_by(kk - 1, |a, b| lt[*b].total_cmp(&lt[*a]));
+-                    for &k in &order[..kk] {
++                    let kk = beam.min(lt.len());
++                    top.clear();
++                    for (idx, &val) in lt.iter().enumerate() {
++                        if top.len() < kk || val > top.last().unwrap().0 {
++                            let pos = top.iter().position(|&(v, _)| val > v).unwrap_or(top.len());
++                            top.insert(pos, (val, idx));
++                            if top.len() > kk {
++                                top.pop();
++                            }
++                        }
++                    }
++                    cand.clear();
++                    for &(_, k) in &top {
+@@ -1984,1 +2266,8 @@
+-                            cand.push((hy.logp + lt[k] + l, k, d));
++                            let score = hy.logp + lt[k] + l;
++                            if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt() {
++                                let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
++                                cand.insert(pos, (score, k, d));
++                                if cand.len() > beam {
++                                    cand.pop();
++                                }
++                            }
+@@ -1987,3 +2276,1 @@
+-                    let n = beam.min(cand.len());
+-                    cand.select_nth_unstable_by(n - 1, |a, b| b.0.total_cmp(&a.0));
+-                    for &(score, k, d) in &cand[..n] {
++                    for &(score, k, d) in &cand {
+
+diff --git a/src/par.rs b/src/par.rs
+@@ -218,0 +219,1 @@
++        started: AtomicBool,
+@@ -229,0 +231,3 @@
++        sleeping: AtomicUsize,
++        done_waiting: AtomicBool,
++        panicked: AtomicBool,
+@@ -268,0 +273,3 @@
++                    sleeping: AtomicUsize::new(0),
++                    done_waiting: AtomicBool::new(false),
++                    panicked: AtomicBool::new(false),
+@@ -273,0 +281,1 @@
++                started: AtomicBool::new(false),
+@@ -290,1 +298,3 @@
+-            self.start();
++            if !self.started.load(Ordering::Acquire) {
++                self.start();
++            }
+@@ -296,1 +306,1 @@
+-            {
++            let need_wake = {
+@@ -301,0 +312,1 @@
++                self.sh.panicked.store(false, Ordering::Relaxed);
+@@ -302,0 +314,4 @@
++                self.sh.sleeping.load(Ordering::Acquire) > 0
++            };
++            if need_wake {
++                self.sh.wake.notify_all();
+@@ -304,1 +318,0 @@
+-            self.sh.wake.notify_all();
+@@ -316,2 +330,6 @@
+-                    while st.active > 0 {
+-                        st = self.0.sh.done.wait(st).unwrap_or_else(|e| e.into_inner());
++                    if st.active > 0 {
++                        self.0.sh.done_waiting.store(true, Ordering::Release);
++                        while st.active > 0 {
++                            st = self.0.sh.done.wait(st).unwrap_or_else(|e| e.into_inner());
++                        }
++                        self.0.sh.done_waiting.store(false, Ordering::Release);
+@@ -330,1 +348,1 @@
+-            if self.lock().panicked {
++            if self.sh.panicked.load(Ordering::Acquire) {
+@@ -348,0 +367,1 @@
++            self.started.store(true, Ordering::Release);
+@@ -375,0 +395,1 @@
++                    sh.sleeping.fetch_add(1, Ordering::Release);
+@@ -376,0 +397,1 @@
++                    sh.sleeping.fetch_sub(1, Ordering::Release);
+@@ -390,0 +412,3 @@
++            if r.is_err() {
++                sh.panicked.store(true, Ordering::Release);
++            }
+@@ -395,1 +419,1 @@
+-            if st.active == 0 {
++            if st.active == 0 && sh.done_waiting.load(Ordering::Acquire) {
+
+diff --git a/src/pool.rs b/src/pool.rs
+@@ -38,1 +38,20 @@
+-pub use imp::{clear, give};
++/// A buffer of n `i8` zeros.
++pub fn zeros_i8(n: usize) -> Vec<i8> {
++    if let Some(mut v) = imp::take_i8(n) {
++        v.clear();
++        v.resize(n, 0);
++        return v;
++    }
++    alloc::vec![0; n]
++}
++
++/// A buffer of n `i8` values the caller writes whole before reading any.
++pub fn any_i8(n: usize) -> Vec<i8> {
++    if let Some(mut v) = imp::take_i8(n) {
++        v.resize(n, 0);
++        return v;
++    }
++    alloc::vec![0; n]
++}
++
++pub use imp::{clear, give, give_i8};
+@@ -51,0 +71,2 @@
++        free_i8: Vec<Vec<i8>>,
++        kept_i8: usize,
+@@ -54,1 +75,1 @@
+-    static POOL: Mutex<Pool> = Mutex::new(Pool { free: Vec::new(), kept: 0 });
++    static POOL: Mutex<Pool> = Mutex::new(Pool { free: Vec::new(), kept: 0, free_i8: Vec::new(), kept_i8: 0 });
+@@ -84,0 +106,25 @@
++    /// The smallest kept `i8` buffer that holds n values (and at most 2n).
++    pub fn take_i8(n: usize) -> Option<Vec<i8>> {
++        if n < MIN {
++            return None;
++        }
++        let mut p = lock();
++        let i = (0..p.free_i8.len()).filter(|&i| (n..=2 * n).contains(&p.free_i8[i].capacity())).min_by_key(|&i| p.free_i8[i].capacity())?;
++        let v = p.free_i8.swap_remove(i);
++        p.kept_i8 -= v.capacity();
++        Some(v)
++    }
++
++    /// An `i8` buffer no longer needed.
++    pub fn give_i8(v: Vec<i8>) {
++        let c = v.capacity();
++        if c < MIN {
++            return;
++        }
++        let mut p = lock();
++        if p.kept_i8 + c <= CAP {
++            p.kept_i8 += c;
++            p.free_i8.push(v);
++        }
++    }
++
+@@ -87,1 +133,1 @@
+-        let free = {
++        let (free, free_i8) = {
+@@ -90,1 +136,2 @@
+-            core::mem::take(&mut p.free)
++            p.kept_i8 = 0;
++            (core::mem::take(&mut p.free), core::mem::take(&mut p.free_i8))
+@@ -92,0 +140,1 @@
++        drop(free_i8);
+@@ -105,0 +154,6 @@
++    pub fn take_i8(_: usize) -> Option<Vec<i8>> {
++        None
++    }
++
++    pub fn give_i8(_: Vec<i8>) {}
++
+
+diff --git a/src/session.rs b/src/session.rs
+@@ -11,1 +10,0 @@
+-use alloc::format;
+@@ -165,0 +165,1 @@
++    #[cold]
+@@ -277,0 +278,1 @@
++    #[cold]
+@@ -472,1 +473,1 @@
+-            last.w = format!("{}{}", trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
++            last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
+@@ -659,1 +660,1 @@
+-    if finished { format!("{base}{}", end_mark(lang)) } else { format!("{base}...") }
++    if finished { crate::compat::cat_char(base, end_mark(lang)) } else { crate::compat::cat2(base, "...") }
+
+diff --git a/src/text.rs b/src/text.rs
+@@ -283,1 +283,1 @@
+-            w.w = alloc::format!("{}{}", w.w[..n].replace('»', "«"), &w.w[n..]);
++            w.w = crate::compat::cat2(&w.w[..n].replace('»', "«"), &w.w[n..]);
+@@ -285,1 +285,1 @@
+-            w.w = alloc::format!("{}{}", &w.w[..n], w.w[n..].replace('«', "»"));
++            w.w = crate::compat::cat2(&w.w[..n], &w.w[n..].replace('«', "»"));
+
+diff --git a/src/tinypar.rs b/src/tinypar.rs
+@@ -114,1 +114,1 @@
+-    let needle = alloc::format!("\"{}\":", key);
++    let needle = crate::compat::cat3("\"", key, "\":");
+@@ -131,1 +131,1 @@
+-    let needle = alloc::format!("\"{}\":", key);
++    let needle = crate::compat::cat3("\"", key, "\":");
+@@ -148,1 +148,1 @@
+-    let needle = alloc::format!("\"{}\":", key);
++    let needle = crate::compat::cat3("\"", key, "\":");
+@@ -156,1 +156,1 @@
+-    let needle = alloc::format!("\"{}\":", key);
++    let needle = crate::compat::cat3("\"", key, "\":");
+@@ -166,0 +167,1 @@
++#[cold]
+@@ -195,0 +197,1 @@
++    #[cold]
+@@ -322,1 +324,1 @@
+-            let p = alloc::format!("encoder.layers.{l}");
++            let p = crate::compat::cat_idx("encoder.layers.", l, "");
+@@ -324,12 +326,12 @@
+-                qkv_w: Packed::from_rows(&take(&alloc::format!("{p}.self_attn.in_proj_weight"), 3 * D_MODEL * D_MODEL)?, 3 * D_MODEL, D_MODEL),
+-                qkv_b: take(&alloc::format!("{p}.self_attn.in_proj_bias"), 3 * D_MODEL)?,
+-                out_w: Packed::from_rows(&take(&alloc::format!("{p}.self_attn.out_proj.weight"), D_MODEL * D_MODEL)?, D_MODEL, D_MODEL),
+-                out_b: take(&alloc::format!("{p}.self_attn.out_proj.bias"), D_MODEL)?,
+-                ff1_w: Packed::from_rows(&take(&alloc::format!("{p}.linear1.weight"), FFN_DIM * D_MODEL)?, FFN_DIM, D_MODEL),
+-                ff1_b: take(&alloc::format!("{p}.linear1.bias"), FFN_DIM)?,
+-                ff2_w: Packed::from_rows(&take(&alloc::format!("{p}.linear2.weight"), D_MODEL * FFN_DIM)?, D_MODEL, FFN_DIM),
+-                ff2_b: take(&alloc::format!("{p}.linear2.bias"), D_MODEL)?,
+-                n1_w: take(&alloc::format!("{p}.norm1.weight"), D_MODEL)?,
+-                n1_b: take(&alloc::format!("{p}.norm1.bias"), D_MODEL)?,
+-                n2_w: take(&alloc::format!("{p}.norm2.weight"), D_MODEL)?,
+-                n2_b: take(&alloc::format!("{p}.norm2.bias"), D_MODEL)?,
++                qkv_w: Packed::from_rows(&take(&crate::compat::cat2(&p, ".self_attn.in_proj_weight"), 3 * D_MODEL * D_MODEL)?, 3 * D_MODEL, D_MODEL),
++                qkv_b: take(&crate::compat::cat2(&p, ".self_attn.in_proj_bias"), 3 * D_MODEL)?,
++                out_w: Packed::from_rows(&take(&crate::compat::cat2(&p, ".self_attn.out_proj.weight"), D_MODEL * D_MODEL)?, D_MODEL, D_MODEL),
++                out_b: take(&crate::compat::cat2(&p, ".self_attn.out_proj.bias"), D_MODEL)?,
++                ff1_w: Packed::from_rows(&take(&crate::compat::cat2(&p, ".linear1.weight"), FFN_DIM * D_MODEL)?, FFN_DIM, D_MODEL),
++                ff1_b: take(&crate::compat::cat2(&p, ".linear1.bias"), FFN_DIM)?,
++                ff2_w: Packed::from_rows(&take(&crate::compat::cat2(&p, ".linear2.weight"), D_MODEL * FFN_DIM)?, D_MODEL, FFN_DIM),
++                ff2_b: take(&crate::compat::cat2(&p, ".linear2.bias"), D_MODEL)?,
++                n1_w: take(&crate::compat::cat2(&p, ".norm1.weight"), D_MODEL)?,
++                n1_b: take(&crate::compat::cat2(&p, ".norm1.bias"), D_MODEL)?,
++                n2_w: take(&crate::compat::cat2(&p, ".norm2.weight"), D_MODEL)?,
++                n2_b: take(&crate::compat::cat2(&p, ".norm2.bias"), D_MODEL)?,
+
+diff --git a/src/vad.rs b/src/vad.rs
+@@ -55,0 +56,1 @@
++    #[cold]
+@@ -77,2 +78,2 @@
+-            let wt = wn(&alloc::format!("encoder.{i}.reparam_conv.weight"), cout * cin * 3)?;
+-            convs.push(Conv { w: Packed::from_rows(&wt, cout, cin * 3), b: wn(&alloc::format!("encoder.{i}.reparam_conv.bias"), cout)?, stride });
++            let wt = wn(&crate::compat::cat_idx("encoder.", i, ".reparam_conv.weight"), cout * cin * 3)?;
++            convs.push(Conv { w: Packed::from_rows(&wt, cout, cin * 3), b: wn(&crate::compat::cat_idx("encoder.", i, ".reparam_conv.bias"), cout)?, stride });
+
+diff --git a/src/zapformer.rs b/src/zapformer.rs
+@@ -6,1 +5,0 @@
+-use alloc::format;
+@@ -12,1 +11,1 @@
+-use crate::kernels::{Linear, Packed, QuantF, Weight, exp, gemm, gemm_into, ln, map, sigmoid};
++use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm, gemm_attn_qk, gemm_attn_wv, ln, map, sigmoid, sigmoid_inplace};
+@@ -14,1 +13,1 @@
+-use crate::pool::{copy, give, zeros};
++use crate::pool::{any, copy, give, zeros};
+@@ -26,0 +26,6 @@
++    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
++    let x = {
++        let n = x.len() / 4 * 4;
++        crate::kernels::swash4(&mut x[..n]);
++        &mut x[n..]
++    };
+@@ -31,0 +37,6 @@
++    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
++    let x = {
++        let n = x.len() / 4 * 4;
++        crate::kernels::silu4(&mut x[..n]);
++        &mut x[n..]
++    };
+@@ -52,9 +63,14 @@
+-/// Depthwise tap accumulation: `a[c] = bias[c] + sum_k w_k[c] * x_k[c]`.
+-fn taps<'a>(a: &mut [f32], b: Option<&[f32]>, it: impl Iterator<Item = (&'a [f32], &'a [f32])>) {
+-    match b {
+-        Some(bias) => a.copy_from_slice(bias),
+-        None => a.fill(0.0),
+-    }
+-    for (w, x) in it {
+-        for ((o, &wi), &xi) in a.iter_mut().zip(w).zip(x) {
+-            *o += wi * xi;
++/// Depthwise tap accumulation: `a[c] = bias[c] + sum_k w_k[c] * x_k[c]`, register-blocked in chunks of 64/16 channels.
++#[inline(always)]
++fn taps<'a>(a: &mut [f32], b: Option<&[f32]>, it: impl Iterator<Item = (&'a [f32], &'a [f32])> + Clone) {
++    #[inline(always)]
++    fn block<'a, const B: usize>(out: &mut [f32], init: Option<&[f32]>, c0: usize, it: impl Iterator<Item = (&'a [f32], &'a [f32])>) {
++        let mut acc: [f32; B] = match init {
++            Some(bias) => bias[c0..c0 + B].try_into().unwrap(),
++            None => [0.0; B],
++        };
++        for (w, x) in it {
++            let (w, x): (&[f32; B], &[f32; B]) = (w[c0..c0 + B].try_into().unwrap(), x[c0..c0 + B].try_into().unwrap());
++            for l in 0..B {
++                acc[l] += w[l] * x[l];
++            }
+@@ -61,0 +78,1 @@
++        out[c0..c0 + B].copy_from_slice(&acc);
+@@ -62,0 +80,23 @@
++    crate::kernels::vector(#[inline(always)] || {
++        let d = a.len();
++        let mut c0 = 0;
++        while c0 + 64 <= d {
++            block::<64>(a, b, c0, it.clone());
++            c0 += 64;
++        }
++        while c0 + 16 <= d {
++            block::<16>(a, b, c0, it.clone());
++            c0 += 16;
++        }
++        if c0 < d {
++            match b {
++                Some(bias) => a[c0..].copy_from_slice(&bias[c0..]),
++                None => a[c0..].fill(0.0),
++            }
++            for (w, x) in it {
++                for ((o, &wi), &xi) in a[c0..].iter_mut().zip(&w[c0..]).zip(&x[c0..]) {
++                    *o += wi * xi;
++                }
++            }
++        }
++    });
+@@ -74,2 +114,2 @@
+-        let scale = w.scalar(&format!("{k}.scale"))?;
+-        let eps = w.scalar(&format!("{k}.eps"))?;
++        let scale = w.scalar(&crate::compat::cat2(k, ".scale"))?;
++        let eps = w.scalar(&crate::compat::cat2(k, ".eps"))?;
+@@ -85,4 +125,1 @@
+-            let mut s = 0.0f32;
+-            for &v in row.iter() {
+-                s += v * v;
+-            }
++            let s = crate::kernels::sum_sq(row);
+@@ -106,4 +143,4 @@
+-        let scale = w.scalar(&format!("{k}.scale"))?;
+-        let offset = w.scalar(&format!("{k}.offset"))?;
+-        let ballast_rms = w.scalar(&format!("{k}.ballast_rms"))?;
+-        let bf_raw = w.scalar(&format!("{k}.ballast_frames"))?;
++        let scale = w.scalar(&crate::compat::cat2(k, ".scale"))?;
++        let offset = w.scalar(&crate::compat::cat2(k, ".offset"))?;
++        let ballast_rms = w.scalar(&crate::compat::cat2(k, ".ballast_rms"))?;
++        let bf_raw = w.scalar(&crate::compat::cat2(k, ".ballast_frames"))?;
+@@ -122,4 +159,1 @@
+-            let mut s = 0.0f32;
+-            for &v in row.iter() {
+-                s += v * v;
+-            }
++            let s = crate::kernels::sum_sq(row);
+@@ -195,0 +230,1 @@
++    #[cold]
+@@ -297,21 +332,22 @@
+-    for idx in 0..n_lags {
+-        let dt = (idx as isize - (t as isize - 1)) as f64;
+-        let row = &mut basis[idx * nf2..(idx + 1) * nf2];
+-        if dt == 0.0 {
+-            for k in 0..NUM_FREQS {
+-                row[k] = 1.0;
+-                row[NUM_FREQS + k] = 0.0;
+-            }
+-        } else {
+-            let t2 = dt * dt;
+-            for k in 0..NUM_FREQS {
+-                let c = freqs[k];
+-                let ang = c * dt;
+-                let ang_r = (c - wr[k]) * dt;
+-                let ang_l = (c + wl[k]) * dt;
+-                let inv_sf = 1.0 / sf[k];
+-                let re = ((ang.cos() - ang_r.cos()) / (wr[k] * t2) + (ang.cos() - ang_l.cos()) / (wl[k] * t2)) * inv_sf;
+-                let im = ((ang.sin() - ang_r.sin()) / (wr[k] * t2) + (ang.sin() - ang_l.sin()) / (wl[k] * t2)) * inv_sf;
+-                row[k] = re as f32;
+-                row[NUM_FREQS + k] = im as f32;
+-            }
++    let zero_idx = t - 1;
++    for k in 0..NUM_FREQS {
++        basis[zero_idx * nf2 + k] = 1.0;
++    }
++    // Exact symmetry: re(-dt) = re(dt), im(-dt) = -im(dt) -> half the cos/sin evaluations.
++    for d in 1..t {
++        let dt = d as f64;
++        let t2 = dt * dt;
++        let pos_off = (zero_idx + d) * nf2;
++        let neg_off = (zero_idx - d) * nf2;
++        for k in 0..NUM_FREQS {
++            let c = freqs[k];
++            let ang = c * dt;
++            let ang_r = (c - wr[k]) * dt;
++            let ang_l = (c + wl[k]) * dt;
++            let inv_sf = 1.0 / sf[k];
++            let re = (((ang.cos() - ang_r.cos()) / (wr[k] * t2) + (ang.cos() - ang_l.cos()) / (wl[k] * t2)) * inv_sf) as f32;
++            let im = (((ang.sin() - ang_r.sin()) / (wr[k] * t2) + (ang.sin() - ang_l.sin()) / (wl[k] * t2)) * inv_sf) as f32;
++            basis[pos_off + k] = re;
++            basis[pos_off + NUM_FREQS + k] = im;
++            basis[neg_off + k] = re;
++            basis[neg_off + NUM_FREQS + k] = -im;
+@@ -332,2 +368,2 @@
+-        let in_proj = w.linear(&format!("{p}.in_proj"), true, None, dim)?;
+-        let out_proj = w.linear(&format!("{p}.out_proj"), true, Some(dim), in_proj.n())?;
++        let in_proj = w.linear(&crate::compat::cat2(p, ".in_proj"), true, None, dim)?;
++        let out_proj = w.linear(&crate::compat::cat2(p, ".out_proj"), true, Some(dim), in_proj.n())?;
+@@ -358,4 +394,4 @@
+-            in_proj: w.linear(&format!("{p}.in_proj"), true, Some(2 * dim), dim)?,
+-            dw_w: transpose_2d(&w.vec(&format!("{p}.depthwise_conv.weight"), dim * kernel)?, dim, kernel),
+-            wm_w: w.vec(&format!("{p}.weighted_mean.weights"), dim)?,
+-            out_proj: w.linear(&format!("{p}.out_proj"), true, Some(dim), dim)?,
++            in_proj: w.linear(&crate::compat::cat2(p, ".in_proj"), true, Some(2 * dim), dim)?,
++            dw_w: transpose_2d(&w.vec(&crate::compat::cat2(p, ".depthwise_conv.weight"), dim * kernel)?, dim, kernel),
++            wm_w: w.vec(&crate::compat::cat2(p, ".weighted_mean.weights"), dim)?,
++            out_proj: w.linear(&crate::compat::cat2(p, ".out_proj"), true, Some(dim), dim)?,
+@@ -379,3 +415,3 @@
+-        // Split (x_part, y_gate) and compute causal cumsum for weighted_mean
+-        let mut x_part = zeros(t * d);
+-        let mut y_gate = zeros(t * d);
++        // Split (x_part, y_gate) and vectorize sigmoid on y_gate
++        let mut x_part = any(t * d);
++        let mut y_gate = any(t * d);
+@@ -385,4 +421,1 @@
+-            let yg = &mut y_gate[i * d..(i + 1) * d];
+-            for c in 0..d {
+-                yg[c] = sigmoid(src[d + c]);
+-            }
++            y_gate[i * d..(i + 1) * d].copy_from_slice(&src[d..2 * d]);
+@@ -390,0 +424,1 @@
++        sigmoid_inplace(&mut y_gate);
+@@ -393,1 +427,1 @@
+-        let mut h = zeros(t * d);
++        let mut h = any(t * d);
+@@ -444,6 +478,6 @@
+-            in_norm: RmsNorm::load(w, &format!("{p}.in_norm"))?,
+-            qkp_in_proj: w.linear(&format!("{p}.qkp_in_proj"), true, Some(heads * (2 * qd + pd)), dim)?,
+-            rel_w: w.vec(&format!("{p}.rel_pos.weight"), heads * pd * nf2)?,
+-            vg_in_proj: w.linear(&format!("{p}.vg_in_proj"), true, Some(3 * heads * vd), dim)?,
+-            wm_w: w.vec(&format!("{p}.weighted_mean.weights"), heads * vd)?,
+-            out_proj: w.linear(&format!("{p}.out_proj"), true, Some(dim), heads * vd)?,
++            in_norm: RmsNorm::load(w, &crate::compat::cat2(p, ".in_norm"))?,
++            qkp_in_proj: w.linear(&crate::compat::cat2(p, ".qkp_in_proj"), true, Some(heads * (2 * qd + pd)), dim)?,
++            rel_w: w.vec(&crate::compat::cat2(p, ".rel_pos.weight"), heads * pd * nf2)?,
++            vg_in_proj: w.linear(&crate::compat::cat2(p, ".vg_in_proj"), true, Some(3 * heads * vd), dim)?,
++            wm_w: w.vec(&crate::compat::cat2(p, ".weighted_mean.weights"), heads * vd)?,
++            out_proj: w.linear(&crate::compat::cat2(p, ".out_proj"), true, Some(dim), heads * vd)?,
+@@ -463,1 +497,1 @@
+-        basis: &[f32], // (2*t - 1) x (2*NUM_FREQS)
++        basis_p: &Packed, // packed (2*t - 1) x (2*NUM_FREQS)
+@@ -471,1 +504,0 @@
+-        let nf2 = 2 * NUM_FREQS;
+@@ -480,3 +513,1 @@
+-        // gemm(a (m x k), m, Packed(n x k), None) -> (m x n)
+-        let basis_p = Packed::from_rows(basis, n_lags, nf2);
+-        let rwb = gemm(&self.rel_w, h * pd, &basis_p, None);
++        let rwb = gemm(&self.rel_w, h * pd, basis_p, None);
+@@ -484,1 +515,1 @@
+-        // Value & gates: vg_in_proj(x_vg) -> (t x 3*vdim)
++        // Value & gates: vg_in_proj(x_vg) -> (t x 3*vdim), vectorized sigmoid
+@@ -486,2 +517,3 @@
+-        let mut v_all = zeros(t * vdim);
+-        let mut g_out = zeros(t * vdim);
++        let mut v_all = any(t * vdim);
++        let mut g_in = any(t * vdim);
++        let mut g_out = any(t * vdim);
+@@ -490,6 +522,3 @@
+-            let vd_dst = &mut v_all[i * vdim..(i + 1) * vdim];
+-            let go_dst = &mut g_out[i * vdim..(i + 1) * vdim];
+-            for c in 0..vdim {
+-                vd_dst[c] = src[c] * sigmoid(src[vdim + c]);
+-                go_dst[c] = sigmoid(src[2 * vdim + c]);
+-            }
++            v_all[i * vdim..(i + 1) * vdim].copy_from_slice(&src[..vdim]);
++            g_in[i * vdim..(i + 1) * vdim].copy_from_slice(&src[vdim..2 * vdim]);
++            g_out[i * vdim..(i + 1) * vdim].copy_from_slice(&src[2 * vdim..3 * vdim]);
+@@ -497,0 +527,6 @@
++        sigmoid_inplace(&mut g_in);
++        sigmoid_inplace(&mut g_out);
++        for (v, &g) in v_all.iter_mut().zip(&g_in) {
++            *v *= g;
++        }
++        give(g_in);
+@@ -500,1 +535,1 @@
+-        let mut wm = zeros(t * vdim);
++        let mut wm = any(t * vdim);
+@@ -514,10 +549,6 @@
+-        let mut out_v = zeros(t * vdim);
+-
+-        // Process heads (can run in parallel over heads via par::for_each if desired; each head is independent!)
+-        let mut head_outs = vec![vec![0.0f32; t * vd]; h];
+-        crate::par::chunks_mut(&mut head_outs, 1, h * t * t * (qd + vd), |hi, slice| {
+-            let out_h = &mut slice[0];
+-            let mut qh = zeros(t * qd);
+-            let mut kh = zeros(t * qd);
+-            let mut ph = zeros(t * pd);
+-            let mut vh = zeros(t * vd);
++        let mut out_v = any(t * vdim);
++
++        let mut head_outs = any(h * t * vd);
++        crate::par::chunks_mut(&mut head_outs, t * vd, h * t * t * (qd + vd), |hi, out_h| {
++            let mut qh = any(t * qd);
++            let mut ph = any(t * pd);
+@@ -526,3 +557,2 @@
+-                qh[i * qd..(i + 1) * qd].copy_from_slice(&row[hi * qd..(hi + 1) * qd]);
+-                let ks = &row[qdim + hi * qd..qdim + (hi + 1) * qd];
+-                let kd = &mut kh[i * qd..(i + 1) * qd];
++                let qs = &row[hi * qd..(hi + 1) * qd];
++                let qd_dst = &mut qh[i * qd..(i + 1) * qd];
+@@ -530,1 +560,1 @@
+-                    kd[c] = ks[c] * k_scale;
++                    qd_dst[c] = qs[c] * k_scale;
+@@ -533,1 +562,0 @@
+-                vh[i * vd..(i + 1) * vd].copy_from_slice(&v_all[i * vdim + hi * vd..i * vdim + (hi + 1) * vd]);
+@@ -536,3 +565,2 @@
+-            // scores = qh @ kh^T: (t x t)
+-            let kh_p = Packed::from_rows(&kh, t, qd);
+-            let mut scores = gemm(&qh, t, &kh_p, None);
++            // scores = (qh * k_scale) @ kh^T: (t x t)
++            let mut scores = gemm_attn_qk(&qh, t, &qkp, t, qd, qkp_dim, qdim + hi * qd);
+@@ -540,1 +568,1 @@
+-            // pos_all = ph @ rwb_h: ph is (t x pd), rwb_h is (pd x n_lags) -> transpose rwb_h to (n_lags x pd)
++            // pos_all = ph @ rwb_h: ph is (t x pd), rwb_h is (pd x n_lags)
+@@ -542,2 +570,1 @@
+-            let rwb_ht = transpose_2d(rwb_h, pd, n_lags);
+-            let rwb_p = Packed::from_rows(&rwb_ht, n_lags, pd);
++            let rwb_p = Packed::from_cols(rwb_h, pd, n_lags);
+@@ -557,5 +584,3 @@
+-                let mut mx = f32::NEG_INFINITY;
+-                for j in 0..t {
+-                    let mut v = srow[j] + prow[j];
+-                    if j < lo_j || j >= hi_j {
+-                        v = -1000.0;
++                if lo_j == 0 && hi_j == t {
++                    for j in 0..t {
++                        srow[j] += prow[j];
+@@ -563,3 +588,3 @@
+-                    srow[j] = v;
+-                    if v > mx {
+-                        mx = v;
++                } else {
++                    for j in 0..t {
++                        srow[j] = if j < lo_j || j >= hi_j { -1000.0 } else { srow[j] + prow[j] };
+@@ -568,10 +593,1 @@
+-                let mut sum = 0.0f32;
+-                for j in 0..t {
+-                    let e = exp(srow[j] - mx);
+-                    srow[j] = e;
+-                    sum += e;
+-                }
+-                let inv = 1.0 / sum;
+-                for j in 0..t {
+-                    srow[j] *= inv;
+-                }
++                crate::kernels::softmax_inplace(srow);
+@@ -580,4 +596,4 @@
+-            // out_h = scores (t x t) @ vh (t x vd) -> gemm needs vh^T (vd x t)
+-            let vht = transpose_2d(&vh, t, vd);
+-            let vht_p = Packed::from_rows(&vht, vd, t);
+-            gemm_into(&scores, t, &vht_p, None, out_h);
++            // out_h = scores (t x t) @ vh (t x vd)
++            let oh = gemm_attn_wv(&scores, t, t, &v_all, vd, vdim, hi * vd);
++            out_h.copy_from_slice(&oh);
++            give(oh);
+@@ -585,1 +601,1 @@
+-            [qh, kh, ph, vh, scores, pos_all].into_iter().for_each(give);
++            [qh, ph, scores, pos_all].into_iter().for_each(give);
+@@ -589,1 +605,1 @@
+-            let oh = &head_outs[hi];
++            let oh = &head_outs[hi * t * vd..(hi + 1) * t * vd];
+@@ -593,0 +610,1 @@
++        give(head_outs);
+@@ -624,1 +641,1 @@
+-        basis: &[f32],
++        basis_p: &Packed,
+@@ -636,1 +653,1 @@
+-        let sa = self.attn.forward(&src_orig, src, t, dim, basis, chunk_s, left_chunks);
++        let sa = self.attn.forward(&src_orig, src, t, dim, basis_p, chunk_s, left_chunks);
+@@ -692,0 +710,1 @@
++        let basis_p = Packed::from_rows(&basis, 2 * t - 1, 2 * NUM_FREQS);
+@@ -694,1 +712,1 @@
+-            layer.forward(&mut src, t, dim, &basis, chunk_s, left_chunks);
++            layer.forward(&mut src, t, dim, &basis_p, chunk_s, left_chunks);
+@@ -722,0 +741,1 @@
++    #[cold]
+@@ -736,1 +755,1 @@
+-            let g = |w: &Tensors, k: &str, lo, hi| w.c(&format!("{k}.{s}"), lo, hi);
++            let g = |w: &Tensors, k: &str, lo, hi| w.c(&crate::compat::cat_idx(&crate::compat::cat2(k, "."), s, ""), lo, hi);
+@@ -747,1 +766,1 @@
+-            let base = format!("encoder.encoders.{s}");
++            let base = crate::compat::cat_idx("encoder.encoders.", s, "");
+@@ -750,1 +769,1 @@
+-            let (pd_dims, pdata) = w.take(&format!("{base}.proj.weight"))?;
++            let (pd_dims, pdata) = w.take(&crate::compat::cat2(&base, ".proj.weight"))?;
+@@ -754,4 +773,16 @@
+-            let pw_f32 = pdata.f32(&pd_dims);
+-            let pwt_f32 = transpose_2d(&pw_f32, dim, full_dim);
+-            let proj = Linear { w: Weight::F32(Packed::from_rows(&pw_f32, dim, full_dim)), b: None };
+-            let proj_t = Linear { w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)), b: None };
++            let (proj, proj_t) = match pdata {
++                Data::Int(q) if q.row == full_dim && q.group % 16 == 0 => {
++                    let proj_w = Weight::Int(Quant::new(dim, full_dim, q.group, q.bits == 4, |j, p| q.code(j, p), |j, c| q.scale(j, c * q.group)));
++                    let pw_f32 = Data::Int(q).f32(&pd_dims);
++                    let pwt_f32 = transpose_2d(&pw_f32, dim, full_dim);
++                    (Linear { w: proj_w, b: None }, Linear { w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)), b: None })
++                }
++                data => {
++                    let pw_f32 = data.f32(&pd_dims);
++                    let pwt_f32 = transpose_2d(&pw_f32, dim, full_dim);
++                    (
++                        Linear { w: Weight::F32(Packed::from_rows(&pw_f32, dim, full_dim)), b: None },
++                        Linear { w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)), b: None },
++                    )
++                }
++            };
+@@ -759,1 +790,1 @@
+-            let input_scale = w.scalar(&format!("{base}.input_scale"))?;
++            let input_scale = w.scalar(&crate::compat::cat2(&base, ".input_scale"))?;
+@@ -763,1 +794,1 @@
+-            let residual_scales = w.vec(&format!("{base}.residual_scales"), nl + 1)?;
++            let residual_scales = w.vec(&crate::compat::cat2(&base, ".residual_scales"), nl + 1)?;
+@@ -767,3 +798,3 @@
+-                let p = format!("{base}.layers.{l}");
+-                let ff1 = ZapFfn::load(w, &format!("{p}.feed_forward1"), dim)?;
+-                let attn = ZapAttn::load(w, &format!("{p}.self_attn"), dim, heads, qd, pd, vd)?;
++                let p = crate::compat::cat_idx(&crate::compat::cat2(&base, ".layers."), l, "");
++                let ff1 = ZapFfn::load(w, &crate::compat::cat2(&p, ".feed_forward1"), dim)?;
++                let attn = ZapAttn::load(w, &crate::compat::cat2(&p, ".self_attn"), dim, heads, qd, pd, vd)?;
+@@ -772,2 +803,2 @@
+-                        Some(ZapConv::load(w, &format!("{p}.conv_module"), dim, kernel)?),
+-                        Some(ZapFfn::load(w, &format!("{p}.feed_forward2"), dim)?),
++                        Some(ZapConv::load(w, &crate::compat::cat2(&p, ".conv_module"), dim, kernel)?),
++                        Some(ZapFfn::load(w, &crate::compat::cat2(&p, ".feed_forward2"), dim)?),
+@@ -778,1 +809,1 @@
+-                let norm = CausalSeqNorm::load(w, &format!("{p}.norm"))?;
++                let norm = CausalSeqNorm::load(w, &crate::compat::cat2(&p, ".norm"))?;
+

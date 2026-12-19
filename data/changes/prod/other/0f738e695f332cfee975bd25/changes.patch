@@ -1,0 +1,39 @@
+diff --git a/README.md b/README.md
+# Patch unavailable; see change.json for status.
+
+diff --git a/benchmark.html b/benchmark.html
+# Patch unavailable; see change.json for status.
+
+diff --git a/src/file.rs b/src/file.rs
+--- 
++++ 
+@@ -22,0 +23,2 @@
++/// Maximum left context frames a subsequent piece may request (4 s).
++const MAX_CTX: usize = (4 * SR / FR) as usize;
+@@ -92,1 +94,3 @@
+-        &self.audio[(f0 - self.base_frame) * FR as usize..(f1 - self.base_frame) * FR as usize]
++        let s = f0.saturating_sub(self.base_frame) * FR as usize;
++        let e = (f1.saturating_sub(self.base_frame) * FR as usize).min(self.audio.len());
++        &self.audio[s.min(e)..e]
+@@ -97,1 +101,3 @@
+-        &self.vf[f0 - self.base_frame..f1 - self.base_frame]
++        let s = f0.saturating_sub(self.base_frame);
++        let e = f1.saturating_sub(self.base_frame).min(self.vf.len());
++        &self.vf[s.min(e)..e]
+@@ -102,4 +108,5 @@
+-        self.vf[f - self.base_frame]
+-    }
+-
+-    /// Drop audio and VAD flags behind the active sliding window (`open0 - ctx`).
++        f.checked_sub(self.base_frame).and_then(|i| self.vf.get(i).copied()).unwrap_or(false)
++    }
++
++    /// Drop audio and VAD flags behind the active sliding window, always keeping at least
++    /// `MAX_CTX` (4 s) before `open0` so a subsequent cut requesting 4 s of left context never underflows.
+@@ -107,1 +114,1 @@
+-        let keep = self.open0.saturating_sub(self.ctx.max(2)).min(self.vad_done / FR as usize);
++        let keep = self.open0.saturating_sub(self.ctx.max(MAX_CTX)).min(self.vad_done / FR as usize);
+@@ -299,1 +306,1 @@
+-            let a = self.open0.saturating_sub(self.ctx);
++            let a = self.open0.saturating_sub(self.ctx).max(self.base_frame);
+

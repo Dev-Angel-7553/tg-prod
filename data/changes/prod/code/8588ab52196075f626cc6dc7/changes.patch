@@ -1,0 +1,109 @@
+diff --git a/Telegram/SourceFiles/boxes/peers/edit_peer_type_box.cpp b/Telegram/SourceFiles/boxes/peers/edit_peer_type_box.cpp
+@@ -198,0 +199,1 @@
++	void continueSubmit(Fn<void(EditPeerTypeData)> done);
+@@ -304,0 +306,33 @@
++	const auto channel = _peer->asBroadcast();
++	if (!channel
++		|| !_dataSavedValue
++		|| _dataSavedValue->privacy != Privacy::HasUsername
++		|| privacy != Privacy::NoUsername
++		|| channel->username().isEmpty()) {
++		continueSubmit(std::move(done));
++		return;
++	}
++	const auto editable = channel->editableUsername();
++	const auto link = channel->session().createInternalLink(
++		editable.isEmpty() ? channel->username() : editable);
++	const auto proceed = crl::guard(this, [=] {
++		continueSubmit(done);
++	});
++	_show->showBox(Ui::MakeConfirmBox({
++		.text = (editable.isEmpty()
++			? tr::lng_manage_peer_make_private_hide_link
++			: tr::lng_manage_peer_make_private_text)(
++				tr::now,
++				lt_link,
++				tr::bold(link),
++				tr::marked),
++		.confirmed = [=](Fn<void()> close) {
++			close();
++			proceed();
++		},
++		.confirmText = tr::lng_continue(),
++		.title = tr::lng_manage_peer_make_private_title(),
++	}));
++}
++
++void Controller::continueSubmit(Fn<void(EditPeerTypeData)> done) {
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -3582,6 +3582,12 @@
+-	auto from = std::lower_bound(begin(_items), end(_items), clip.top() - collapseGapTotal, [this](auto &elem, int top) {
+-		return this->itemTop(elem) + elem->height() <= top;
+-	});
+-	auto to = std::lower_bound(begin(_items), end(_items), clip.top() + clip.height(), [this](auto &elem, int bottom) {
+-		return this->itemTop(elem) < bottom;
+-	});
++	const auto from = std::lower_bound(
++		begin(_items),
++		end(_items),
++		clip.top() - collapseGapTotal,
++		[&](const auto &elem, int top) {
++			return itemTop(elem) + elem->height() <= top;
++		});
++	const auto to = std::lower_bound(
++		begin(_items),
++		end(_items),
++		clip.top() + clip.height(),
++		[&](const auto &elem, int bottom) { return itemTop(elem) < bottom; });
+@@ -3954,1 +3960,7 @@
+-				bar->paint(p, context.st, barY, width, _isChatWide, !barInPlace);
++				bar->paint(
++					p,
++					context.st,
++					barY,
++					width,
++					_isChatWide,
++					!barInPlace);
+@@ -7155,3 +7167,2 @@
+-QString ListWidget::accessibilityChildSubItemDescription(
+-		int row,
+-		int column) const {
++auto ListWidget::accessibilitySubItemAt(int row, int column) const
++-> std::optional<HistoryView::MessageSubItem> {
+@@ -7160,1 +7171,1 @@
+-		return {};
++		return std::nullopt;
+@@ -7164,1 +7175,1 @@
+-		return {};
++		return std::nullopt;
+@@ -7166,1 +7177,15 @@
+-	return HistoryView::MessageSubItemLabel(active[column]);
++	return active[column];
++}
++
++QString ListWidget::accessibilityChildSubItemDescription(
++		int row,
++		int column) const {
++	const auto item = accessibilitySubItemAt(row, column);
++	return item ? HistoryView::MessageSubItemLabel(*item) : QString();
++}
++
++QString ListWidget::accessibilityChildSubItemIdentifier(
++		int row,
++		int column) const {
++	const auto item = accessibilitySubItemAt(row, column);
++	return item ? HistoryView::MessageSubItemIdentifier(*item) : QString();
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_unlock.cpp b/Telegram/SourceFiles/wallet/wallet_unlock.cpp
+@@ -433,0 +434,6 @@
++[[nodiscard]] QString ForgottenPasscodeResultText() {
++	return Core::App().domain().local().hasPasscode()
++		? tr::lng_wallet_passcode_forgot_kept(tr::now)
++		: tr::lng_wallet_passcode_forgot_done(tr::now);
++}
++
+@@ -446,1 +452,1 @@
+-		show->showToast(tr::lng_wallet_passcode_forgot_done(tr::now));
++		show->showToast(ForgottenPasscodeResultText());
+

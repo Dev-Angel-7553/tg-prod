@@ -1,0 +1,1214 @@
+diff --git a/td/telegram/ChatTheme.hpp b/td/telegram/ChatTheme.hpp
+@@ -85,0 +86,3 @@
++  if (type_ == Type::Gift && (!star_gift_.is_valid() || !star_gift_.is_unique())) {
++    parser.set_error("Invalid chat theme gift stored in the database");
++  }
+
+diff --git a/td/telegram/ConfigManager.cpp b/td/telegram/ConfigManager.cpp
+@@ -1110,1 +1110,1 @@
+-      G()->td_db()->get_binlog_pmc()->set("app_config", log_event_store(app_config_).as_slice().str());
++      G()->td_db()->get_binlog_pmc()->set("app_config", log_event_store(app_config_, false).as_slice().str());
+@@ -1147,1 +1147,1 @@
+-  G()->td_db()->get_binlog_pmc()->set("dc_options_update", log_event_store(dc_options).as_slice().str());
++  G()->td_db()->get_binlog_pmc()->set("dc_options_update", log_event_store(dc_options, false).as_slice().str());
+@@ -2069,0 +2070,1 @@
++              gift_craft_probabilities.clear();
+
+diff --git a/td/telegram/DialogParticipantManager.cpp b/td/telegram/DialogParticipantManager.cpp
+@@ -505,2 +504,0 @@
+-  ChatId chat_id_;
+-  UserId user_id_;
+@@ -513,3 +511,1 @@
+-  void send(ChatId chat_id, UserId user_id, tl_object_ptr<telegram_api::InputUser> &&input_user, int32 forward_limit) {
+-    chat_id_ = chat_id;
+-    user_id_ = user_id;
++  void send(ChatId chat_id, tl_object_ptr<telegram_api::InputUser> &&input_user, int32 forward_limit) {
+@@ -543,2 +538,0 @@
+-  ChatId chat_id_;
+-  UserId user_id_;
+@@ -550,4 +544,1 @@
+-  void send(ChatId chat_id, UserId user_id, tl_object_ptr<telegram_api::InputUser> &&input_user,
+-            bool is_administrator) {
+-    chat_id_ = chat_id;
+-    user_id_ = user_id;
++  void send(ChatId chat_id, tl_object_ptr<telegram_api::InputUser> &&input_user, bool is_administrator) {
+@@ -659,1 +649,0 @@
+-  vector<UserId> user_ids_;
+@@ -666,2 +656,1 @@
+-  void send(ChannelId channel_id, vector<UserId> user_ids,
+-            vector<tl_object_ptr<telegram_api::InputUser>> &&input_users) {
++  void send(ChannelId channel_id, vector<tl_object_ptr<telegram_api::InputUser>> &&input_users) {
+@@ -669,1 +657,0 @@
+-    user_ids_ = std::move(user_ids);
+@@ -855,0 +844,1 @@
++  DialogId dialog_id_;
+@@ -861,0 +851,1 @@
++    dialog_id_ = dialog_id;
+@@ -884,0 +875,1 @@
++    td_->dialog_manager_->on_get_dialog_error(dialog_id_, status, "EditChatParticipantRankQuery");
+@@ -912,1 +903,1 @@
+-    promise_.set_error(500, "Server doesn't returned error");
++    promise_.set_error(500, "Server didn't return an error");
+@@ -923,1 +913,0 @@
+-  UserId user_id_;
+@@ -932,1 +921,0 @@
+-    user_id_ = user_id;
+@@ -1361,3 +1350,1 @@
+-  if (limit <= 0) {
+-    return promise.set_error(400, "Parameter limit must be positive");
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
+@@ -1378,0 +1366,6 @@
++  if (result != nullptr && !url.empty()) {
++    return promise.set_error(400, "Result must be empty if URL is specified");
++  }
++  if (result == nullptr && url.empty()) {
++    return promise.set_error(400, "Result or URL must be specified");
++  }
+@@ -1432,0 +1426,14 @@
++const DialogAdministrator *DialogParticipantManager::get_dialog_administrator(DialogId dialog_id,
++                                                                              UserId user_id) const {
++  auto it = dialog_administrators_.find(dialog_id);
++  if (it == dialog_administrators_.end()) {
++    return nullptr;
++  }
++  for (const auto &administrator : it->second) {
++    if (administrator.get_user_id() == user_id) {
++      return &administrator;
++    }
++  }
++  return nullptr;
++}
++
+@@ -1433,0 +1441,1 @@
++                                                                            const string &old_rank,
+@@ -1434,0 +1443,4 @@
++  if (G()->close_flag()) {
++    return;
++  }
++
+@@ -1442,1 +1454,1 @@
+-      if (administrator.get_rank() != new_rank) {
++      if (administrator.get_rank() == old_rank && old_rank != new_rank) {
+@@ -1578,1 +1590,1 @@
+-                                          log_event_store(it->second).as_slice().str(), Auto());
++                                          log_event_store(it->second, true).as_slice().str(), Auto());
+@@ -2007,3 +2019,1 @@
+-  if (limit < 0) {
+-    return promise.set_error(400, "Parameter limit must be non-negative");
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, true));
+@@ -2058,6 +2068,1 @@
+-  if (limit <= 0) {
+-    return promise.set_error(400, "Parameter limit must be positive");
+-  }
+-  if (limit > MAX_GET_CHANNEL_PARTICIPANTS) {
+-    limit = MAX_GET_CHANNEL_PARTICIPANTS;
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_CHANNEL_PARTICIPANTS, true));
+@@ -2250,3 +2255,1 @@
+-  if (limit < 0) {
+-    return promise.set_error(400, "Parameter limit must be non-negative");
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, true));
+@@ -2396,2 +2399,22 @@
+-    case DialogType::Channel:
+-      speculative_update_dialog_administrator_rank(dialog_id, user_id, rank);
++    case DialogType::Channel: {
++      if (td_->dialog_manager_->is_broadcast_channel(dialog_id)) {
++        return promise.set_error(400, "Chat member tag can't be changed in channels");
++      }
++      if (user_id != td_->user_manager_->get_my_id() &&
++          !td_->dialog_manager_->get_dialog_permissions(dialog_id).can_manage_ranks()) {
++        return promise.set_error(400, "Not enough rights to change tags of other members");
++      }
++      rank = strip_empty_characters(std::move(rank), 16);
++      const auto *administrator = get_dialog_administrator(dialog_id, user_id);
++      if (administrator != nullptr && administrator->get_rank() != rank) {
++        auto old_rank = administrator->get_rank();
++        speculative_update_dialog_administrator_rank(dialog_id, user_id, old_rank, rank);
++        promise = PromiseCreator::lambda([actor_id = actor_id(this), dialog_id, user_id, old_rank, rank,
++                                          promise = std::move(promise)](Result<Unit> result) mutable {
++          if (result.is_error()) {
++            send_closure(actor_id, &DialogParticipantManager::speculative_update_dialog_administrator_rank, dialog_id,
++                         user_id, rank, old_rank);
++          }
++          promise.set_result(std::move(result));
++        });
++      }
+@@ -2399,0 +2423,1 @@
++    }
+@@ -2517,1 +2541,1 @@
+-      ->send(chat_id, user_id, std::move(input_user), forward_limit);
++      ->send(chat_id, std::move(input_user), forward_limit);
+@@ -2599,1 +2623,1 @@
+-      ->send(chat_id, user_id, std::move(input_user), is_administrator);
++      ->send(chat_id, std::move(input_user), is_administrator);
+@@ -2758,5 +2782,13 @@
+-                     promise.set_error(result.move_as_error());
+-                   } else if (result.ok()->get_id() != td_api::chatJoinResultSuccess::ID) {
+-                     promise.set_error(400, "INVITE_REQUEST_SENT");
+-                   } else {
+-                     promise.set_value(MissingInvitees().get_failed_to_add_members_object(nullptr));
++                     return promise.set_error(result.move_as_error());
++                   }
++                   switch (result.ok()->get_id()) {
++                     case td_api::chatJoinResultSuccess::ID:
++                       return promise.set_value(MissingInvitees().get_failed_to_add_members_object(nullptr));
++                     case td_api::chatJoinResultRequestSent::ID:
++                       return promise.set_error(400, "INVITE_REQUEST_SENT");
++                     case td_api::chatJoinResultGuardBotApprovalRequired::ID:
++                       return promise.set_error(400, "Guard bot approval is required; use joinChat instead");
++                     case td_api::chatJoinResultDeclined::ID:
++                       return promise.set_error(400, "INVITE_REQUEST_DECLINED");
++                     default:
++                       UNREACHABLE();
+@@ -2778,1 +2810,1 @@
+-  td_->create_handler<InviteToChannelQuery>(std::move(promise))->send(channel_id, {user_id}, std::move(input_users));
++  td_->create_handler<InviteToChannelQuery>(std::move(promise))->send(channel_id, std::move(input_users));
+@@ -2803,0 +2836,6 @@
++  bool is_joined = result.is_ok() && result.ok()->get_id() == telegram_api::messages_chatInviteJoinResultOk::ID;
++  if (!is_joined && was_speculatively_updated) {
++    // the chat wasn't joined, for example, because approval of the guard bot is required
++    speculative_add_channel_user(channel_id, td_->user_manager_->get_my_id(), old_status, new_status);
++  }
++
+@@ -2827,3 +2864,0 @@
+-    if (was_speculatively_updated) {
+-      speculative_add_channel_user(channel_id, td_->user_manager_->get_my_id(), old_status, new_status);
+-    }
+@@ -2871,1 +2906,1 @@
+-  td_->create_handler<InviteToChannelQuery>(std::move(promise))->send(channel_id, user_ids, std::move(input_users));
++  td_->create_handler<InviteToChannelQuery>(std::move(promise))->send(channel_id, std::move(input_users));
+
+diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
+@@ -1554,1 +1553,0 @@
+-  string file_reference_;
+@@ -1571,1 +1570,1 @@
+-    file_reference_ = FileManager::extract_file_reference(input_media);
++    CHECK(FileManager::extract_file_reference(input_media).empty());
+@@ -3782,1 +3781,1 @@
+-  BufferSlice value_buffer{storer_calc_length.get_length()};
++  BufferSlice value_buffer{storer_calc_length.get_length() + sizeof(uint32)};
+@@ -3786,0 +3786,1 @@
++  add_log_event_checksum(value);
+@@ -4130,1 +4130,1 @@
+-  if (d == nullptr) {
++  if (d == nullptr || d->deleted_ephemeral_message_ids.count(message_info.ephemeral_message_id) != 0) {
+@@ -4171,1 +4171,1 @@
+-    if (!td::contains(new_file_ids, file_id)) {
++    if (!td::contains(new_file_ids, file_id) && need_delete_file({d->dialog_id, m->message_id}, file_id)) {
+@@ -4922,0 +4923,4 @@
++  if (has_reactions && reactions == nullptr && m->reactions != nullptr && m->reactions->has_pending_paid_reactions()) {
++    // keep pending paid reactions
++    reactions = make_unique<MessageReactions>();
++  }
+@@ -5689,0 +5694,1 @@
++      // public_data and chat_data are skipped only if they are empty, so the update always contains the full state
+@@ -6248,0 +6254,3 @@
++    if (m->reactions->has_pending_paid_reactions()) {
++      m->reactions->drop_pending_paid_reactions(td_);
++    }
+@@ -8000,9 +8007,0 @@
+-bool MessagesManager::can_add_message_poll_option(DialogId dialog_id, const Message *m) const {
+-  if (td_->auth_manager_->is_bot() || m == nullptr || !m->message_id.is_server() || m->ephemeral_message != nullptr ||
+-      m->content->get_type() != MessageContentType::Poll || is_message_forward(m) ||
+-      !td_->dialog_manager_->have_input_peer(dialog_id, false, AccessRights::Read)) {
+-    return false;
+-  }
+-  return get_message_content_poll_can_add_option(td_, m->content.get());
+-}
+-
+@@ -8635,1 +8633,0 @@
+-  bool allow_error = d->messages.empty();
+@@ -8650,1 +8648,1 @@
+-                                                               revoke, allow_error, 0, std::move(promise));
++                                                               revoke, 0, std::move(promise));
+@@ -8816,1 +8814,1 @@
+-      read_history_inbox(d, max_message_id, -1, "delete_all_dialog_messages 1");
++      read_history_inbox(d, max_message_id, -1, "clear_dialog_message_list 1");
+@@ -8819,1 +8817,1 @@
+-      set_dialog_last_read_inbox_message_id(d, MessageId::min(), 0, 0, true, "delete_all_dialog_messages 2");
++      set_dialog_last_read_inbox_message_id(d, MessageId::min(), 0, 0, true, "clear_dialog_message_list 2");
+@@ -8851,2 +8849,2 @@
+-  set_dialog_first_database_message_id(d, MessageId(), "delete_all_dialog_messages 4");
+-  set_dialog_last_database_message_id(d, MessageId(), "delete_all_dialog_messages 5");
++  set_dialog_first_database_message_id(d, MessageId(), "clear_dialog_message_list 4");
++  set_dialog_last_database_message_id(d, MessageId(), "clear_dialog_message_list 5");
+@@ -8854,1 +8852,1 @@
+-                                     "delete_all_dialog_messages 6");
++                                     "clear_dialog_message_list 6");
+@@ -8859,2 +8857,2 @@
+-    set_dialog_last_message_id(d, MessageId(), "delete_all_dialog_messages 7");
+-    send_update_chat_last_message(d, "delete_all_dialog_messages 8");
++    set_dialog_last_message_id(d, MessageId(), "clear_dialog_message_list 7");
++    send_update_chat_last_message(d, "clear_dialog_message_list 8");
+@@ -8863,1 +8861,1 @@
+-    set_dialog_order(d, DEFAULT_ORDER, true, false, "delete_all_dialog_messages 9");
++    set_dialog_order(d, DEFAULT_ORDER, true, false, "clear_dialog_message_list 9");
+@@ -8865,1 +8863,1 @@
+-    update_dialog_pos(d, "delete_all_dialog_messages 10");
++    update_dialog_pos(d, "clear_dialog_message_list 10");
+@@ -9420,49 +9417,0 @@
+-void MessagesManager::read_news_feed_dialogs(DialogFilterId dialog_filter_id, int32 max_date, DialogId max_dialog_id,
+-                                             MessageId max_message_id) {
+-  if (td_->auth_manager_->is_bot()) {
+-    return;
+-  }
+-
+-  for (auto channel_id : td_->chat_manager_->get_joined_broadcast_channel_ids()) {
+-    DialogId dialog_id(channel_id);
+-    auto *d = get_dialog(dialog_id);
+-    if (d == nullptr) {
+-      continue;
+-    }
+-    if (dialog_filter_id.is_valid()) {
+-      DialogFilterDialogInfo dialog_info;
+-      dialog_info.dialog_id_ = dialog_id;
+-      dialog_info.folder_id_ = d->folder_id;
+-      dialog_info.is_muted_ = is_dialog_muted(d);
+-      if (!td_->dialog_filter_manager_->need_dialog_in_news_feed(dialog_filter_id, dialog_info)) {
+-        continue;
+-      }
+-    }
+-    if (d->last_read_inbox_message_id >= d->last_new_message_id) {
+-      continue;
+-    }
+-
+-    bool is_max_dialog = dialog_id == max_dialog_id;
+-    auto read_max_date = dialog_id.get() <= max_dialog_id.get() ? max_date : max_date - 1;
+-    MessageId read_message_id;
+-    const auto *last_message = get_message(d, d->last_message_id);
+-    if (last_message != nullptr && last_message->date <= read_max_date) {
+-      read_message_id = d->last_new_message_id;
+-    } else {
+-      read_message_id = d->ordered_messages.find_message_by_date(read_max_date, get_get_message_date(d));
+-      if (read_message_id.is_valid() && !(is_max_dialog && read_message_id >= max_message_id)) {
+-        auto it = d->ordered_messages.get_const_iterator(read_message_id);
+-        CHECK(*it != nullptr);
+-        read_message_id = (*it)->have_next() ? read_message_id.get_prev_server_message_id() : MessageId();
+-      }
+-    }
+-    if (is_max_dialog && read_message_id > max_message_id) {
+-      // messages sent at the same date after the specified message must not be read
+-      read_message_id = max_message_id;
+-    }
+-    if (read_message_id > d->last_read_inbox_message_id) {
+-      read_history_inbox(d, read_message_id, -1, "read_news_feed_dialogs");
+-    }
+-  }
+-}
+-
+@@ -10570,1 +10518,0 @@
+-  last_channel_pts_jump_warning_time_ = start_time_ - 3600;
+@@ -11893,3 +11841,9 @@
+-  MessageId old_message_id = is_ephemeral
+-                                 ? update_ephemeral_message_ids_[{dialog_id, new_message->ephemeral_message_id}]
+-                                 : update_message_ids_.get(dialog_id, message_id);
++  MessageId old_message_id;
++  if (is_ephemeral) {
++    auto it = update_ephemeral_message_ids_.find({dialog_id, new_message->ephemeral_message_id});
++    if (it != update_ephemeral_message_ids_.end()) {
++      old_message_id = it->second;
++    }
++  } else {
++    old_message_id = update_message_ids_.get(dialog_id, message_id);
++  }
+@@ -11941,0 +11896,1 @@
++    is_sent_message_being_deleted_ = true;
+@@ -11942,0 +11898,1 @@
++    is_sent_message_being_deleted_ = false;
+@@ -13220,1 +13176,2 @@
+-         (m->media_album_id != d->last_media_album_id || m->media_album_id == 0);
++         (m->media_album_id != d->last_media_album_id || m->media_album_id == 0) &&
++         (m->reactions == nullptr || !m->reactions->has_pending_paid_reactions());
+@@ -13716,0 +13674,4 @@
++  if (m->reactions != nullptr && m->reactions->has_pending_paid_reactions()) {
++    m->reactions->drop_pending_paid_reactions(td_);
++  }
++
+@@ -13980,2 +13941,3 @@
+-  if (limit <= 0) {
+-    promise.set_error(400, "Parameter limit must be positive");
++  auto limit_status = check_limit(limit, false);
++  if (limit_status.is_error()) {
++    promise.set_error(std::move(limit_status));
+@@ -14395,3 +14357,1 @@
+-  if (limit <= 0) {
+-    return promise.set_error(400, "Parameter limit must be positive");
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
+@@ -15124,1 +15084,1 @@
+-    return Status::Error(400, "Chat is empty or have unknown number of members");
++    return Status::Error(400, "Chat is empty or has unknown number of members");
+@@ -15698,1 +15658,1 @@
+-    return Status::Error(400, "Message isn't a poll");
++    return Status::Error(400, "Message is not a poll");
+@@ -17497,8 +17456,0 @@
+-unique_ptr<DraftMessage> MessagesManager::get_dialog_draft_message(DialogId dialog_id) const {
+-  const Dialog *d = get_dialog(dialog_id);
+-  if (d == nullptr) {
+-    return nullptr;
+-  }
+-  return DraftMessage::clone(td_, d->draft_message, dialog_id);
+-}
+-
+@@ -17665,2 +17617,3 @@
+-  if (limit <= 0) {
+-    promise.set_error(400, "Parameter limit must be positive");
++  auto limit_status = check_limit(limit, false, MAX_GET_HISTORY, true);
++  if (limit_status.is_error()) {
++    promise.set_error(std::move(limit_status));
+@@ -17669,3 +17621,0 @@
+-  if (limit > MAX_GET_HISTORY) {
+-    limit = MAX_GET_HISTORY;
+-  }
+@@ -18082,2 +18032,3 @@
+-  if (limit <= 0) {
+-    promise.set_error(400, "Parameter limit must be positive");
++  auto limit_status = check_limit(limit, false, MAX_GET_HISTORY, true);
++  if (limit_status.is_error()) {
++    promise.set_error(std::move(limit_status));
+@@ -18086,3 +18036,0 @@
+-  if (limit > MAX_GET_HISTORY) {
+-    limit = MAX_GET_HISTORY;
+-  }
+@@ -18380,2 +18328,3 @@
+-  if (limit <= 0) {
+-    promise.set_error(400, "Parameter limit must be positive");
++  auto limit_status = check_limit(limit, false, MAX_SEARCH_MESSAGES, true);
++  if (limit_status.is_error()) {
++    promise.set_error(std::move(limit_status));
+@@ -18384,3 +18332,0 @@
+-  if (limit > MAX_SEARCH_MESSAGES) {
+-    limit = MAX_SEARCH_MESSAGES;
+-  }
+@@ -18533,1 +18479,2 @@
+-        promise.set_error(500, "Message search is not supported in secret chats");
++        found_dialog_messages_.erase(random_id);
++        promise.set_error(400, "Message search is not supported in secret chats");
+@@ -18682,1 +18629,1 @@
+-                                        log_event_store(active_live_location_message_full_ids_).as_slice().str(),
++                                        log_event_store(active_live_location_message_full_ids_, true).as_slice().str(),
+@@ -19053,6 +19000,1 @@
+-  if (limit <= 0) {
+-    return promise.set_error(400, "Limit must be positive");
+-  }
+-  if (limit > MAX_SEARCH_MESSAGES) {
+-    limit = MAX_SEARCH_MESSAGES;
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_SEARCH_MESSAGES, true));
+@@ -21310,0 +21253,11 @@
++  if (!is_sent_message_being_deleted_) {
++    // the message wasn't sent; return the reserved funds
++    if (m->paid_message_star_count > 0) {
++      td_->star_manager_->add_pending_owned_star_count(m->paid_message_star_count, false);
++    }
++    auto stake_ton_count = get_message_content_stake_ton_count(m->content.get());
++    if (stake_ton_count > 0 && !m->is_quick_reply_message) {
++      td_->star_manager_->add_pending_owned_ton_count(stake_ton_count, false);
++    }
++  }
++
+@@ -23405,1 +23358,1 @@
+-    // saved_peer_id must be passed only in administered monororums
++    // saved_peer_id must be passed only in administered monoforums
+@@ -25110,0 +25064,1 @@
++  // returns 0 if no message about the transfer is sent
+@@ -25112,1 +25066,1 @@
+-    return Random::secure_int64();
++    return 0;
+@@ -25119,1 +25073,1 @@
+-    return Random::secure_int64();
++    return 0;
+@@ -25155,1 +25109,1 @@
+-      return Status::Error(400, "Message is not failed to send");
++      return Status::Error(400, "Message has not failed to be sent");
+@@ -27871,0 +27826,1 @@
++  is_sent_message_being_deleted_ = true;
+@@ -27872,0 +27828,1 @@
++  is_sent_message_being_deleted_ = false;
+@@ -28278,7 +28233,0 @@
+-  if (message->paid_message_star_count > 0) {
+-    td_->star_manager_->add_pending_owned_star_count(message->paid_message_star_count, false);
+-  }
+-  auto stake_ton_count = get_message_content_stake_ton_count(message->content.get());
+-  if (stake_ton_count > 0 && !message->is_quick_reply_message) {
+-    td_->star_manager_->add_pending_owned_ton_count(stake_ton_count, false);
+-  }
+@@ -28779,1 +28728,1 @@
+-    LOG(ERROR) << "Receive marking as unread of invalid " << dialog_id;
++    LOG(ERROR) << "Receive is_translatable for invalid " << dialog_id;
+@@ -28833,1 +28782,1 @@
+-    LOG(ERROR) << "Receive pinned message in invalid " << dialog_id;
++    LOG(ERROR) << "Receive is_blocked for invalid " << dialog_id;
+@@ -31433,1 +31382,8 @@
+-        fix_formatted_text(text->text, text->entities, true, false, true, true, false, false).ensure();
++        auto status = fix_formatted_text(text->text, text->entities, true, false, true, true, false, false);
++        if (status.is_error()) {
++          LOG(ERROR) << "Receive invalid text of " << message_id << " in " << dialog_id << " from database: " << status;
++          text->entities.clear();
++          if (fix_formatted_text(text->text, text->entities, true, false, true, true, false, false).is_error()) {
++            text->text.clear();
++          }
++        }
+@@ -31918,1 +31874,1 @@
+-    G()->td_db()->get_message_db_async()->add_scheduled_message({d->dialog_id, message_id}, log_event_store(*m),
++    G()->td_db()->get_message_db_async()->add_scheduled_message({d->dialog_id, message_id}, log_event_store(*m, true),
+@@ -31964,5 +31920,5 @@
+-  G()->td_db()->get_message_db_async()->add_message({d->dialog_id, message_id}, unique_message_id,
+-                                                    get_message_sender(m), random_id, ttl_expires_at,
+-                                                    get_message_index_mask(d->dialog_id, m), search_id, text,
+-                                                    m->notification_id, m->top_thread_message_id, log_event_store(*m),
+-                                                    Auto());  // TODO Promise
++  G()->td_db()->get_message_db_async()->add_message(
++      {d->dialog_id, message_id}, unique_message_id, get_message_sender(m), random_id, ttl_expires_at,
++      get_message_index_mask(d->dialog_id, m), search_id, text, m->notification_id, m->top_thread_message_id,
++      log_event_store(*m, true),
++      Auto());  // TODO Promise
+@@ -36691,2 +36647,6 @@
+-  promise.set_value(get_message_content_upgrade_gift_result_object(m->content.get(), td_,
+-                                                                   message_full_id.get_dialog_id(), m->message_id));
++  auto result = get_message_content_upgrade_gift_result_object(m->content.get(), td_, message_full_id.get_dialog_id(),
++                                                               m->message_id);
++  if (result == nullptr) {
++    return promise.set_error(500, "Gift not found");
++  }
++  promise.set_value(std::move(result));
+@@ -36701,1 +36661,5 @@
+-  promise.set_value(get_message_content_craft_gift_result_object(m->content.get(), td_, m->message_id));
++  auto result = get_message_content_craft_gift_result_object(m->content.get(), td_, m->message_id);
++  if (result == nullptr) {
++    return promise.set_error(500, "Gift not found");
++  }
++  promise.set_value(std::move(result));
+
+diff --git a/td/telegram/PaidReactionType.h b/td/telegram/PaidReactionType.h
+@@ -22,1 +22,1 @@
+-  enum class Type : int32 { Regular, Anonymous, Dialog };
++  enum class Type : int32 { Regular, Anonymous, Dialog, Size };
+@@ -33,1 +33,1 @@
+-  PaidReactionType(Td *td, const telegram_api::object_ptr<telegram_api::PaidReactionPrivacy> &reaction);
++  PaidReactionType(Td *td, const telegram_api::object_ptr<telegram_api::PaidReactionPrivacy> &type);
+
+diff --git a/td/telegram/ProfileShareTheme.hpp b/td/telegram/ProfileShareTheme.hpp
+@@ -100,0 +101,3 @@
++  if (type_ == Type::Gift && (!star_gift_.is_valid() || !star_gift_.is_unique())) {
++    parser.set_error("Invalid profile share theme gift stored in the database");
++  }
+
+diff --git a/td/telegram/QuickReplyManager.cpp b/td/telegram/QuickReplyManager.cpp
+@@ -430,1 +430,1 @@
+-    LOG(INFO) << "Receive result for SendMultiMedia for " << random_ids_ << ": " << to_string(ptr);
++    LOG(INFO) << "Receive result for SendQuickReplyMultiMediaQuery for " << random_ids_ << ": " << to_string(ptr);
+@@ -565,0 +566,2 @@
++    } else if (m->media_album_id != 0) {
++      manager_->on_upload_album_message_finished(m->media_album_id, m->shortcut_id, m->message_id, std::move(error));
+@@ -1018,1 +1020,2 @@
+-         is_editable_message_content(m->content->get_type()) && m->content->get_type() != MessageContentType::Game;
++         is_editable_message_content(m->content->get_type()) && m->content->get_type() != MessageContentType::Game &&
++         m->content->get_type() != MessageContentType::Widget;
+@@ -1896,4 +1899,1 @@
+-        auto stake_ton_count = get_message_content_stake_ton_count((*it)->content.get());
+-        if (stake_ton_count > 0) {
+-          td_->star_manager_->add_pending_owned_ton_count(stake_ton_count, false);
+-        }
++        return_message_reserved_funds(it->get());
+@@ -2226,1 +2226,1 @@
+-      return Status::Error(400, "Message is not failed to send");
++      return Status::Error(400, "Message has not failed to be sent");
+@@ -2290,0 +2291,1 @@
++    reserve_message_funds(m);
+@@ -2684,1 +2685,1 @@
+-        LOG(ERROR) << "Receive " << to_string(messages_ptr);
++        LOG(ERROR) << "Receive " << to_string(messages);
+@@ -3096,1 +3097,1 @@
+-          bool is_deleted = true;
++          unique_ptr<QuickReplyMessage> *new_message_ptr = nullptr;
+@@ -3099,4 +3100,1 @@
+-              update_quick_reply_message(old_message, std::move(new_message));
+-              new_message = std::move(old_message);
+-              old_message_ids.insert(new_message->message_id);
+-              is_deleted = false;
++              new_message_ptr = &new_message;
+@@ -3106,1 +3104,1 @@
+-          if (is_deleted) {
++          if (new_message_ptr == nullptr) {
+@@ -3107,0 +3106,4 @@
++          } else {
++            update_quick_reply_message(old_message, std::move(*new_message_ptr));
++            *new_message_ptr = std::move(old_message);
++            old_message_ids.insert((*new_message_ptr)->message_id);
+@@ -3134,1 +3136,1 @@
+-                                      log_event_store(shortcuts_).as_slice().str());
++                                      log_event_store(shortcuts_, false).as_slice().str());
+@@ -3279,0 +3282,4 @@
++  if (m->message_id.is_yet_unsent()) {
++    // the message is deleted before it was sent
++    return_message_reserved_funds(m);
++  }
+@@ -3320,4 +3326,15 @@
+-    auto stake_ton_count = get_message_content_stake_ton_count(m->content.get());
+-    if (stake_ton_count > 0) {
+-      td_->star_manager_->add_pending_owned_ton_count(-stake_ton_count, false);
+-    }
++    reserve_message_funds(m);
++  }
++}
++
++void QuickReplyManager::reserve_message_funds(const QuickReplyMessage *m) {
++  auto stake_ton_count = get_message_content_stake_ton_count(m->content.get());
++  if (stake_ton_count > 0) {
++    td_->star_manager_->add_pending_owned_ton_count(-stake_ton_count, false);
++  }
++}
++
++void QuickReplyManager::return_message_reserved_funds(const QuickReplyMessage *m) {
++  auto stake_ton_count = get_message_content_stake_ton_count(m->content.get());
++  if (stake_ton_count > 0) {
++    td_->star_manager_->add_pending_owned_ton_count(stake_ton_count, false);
+
+diff --git a/td/telegram/QuickReplyManager.h b/td/telegram/QuickReplyManager.h
+@@ -414,0 +415,4 @@
++  void reserve_message_funds(const QuickReplyMessage *m);
++
++  void return_message_reserved_funds(const QuickReplyMessage *m);
++
+
+diff --git a/td/telegram/Requests.cpp b/td/telegram/Requests.cpp
+@@ -197,0 +198,1 @@
++#include "td/utils/utf8.h"
+@@ -2223,0 +2225,2 @@
++    td_->theme_manager_->get_current_state(updates);
++
+@@ -2263,0 +2267,2 @@
++    td_->star_gift_manager_->get_current_state(updates);
++
+@@ -2275,0 +2281,4 @@
++    if (!td_->auth_manager_->is_bot()) {
++      td_->download_manager_->get_current_state(updates);
++    }
++
+@@ -3043,1 +3052,1 @@
+-  auto file_type = request.file_type_ == nullptr ? FileType::Temp : get_file_type(*request.file_type_);
++  auto file_type = request.file_type_ == nullptr ? FileType::Temp : get_file_type(*request.file_type_, false);
+@@ -3097,1 +3106,1 @@
+-    file_types.push_back(get_file_type(*file_type));
++    file_types.push_back(get_file_type(*file_type, false));
+@@ -3157,1 +3166,1 @@
+-        entry.file_type = get_file_type(*file_entry->file_type_);
++        entry.file_type = get_file_type(*file_entry->file_type_, true);
+@@ -3787,1 +3796,2 @@
+-void Requests::on_request(uint64 id, const td_api::getInternalLinkType &request) {
++void Requests::on_request(uint64 id, td_api::getInternalLinkType &request) {
++  CLEAN_INPUT_STRING(request.link_);
+@@ -4419,3 +4429,3 @@
+-  td_->message_query_manager_->delete_ephemeral_message_on_server(
+-      DialogId(request.chat_id_), DialogId(UserId(request.receiver_user_id_)),
+-      EphemeralMessageId(request.ephemeral_message_id_), 0, std::move(promise));
++  td_->message_query_manager_->delete_ephemeral_message(DialogId(request.chat_id_), UserId(request.receiver_user_id_),
++                                                        EphemeralMessageId(request.ephemeral_message_id_),
++                                                        std::move(promise));
+@@ -5423,0 +5434,5 @@
++  for (const auto &library_version : request.protocol_->library_versions_) {
++    if (!check_utf8(library_version)) {
++      return send_error_raw(id, 400, "Strings must be encoded in UTF-8");
++    }
++  }
+@@ -5441,0 +5457,5 @@
++  for (const auto &library_version : request.protocol_->library_versions_) {
++    if (!check_utf8(library_version)) {
++      return send_error_raw(id, 400, "Strings must be encoded in UTF-8");
++    }
++  }
+@@ -6836,1 +6856,1 @@
+-  auto file_type = request.file_type_ == nullptr ? FileType::Temp : get_file_type(*request.file_type_);
++  auto file_type = request.file_type_ == nullptr ? FileType::Temp : get_file_type(*request.file_type_, false);
+@@ -7466,0 +7487,3 @@
++  if (request.opening_hours_ != nullptr) {
++    CLEAN_INPUT_STRING(request.opening_hours_->time_zone_id_);
++  }
+@@ -7487,0 +7511,4 @@
++  if (request.start_page_ != nullptr) {
++    CLEAN_INPUT_STRING(request.start_page_->title_);
++    CLEAN_INPUT_STRING(request.start_page_->message_);
++  }
+@@ -7781,3 +7808,6 @@
+-  td_->dialog_participant_manager_->get_channel_participants(
+-      channel_id, ChannelParticipantFilter(td_, DialogId(channel_id), request.filter_), string(), request.offset_,
+-      request.limit_, -1, std::move(query_promise));
++  ChannelParticipantFilter filter(td_, DialogId(channel_id), request.filter_);
++  if (!filter.is_query_valid()) {
++    return query_promise.set_error(400, "Strings must be encoded in UTF-8");
++  }
++  td_->dialog_participant_manager_->get_channel_participants(channel_id, std::move(filter), string(), request.offset_,
++                                                             request.limit_, -1, std::move(query_promise));
+@@ -10394,0 +10425,3 @@
++  for (auto &str : request.x_) {
++    CLEAN_INPUT_STRING(str);
++  }
+@@ -10398,0 +10432,5 @@
++  for (auto &str : request.x_) {
++    if (str != nullptr) {
++      CLEAN_INPUT_STRING(str->value_);
++    }
++  }
+
+diff --git a/td/telegram/SecretChatsManager.cpp b/td/telegram/SecretChatsManager.cpp
+@@ -190,0 +191,11 @@
++  if (update->chat_->get_id() == telegram_api::encryptedChatRequested::ID) {
++    // the chat could have been closed and its state erased while the update was delayed,
++    // so the request must be checked right before it is applied
++    SecretChatId secret_chat_id(static_cast<const telegram_api::encryptedChatRequested *>(update->chat_.get())->id_);
++    auto *user_manager = G()->td().get_actor_unsafe()->user_manager_.get();
++    if (user_manager->have_secret_chat_force(secret_chat_id, "do_update_chat") &&
++        user_manager->get_secret_chat_state(secret_chat_id) == SecretChatState::Closed) {
++      LOG(ERROR) << "Ignore request for already closed " << secret_chat_id;
++      return;
++    }
++  }
+
+diff --git a/td/telegram/StarGiftId.cpp b/td/telegram/StarGiftId.cpp
+@@ -18,0 +19,1 @@
++#include "td/utils/utf8.h"
+@@ -55,0 +57,3 @@
++    if (!check_utf8(star_gift_id)) {
++      return;
++    }
+
+diff --git a/td/telegram/StarGiftManager.cpp b/td/telegram/StarGiftManager.cpp
+@@ -23,0 +24,1 @@
++#include "td/telegram/misc.h"
+@@ -381,0 +383,1 @@
++        // only the difference with the previous bid is paid
+@@ -383,1 +385,1 @@
+-            ->send(std::move(send_input_invoice_), payment_form->form_id_, star_count_);
++            ->send(std::move(send_input_invoice_), payment_form->form_id_, star_count_ - old_star_count_);
+@@ -564,1 +565,0 @@
+-  bool is_saved_;
+@@ -572,1 +572,0 @@
+-    is_saved_ = is_saved;
+@@ -2078,1 +2077,0 @@
+-    LOG(ERROR) << to_string(probabilities);
+@@ -2840,2 +2839,1 @@
+-  if (!new_state.is_not_modified() && new_state.get_version() >= info.state_.get_version() &&
+-      new_state != info.state_) {
++  if (!new_state.is_not_modified() && new_state.get_order() >= info.state_.get_order() && new_state != info.state_) {
+@@ -2858,0 +2857,6 @@
++  bool is_gift_id_known = false;
++  int64 gift_id = 0;
++  if (input_auction->get_id() == telegram_api::inputStarGiftAuction::ID) {
++    is_gift_id_known = true;
++    gift_id = static_cast<const telegram_api::inputStarGiftAuction *>(input_auction.get())->gift_id_;
++  }
+@@ -2860,1 +2864,1 @@
+-      [actor_id = actor_id(this), promise = std::move(promise)](
++      [actor_id = actor_id(this), is_gift_id_known, gift_id, promise = std::move(promise)](
+@@ -2862,1 +2866,2 @@
+-        send_closure(actor_id, &StarGiftManager::on_get_auction_state, std::move(r_state), std::move(promise));
++        send_closure(actor_id, &StarGiftManager::on_get_auction_state, is_gift_id_known, gift_id, std::move(r_state),
++                     std::move(promise));
+@@ -2867,0 +2873,1 @@
++    bool is_gift_id_known, int64 expected_gift_id,
+@@ -2884,0 +2891,4 @@
++  if (is_gift_id_known && gift_id != expected_gift_id) {
++    LOG(ERROR) << "Receive auction state for gift " << gift_id << " instead of " << expected_gift_id;
++    return promise.set_error(500, "Receive invalid response");
++  }
+@@ -2906,1 +2916,1 @@
+-  if (new_state.get_version() <= info.state_.get_version() || new_state == info.state_) {
++  if (new_state.get_order() <= info.state_.get_order() || new_state == info.state_) {
+@@ -2988,0 +2999,2 @@
++      } else if (!active_gift_auctions_.empty()) {
++        schedule_active_gift_auctions_reload();
+@@ -3039,0 +3052,5 @@
++td_api::object_ptr<td_api::updateActiveGiftAuctions> StarGiftManager::get_update_active_gift_auctions_object() const {
++  return td_api::make_object<td_api::updateActiveGiftAuctions>(transform(
++      active_gift_auctions_, [this](const AuctionInfo &info) { return get_gift_auction_state_object(info); }));
++}
++
+@@ -3047,4 +3064,11 @@
+-  send_closure(
+-      G()->td(), &Td::send_update,
+-      td_api::make_object<td_api::updateActiveGiftAuctions>(transform(
+-          active_gift_auctions_, [this](const AuctionInfo &info) { return get_gift_auction_state_object(info); })));
++  send_closure(G()->td(), &Td::send_update, get_update_active_gift_auctions_object());
++}
++
++void StarGiftManager::get_current_state(vector<td_api::object_ptr<td_api::Update>> &updates) const {
++  if (!td_->auth_manager_->is_authorized() || td_->auth_manager_->is_bot()) {
++    return;
++  }
++
++  if (!active_gift_auctions_.empty()) {
++    updates.push_back(get_update_active_gift_auctions_object());
++  }
+@@ -3345,1 +3369,31 @@
+-  td_->create_handler<CraftStarGiftQuery>(std::move(promise))->send(star_gift_ids);
++  auto query_promise = PromiseCreator::lambda(
++      [actor_id = actor_id(this), used_gift_count = narrow_cast<int32>(star_gift_ids.size()),
++       promise = std::move(promise)](Result<td_api::object_ptr<td_api::CraftGiftResult>> &&result) mutable {
++        if (result.is_error()) {
++          return promise.set_error(result.move_as_error());
++        }
++        send_closure(actor_id, &StarGiftManager::on_gift_crafted, used_gift_count, result.move_as_ok(),
++                     std::move(promise));
++      });
++  td_->create_handler<CraftStarGiftQuery>(std::move(query_promise))->send(star_gift_ids);
++}
++
++void StarGiftManager::on_gift_crafted(int32 used_gift_count, td_api::object_ptr<td_api::CraftGiftResult> &&result,
++                                      Promise<td_api::object_ptr<td_api::CraftGiftResult>> &&promise) {
++  TRY_STATUS_PROMISE(promise, G()->close_status());
++  CHECK(result != nullptr);
++  switch (result->get_id()) {
++    case td_api::craftGiftResultSuccess::ID:
++      // the used gifts are lost, but the crafted gift is received
++      td_->user_manager_->on_update_my_gift_count(1 - used_gift_count);
++      break;
++    case td_api::craftGiftResultFail::ID:
++      td_->user_manager_->on_update_my_gift_count(-used_gift_count);
++      break;
++    case td_api::craftGiftResultTooEarly::ID:
++    case td_api::craftGiftResultInvalidGift::ID:
++      break;
++    default:
++      UNREACHABLE();
++  }
++  promise.set_value(std::move(result));
+@@ -3467,0 +3522,3 @@
++  if (price.is_empty()) {
++    return promise.set_error(400, "Gift price must be non-empty");
++  }
+@@ -3487,0 +3545,10 @@
++  if (!decline) {
++    // the gift is sold to the buyer
++    promise = PromiseCreator::lambda([actor_id = actor_id(this), dialog_id = td_->dialog_manager_->get_my_dialog_id(),
++                                      promise = std::move(promise)](Result<Unit> &&result) mutable {
++      if (result.is_error()) {
++        return promise.set_error(result.move_as_error());
++      }
++      send_closure(actor_id, &StarGiftManager::on_dialog_gift_transferred, dialog_id, DialogId(), std::move(promise));
++    });
++  }
+@@ -3616,3 +3683,1 @@
+-  if (limit < 0) {
+-    return promise.set_error(400, "Limit must be non-negative");
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, true));
+@@ -3638,3 +3703,1 @@
+-  if (limit < 0) {
+-    return promise.set_error(400, "Limit must be non-negative");
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, true));
+@@ -3700,0 +3764,9 @@
++  if (!keep_on_profile) {
++    promise = PromiseCreator::lambda([actor_id = actor_id(this), dialog_id = star_gift_id.get_dialog_id(td_),
++                                      promise = std::move(promise)](Result<Unit> &&result) mutable {
++      if (result.is_error()) {
++        return promise.set_error(result.move_as_error());
++      }
++      send_closure(actor_id, &StarGiftManager::on_dialog_gift_transferred, dialog_id, DialogId(), std::move(promise));
++    });
++  }
+@@ -3717,3 +3789,1 @@
+-  if (limit < 0) {
+-    return promise.set_error(400, "Limit must be non-negative");
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, true));
+@@ -3727,1 +3797,1 @@
+-  auto max_gift_count = td_->option_manager_->get_option_integer("gift_resale_search_gift_count_max", 5);
++  auto max_gift_count = td_->option_manager_->get_option_integer("gift_resale_search_gift_count_max");
+@@ -3749,0 +3820,3 @@
++  if (title.empty()) {
++    return promise.set_error(400, "Gift collection name must be non-empty");
++  }
+
+diff --git a/td/telegram/StarGiftManager.h b/td/telegram/StarGiftManager.h
+@@ -66,1 +66,1 @@
+-                                         telegram_api::object_ptr<telegram_api::starGiftAuctionUserState> &&user_state);
++                                         telegram_api::object_ptr<telegram_api::starGiftAuctionUserState> &&state);
+@@ -211,0 +212,2 @@
++  void get_current_state(vector<td_api::object_ptr<td_api::Update>> &updates) const;
++
+@@ -246,0 +249,3 @@
++  void on_gift_crafted(int32 used_gift_count, td_api::object_ptr<td_api::CraftGiftResult> &&result,
++                       Promise<td_api::object_ptr<td_api::CraftGiftResult>> &&promise);
++
+@@ -257,1 +262,2 @@
+-  void on_get_auction_state(Result<telegram_api::object_ptr<telegram_api::payments_starGiftAuctionState>> r_state,
++  void on_get_auction_state(bool is_gift_id_known, int64 expected_gift_id,
++                            Result<telegram_api::object_ptr<telegram_api::payments_starGiftAuctionState>> r_state,
+@@ -272,0 +279,2 @@
++  td_api::object_ptr<td_api::updateActiveGiftAuctions> get_update_active_gift_auctions_object() const;
++
+
+diff --git a/td/telegram/TonNft.hpp b/td/telegram/TonNft.hpp
+@@ -174,0 +175,3 @@
++    if (!gift_.is_valid() || !gift_.is_unique()) {
++      parser.set_error("Invalid NFT gift stored in the database");
++    }
+
+diff --git a/td/telegram/TonWalletManager.cpp b/td/telegram/TonWalletManager.cpp
+@@ -38,0 +39,1 @@
++#include "td/utils/ScopeGuard.h"
+@@ -655,1 +656,1 @@
+-      return on_error(Status::Error(500, "Receive invalid respomse"));
++      return on_error(Status::Error(500, "Receive invalid response"));
+@@ -695,0 +697,1 @@
++    td_->updates_manager_->process_updates_users_and_chats(result.get());
+@@ -1350,1 +1352,1 @@
+-      min(G()->get_option_integer("ton_wallet_gasless_transfer_daily_count_max", 0), static_cast<int64>(1000000)));
++      min(G()->get_option_integer("ton_wallet_gasless_transfer_daily_count_max"), static_cast<int64>(1000000)));
+@@ -1567,1 +1569,3 @@
+-  CHECK(buffer.size() == 36u);
++  if (buffer.size() != 36u) {
++    return Status::Error(400, "Invalid address format");
++  }
+@@ -1737,1 +1741,1 @@
+-  for (auto dc : backup_holder_dcs_.dcs_) {
++  for (const auto &dc : backup_holder_dcs_.dcs_) {
+@@ -1764,0 +1769,3 @@
++  SCOPE_EXIT {
++    tde2e_api::key_destroy(private_key_id);
++  };
+@@ -1770,2 +1777,5 @@
+-  auto r_encrypted_part =
+-      tde2e_api::encrypt_message_for_one(r_key_id.value(), PSTRING() << "\x08\xdd\x90\x8b\xd7" << data);
++  auto key_id = r_key_id.value();
++  SCOPE_EXIT {
++    tde2e_api::key_destroy(key_id);
++  };
++  auto r_encrypted_part = tde2e_api::encrypt_message_for_one(key_id, PSTRING() << SECRET_PHRASE_PART_PREFIX << data);
+@@ -1778,1 +1788,1 @@
+-Result<string> TonWalletManager::descrypt_secret_phrase_part(Slice data, tde2e_api::PrivateKeyId private_key_id) {
++Result<string> TonWalletManager::decrypt_secret_phrase_part(Slice data, tde2e_api::PrivateKeyId private_key_id) {
+@@ -1786,1 +1796,5 @@
+-  auto r_key_id = tde2e_api::key_from_ecdh(private_key_id, r_public_key_id.value());
++  auto public_key_id = r_public_key_id.value();
++  SCOPE_EXIT {
++    tde2e_api::key_destroy(public_key_id);
++  };
++  auto r_key_id = tde2e_api::key_from_ecdh(private_key_id, public_key_id);
+@@ -1790,1 +1804,5 @@
+-  auto r_data = tde2e_api::decrypt_message_for_one(r_key_id.value(), data.substr(32).str());
++  auto key_id = r_key_id.value();
++  SCOPE_EXIT {
++    tde2e_api::key_destroy(key_id);
++  };
++  auto r_data = tde2e_api::decrypt_message_for_one(key_id, data.substr(32).str());
+@@ -1794,1 +1812,6 @@
+-  return r_data.value().substr(5);
++  Slice decrypted_data = r_data.value();
++  if (decrypted_data.size() != SECRET_PHRASE_PART_PREFIX.size() + MAX_MNEMONIC_BACKUP_SIZE ||
++      !begins_with(decrypted_data, SECRET_PHRASE_PART_PREFIX)) {
++    return Status::Error(400, "Receive invalid secret phrase part");
++  }
++  return decrypted_data.substr(SECRET_PHRASE_PART_PREFIX.size()).str();
+@@ -1799,0 +1823,4 @@
++  // the temporary private key is used only for the part
++  SCOPE_EXIT {
++    tde2e_api::key_destroy(private_key_id);
++  };
+@@ -1807,1 +1834,1 @@
+-    auto r_data = descrypt_secret_phrase_part(r_part.ok()->data_.as_slice(), private_key_id);
++    auto r_data = decrypt_secret_phrase_part(r_part.ok()->data_.as_slice(), private_key_id);
+@@ -1883,1 +1910,1 @@
+-      return promise.set_error(400, "Receive invalid secret phrase");
++      return promise.set_error(400, "Invalid secret phrase specified");
+@@ -2043,0 +2071,1 @@
++  TRY_STATUS_PROMISE(promise, check_limit(limit, false));
+@@ -2133,0 +2162,1 @@
++  TRY_STATUS_PROMISE(promise, check_limit(limit, false, 20));
+@@ -2152,1 +2181,1 @@
+-  } else if (amount <= 0) {
++  } else if (amount <= 1000000000) {
+@@ -2318,1 +2347,1 @@
+-    return promise.set_error(400, "Item type must be non-empty");
++    return promise.set_error(400, "Request type must be non-empty");
+@@ -2333,1 +2362,1 @@
+-        return promise.set_error(400, "Phone number must be encoded in UTF-8");
++        return promise.set_error(400, "Payload must be encoded in UTF-8");
+
+diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
+@@ -907,0 +908,3 @@
++      if (!is_acceptable_peer(message->guestchat_via_from_)) {
++        return false;
++      }
+@@ -928,0 +932,4 @@
++      if (!is_acceptable_reply_markup(message->reply_markup_)) {
++        return false;
++      }
++
+@@ -1428,19 +1434,0 @@
+-bool UpdatesManager::are_empty_updates(const telegram_api::Updates *updates_ptr) {
+-  switch (updates_ptr->get_id()) {
+-    case telegram_api::updatesTooLong::ID:
+-    case telegram_api::updateShortSentMessage::ID:
+-      return true;
+-    case telegram_api::updateShortMessage::ID:
+-    case telegram_api::updateShortChatMessage::ID:
+-    case telegram_api::updateShort::ID:
+-      return false;
+-    case telegram_api::updatesCombined::ID:
+-      return static_cast<const telegram_api::updatesCombined *>(updates_ptr)->updates_.empty();
+-    case telegram_api::updates::ID:
+-      return static_cast<const telegram_api::updates *>(updates_ptr)->updates_.empty();
+-    default:
+-      UNREACHABLE();
+-      return true;
+-  }
+-}
+-
+@@ -1624,0 +1613,3 @@
++  if (updates == nullptr) {
++    return string();
++  }
+@@ -1638,0 +1630,3 @@
++  if (updates == nullptr) {
++    return false;
++  }
+@@ -1652,0 +1647,3 @@
++  if (updates == nullptr) {
++    return result;
++  }
+@@ -1665,1 +1662,1 @@
+-  if (is_business && updates->size() != 1u && updates->size() != 2u) {
++  if (updates == nullptr || (is_business && updates->size() != 1u && updates->size() != 2u)) {
+@@ -1683,0 +1681,3 @@
++  if (updates == nullptr) {
++    return nullptr;
++  }
+@@ -1799,1 +1799,1 @@
+-        if (ChannelId(channel_id).is_regular_channel()) {
++        if (!CommunityManager::is_community_channel_id(ChannelId(channel_id))) {
+@@ -4570,0 +4571,5 @@
++bool UpdatesManager::is_community_dialog_peer(const telegram_api::object_ptr<telegram_api::DialogPeer> &dialog_peer) {
++  // communities aren't shown in chat lists yet
++  return dialog_peer->get_id() == telegram_api::dialogPeerCommunity::ID;
++}
++
+@@ -4572,2 +4577,4 @@
+-  td_->messages_manager_->on_update_dialog_is_pinned(FolderId(update->folder_id_), DialogId(update->peer_),
+-                                                     update->pinned_);
++  if (!is_community_dialog_peer(update->peer_)) {
++    td_->messages_manager_->on_update_dialog_is_pinned(FolderId(update->folder_id_), DialogId(update->peer_),
++                                                       update->pinned_);
++  }
+@@ -4716,8 +4722,0 @@
+-  if (update->chat_->get_id() == telegram_api::encryptedChatRequested::ID) {
+-    SecretChatId secret_chat_id(static_cast<const telegram_api::encryptedChatRequested *>(update->chat_.get())->id_);
+-    if (td_->user_manager_->have_secret_chat_force(secret_chat_id, "updateEncryption") &&
+-        td_->user_manager_->get_secret_chat_state(secret_chat_id) == SecretChatState::Closed) {
+-      LOG(ERROR) << "Ignore request for already closed " << secret_chat_id;
+-      return promise.set_value(Unit());
+-    }
+-  }
+
+diff --git a/td/telegram/UserManager.cpp b/td/telegram/UserManager.cpp
+@@ -1068,1 +1068,1 @@
+-      return;
++      return promise_.set_value(Unit());
+@@ -1106,1 +1106,1 @@
+-      return;
++      return promise_.set_value(Unit());
+@@ -1149,1 +1149,1 @@
+-      return;
++      return promise_.set_value(Unit());
+@@ -1187,1 +1187,1 @@
+-      return;
++      return promise_.set_value(Unit());
+@@ -1225,1 +1225,1 @@
+-      return;
++      return promise_.set_value(Unit());
+@@ -1269,1 +1269,1 @@
+-      return;
++      return promise_.set_value(Unit());
+@@ -1271,1 +1271,1 @@
+-    td_->user_manager_->reload_user(bot_user_id_, Promise<Unit>(), "ReorderUsernamesQuery");
++    td_->user_manager_->reload_user(bot_user_id_, Promise<Unit>(), "ReorderBotUsernamesQuery");
+@@ -2134,1 +2134,3 @@
+-    CHECK(!legacy_has_username);
++    if (legacy_has_username) {
++      return parser.set_error("Invalid username flags");
++    }
+@@ -2706,0 +2709,3 @@
++  if (state < SecretChatState::Unknown || state > SecretChatState::Closed) {
++    return parser.set_error("Invalid secret chat state");
++  }
+@@ -4462,9 +4466,0 @@
+-void UserManager::on_update_user_verifier_settings(UserId user_id,
+-                                                   unique_ptr<BotVerifierSettings> &&verifier_settings) {
+-  UserFull *user_full = get_user_full_force(user_id, "on_update_user_verifier_settings");
+-  if (user_full != nullptr) {
+-    on_update_user_full_verifier_settings(user_full, std::move(verifier_settings));
+-    update_user_full(user_full, user_id, "on_update_user_verifier_settings");
+-  }
+-}
+-
+@@ -5081,1 +5077,1 @@
+-  return log_event_store(*u).as_slice().str();
++  return log_event_store(*u, true).as_slice().str();
+@@ -6730,1 +6726,11 @@
+-  td_->create_handler<UpdateUserEmojiStatusQuery>(std::move(promise))
++  auto query_promise = PromiseCreator::lambda(
++      [actor_id = actor_id(this), user_id, emoji_status = EmojiStatus::clone_emoji_status(emoji_status),
++       promise = std::move(promise)](Result<Unit> result) mutable {
++        if (result.is_ok()) {
++          send_closure(actor_id, &UserManager::on_set_user_emoji_status, user_id, std::move(emoji_status),
++                       std::move(promise));
++        } else {
++          promise.set_error(result.move_as_error());
++        }
++      });
++  td_->create_handler<UpdateUserEmojiStatusQuery>(std::move(query_promise))
+@@ -7038,7 +7044,1 @@
+-  auto user_id = get_my_id();
+-  User *u = get_user(user_id);
+-  if (u != nullptr) {
+-    on_update_user_emoji_status(u, user_id, std::move(emoji_status));
+-    update_user(u, user_id);
+-  }
+-  promise.set_value(Unit());
++  on_set_user_emoji_status(get_my_id(), std::move(emoji_status), std::move(promise));
+@@ -7106,6 +7106,1 @@
+-  if (limit <= 0) {
+-    return promise.set_error(400, "Parameter limit must be positive");
+-  }
+-  if (limit > MAX_GET_PROFILE_PHOTOS) {
+-    limit = MAX_GET_PROFILE_PHOTOS;
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_PROFILE_PHOTOS, true));
+@@ -7569,6 +7564,1 @@
+-  if (limit <= 0) {
+-    return promise.set_error(400, "Parameter limit must be positive");
+-  }
+-  if (limit > MAX_GET_SAVED_MUSIC) {
+-    limit = MAX_GET_SAVED_MUSIC;
+-  }
++  TRY_STATUS_PROMISE(promise, check_limit(limit, false, MAX_GET_SAVED_MUSIC, true));
+@@ -7909,1 +7899,1 @@
+-                                      log_event_store(my_saved_music_ids).as_slice().str());
++                                      log_event_store(my_saved_music_ids, false).as_slice().str());
+@@ -8055,1 +8045,4 @@
+-        [actor_id = actor_id(this), user_id, promise = std::move(promise)](Result<Unit> &&) mutable {
++        [actor_id = actor_id(this), user_id, promise = std::move(promise)](Result<Unit> &&result) mutable {
++          if (result.is_error()) {
++            return promise.set_error(result.move_as_error());
++          }
+@@ -8145,13 +8138,14 @@
+-  G()->td_db()->get_binlog()->force_sync(
+-      PromiseCreator::lambda([user_ids = std::move(user_ids)](Result<> result) {
+-        if (result.is_ok()) {
+-          LOG(INFO) << "Saved contacts to database";
+-          G()->td_db()->get_sqlite_pmc()->set(
+-              "user_contacts", log_event_store(user_ids).as_slice().str(), PromiseCreator::lambda([](Result<> result) {
+-                if (result.is_ok()) {
+-                  send_closure(G()->user_manager(), &UserManager::save_next_contacts_sync_date);
+-                }
+-              }));
+-        }
+-      }),
+-      "save_contacts_to_database");
++  G()->td_db()->get_binlog()->force_sync(PromiseCreator::lambda([user_ids = std::move(user_ids)](Result<> result) {
++                                           if (result.is_ok()) {
++                                             LOG(INFO) << "Saved contacts to database";
++                                             G()->td_db()->get_sqlite_pmc()->set(
++                                                 "user_contacts", log_event_store(user_ids, true).as_slice().str(),
++                                                 PromiseCreator::lambda([](Result<> result) {
++                                                   if (result.is_ok()) {
++                                                     send_closure(G()->user_manager(),
++                                                                  &UserManager::save_next_contacts_sync_date);
++                                                   }
++                                                 }));
++                                           }
++                                         }),
++                                         "save_contacts_to_database");
+@@ -8290,1 +8284,5 @@
+-                                          share_phone_number, promise = std::move(promise)](Result<Unit> &&) mutable {
++                                          share_phone_number,
++                                          promise = std::move(promise)](Result<Unit> &&result) mutable {
++      if (result.is_error()) {
++        return promise.set_error(result.move_as_error());
++      }
+@@ -8376,0 +8375,6 @@
++    if (random_id == 1) {
++      // import from change_imported_contacts
++      return on_change_imported_contacts_failed(result.move_as_error(), std::move(promise));
++    }
++    // the reserved place for the result will never be used
++    imported_contacts_.erase(random_id);
+@@ -8459,1 +8463,1 @@
+-              [log_event = log_event_store(all_imported_contacts_).as_slice().str()](Result<> result) mutable {
++              [log_event = log_event_store(all_imported_contacts_, true).as_slice().str()](Result<> result) mutable {
+@@ -8663,8 +8667,1 @@
+-    if (need_clear_imported_contacts_) {
+-      need_clear_imported_contacts_ = false;
+-      all_imported_contacts_.clear();
+-      if (G()->use_chat_info_database()) {
+-        G()->td_db()->get_sqlite_pmc()->erase("user_imported_contacts", Auto());
+-      }
+-      reload_contacts(true);
+-    }
++    finish_pending_imported_contacts_clear();
+@@ -8753,1 +8750,2 @@
+-          promise.set_error(result.move_as_error());
++          send_closure_later(G()->user_manager(), &UserManager::on_change_imported_contacts_failed,
++                             result.move_as_error(), std::move(promise));
+@@ -8758,0 +8757,25 @@
++void UserManager::on_change_imported_contacts_failed(Status error, Promise<Unit> &&promise) {
++  LOG(INFO) << "Failed to change imported contacts: " << error;
++  CHECK(are_imported_contacts_changing_);
++  are_imported_contacts_changing_ = false;
++  next_all_imported_contacts_.clear();
++  imported_contacts_unique_id_.clear();
++  imported_contacts_pos_.clear();
++  imported_contact_user_ids_.clear();
++  unimported_contact_invites_.clear();
++  finish_pending_imported_contacts_clear();
++  promise.set_error(std::move(error));
++}
++
++void UserManager::finish_pending_imported_contacts_clear() {
++  if (!need_clear_imported_contacts_) {
++    return;
++  }
++  need_clear_imported_contacts_ = false;
++  all_imported_contacts_.clear();
++  if (G()->use_chat_info_database()) {
++    G()->td_db()->get_sqlite_pmc()->erase("user_imported_contacts", Auto());
++  }
++  reload_contacts(true);
++}
++
+@@ -8866,2 +8889,3 @@
+-  if (limit < 0) {
+-    promise.set_error(400, "Limit must be non-negative");
++  auto limit_status = check_limit(limit, true);
++  if (limit_status.is_error()) {
++    promise.set_error(std::move(limit_status));
+@@ -9528,1 +9552,1 @@
+-  return log_event_store(*user_full).as_slice().str();
++  return log_event_store(*user_full, true).as_slice().str();
+@@ -9889,1 +9913,1 @@
+-  return log_event_store(*c).as_slice().str();
++  return log_event_store(*c, true).as_slice().str();
+
+diff --git a/td/telegram/logevent/SecretChatEvent.h b/td/telegram/logevent/SecretChatEvent.h
+@@ -78,0 +79,2 @@
++  virtual StringBuilder &print(StringBuilder &sb) const = 0;
++
+@@ -113,0 +116,4 @@
++inline StringBuilder &operator<<(StringBuilder &sb, const SecretChatEvent &event) {
++  return event.print(sb);
++}
++
+@@ -359,1 +365,1 @@
+-  // 2. can_fail = !file.empty() // send of other messages can't fail if chat is ok. It is usless to rewrite them with
++  // 2. can_fail = !file.empty() // send of other messages can't fail if chat is ok. It is useless to rewrite them with
+
+diff --git a/tde2e/td/e2e/TestBlockchain.h b/tde2e/td/e2e/TestBlockchain.h
+@@ -110,1 +110,1 @@
+-  static GroupStateRef make_group_state(std::vector<GroupParticipant> users, td::int32 extrernal_permissions = 0);
++  static GroupStateRef make_group_state(std::vector<GroupParticipant> users, td::int32 external_permissions = 0);
+

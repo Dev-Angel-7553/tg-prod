@@ -1,0 +1,286 @@
+diff --git a/Telegram/Common/MessageHelper.cs b/Telegram/Common/MessageHelper.cs
+@@ -556,0 +557,5 @@
++        public static bool IsWebUrl(Uri uri)
++        {
++            return uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
++        }
++
+@@ -563,1 +568,1 @@
+-        public static async void OpenTelegramUrl(IClientService clientService, INavigationService navigation, Uri uri, OpenUrlSource source = null)
++        public static async void OpenTelegramUrl(IClientService clientService, INavigationService navigation, Uri uri, OpenUrlSource source = null, bool untrust = false)
+@@ -566,1 +571,1 @@
+-            if (url.Contains("telegra.ph"))
++            if (IsWebUrl(uri) && (uri.Host == "telegra.ph" || uri.Host.EndsWith(".telegra.ph")))
+@@ -575,1 +580,1 @@
+-                OpenTelegramUrl(clientService, navigation, internalLink, source);
++                OpenTelegramUrl(clientService, navigation, internalLink, source, untrust);
+@@ -611,1 +616,1 @@
+-        public static void OpenTelegramUrl(IClientService clientService, INavigationService navigation, InternalLinkType internalLink, OpenUrlSource source = null)
++        public static void OpenTelegramUrl(IClientService clientService, INavigationService navigation, InternalLinkType internalLink, OpenUrlSource source = null, bool untrust = false)
+@@ -612,0 +618,2 @@
++            var webAppOrigin = untrust ? WebAppLaunchOrigin.HiddenLink : WebAppLaunchOrigin.Link;
++
+@@ -735,1 +742,1 @@
+-                    NavigateToWebApp(clientService, navigation, webApp.BotUsername, webApp.StartParameter, webApp.WebAppShortName, webApp.Mode, source);
++                    NavigateToWebApp(clientService, navigation, webApp.BotUsername, webApp.StartParameter, webApp.WebAppShortName, webApp.Mode, source, webAppOrigin);
+@@ -738,1 +745,1 @@
+-                    NavigateToMainWebApp(clientService, navigation, mainWebApp.BotUsername, mainWebApp.StartParameter, mainWebApp.Mode, source);
++                    NavigateToMainWebApp(clientService, navigation, mainWebApp.BotUsername, mainWebApp.StartParameter, mainWebApp.Mode, source, webAppOrigin);
+@@ -1572,25 +1579,2 @@
+-                var textBlock = new TextBlock();
+-
+-                var markdown = ClientEx.ParseMarkdown(Strings.BotWebAppDisclaimerCheck);
+-                if (markdown != null && markdown.Entities.Count == 1)
+-                {
+-                    markdown.Entities[0].Type = new TextEntityTypeTextUrl(Strings.WebAppDisclaimerUrl);
+-                    TextBlockHelper.SetFormattedText(textBlock, markdown);
+-                }
+-                else
+-                {
+-                    textBlock.Text = Strings.BotWebAppDisclaimerCheck;
+-                }
+-
+-                var popup = new MessagePopup
+-                {
+-                    Title = Strings.TermsOfUse,
+-                    Message = Strings.BotWebAppDisclaimerSubtitle,
+-                    CheckBoxLabel = textBlock,
+-                    PrimaryButtonText = Strings.Continue,
+-                    SecondaryButtonText = Strings.Cancel,
+-                    IsCheckedRequired = true
+-                };
+-
+-                var confirm = await navigation.ShowPopupAsync(popup);
+-                if (confirm != ModalPopupResult.Primary)
++                var accepted = await WebAppLaunchConfirmation.AcceptTermsAsync(clientService, navigation, bot.BotUserId);
++                if (!accepted)
+@@ -1601,2 +1584,0 @@
+-
+-                await clientService.SendAsync(new ToggleBotIsAddedToAttachmentMenu(bot.BotUserId, true, true));
+@@ -1690,1 +1672,1 @@
+-        public static async void NavigateToWebApp(IClientService clientService, INavigationService navigation, string botUsername, string startParameter, string webAppShortName, WebAppOpenMode mode, OpenUrlSource source)
++        public static async void NavigateToWebApp(IClientService clientService, INavigationService navigation, string botUsername, string startParameter, string webAppShortName, WebAppOpenMode mode, OpenUrlSource source, WebAppLaunchOrigin origin = WebAppLaunchOrigin.Link)
+@@ -1703,7 +1685,1 @@
+-                    var popup = new MessagePopup
+-                    {
+-                        Title = Strings.AppName,
+-                        Message = Strings.BotWebViewStartPermission,
+-                        PrimaryButtonText = Strings.Start,
+-                        SecondaryButtonText = Strings.Cancel,
+-                    };
++                    bool allowWriteAccess;
+@@ -1711,1 +1687,2 @@
+-                    if (foundWebApp.RequestWriteAccess)
++                    var menuBot = await GetAttachmentMenuBotAsync(clientService, botUser);
++                    if (menuBot?.IsAdded is false)
+@@ -1713,1 +1690,2 @@
+-                        var textBlock = new TextBlock
++                        var accepted = await WebAppLaunchConfirmation.AcceptTermsAsync(clientService, navigation, botUser.Id);
++                        if (!accepted)
+@@ -1715,11 +1693,1 @@
+-                            TextWrapping = TextWrapping.Wrap
+-                        };
+-
+-                        var markdown = ClientEx.ParseMarkdown(string.Format(Strings.OpenUrlOption2, botUser.FirstName));
+-                        if (markdown != null)
+-                        {
+-                            TextBlockHelper.SetFormattedText(textBlock, markdown);
+-                        }
+-                        else
+-                        {
+-                            textBlock.Text = Strings.OpenUrlOption2;
++                            return;
+@@ -1728,1 +1696,1 @@
+-                        popup.CheckBoxLabel = textBlock;
++                        allowWriteAccess = true;
+@@ -1730,3 +1698,1 @@
+-
+-                    var confirm = await navigation.ShowPopupAsync(popup);
+-                    if (confirm != ModalPopupResult.Primary)
++                    else
+@@ -1734,1 +1700,7 @@
+-                        return;
++                        var consent = await WebAppLaunchConfirmation.ConfirmLinkAsync(clientService, navigation, botUser, foundWebApp, origin);
++                        if (consent == WebAppLaunchConsent.Cancelled)
++                        {
++                            return;
++                        }
++
++                        allowWriteAccess = consent == WebAppLaunchConsent.AllowedToWrite;
+@@ -1743,1 +1715,1 @@
+-                    var responsa = await clientService.SendAsync(new GetWebAppLinkUrl(chatId, botUser.Id, webAppShortName, startParameter, foundWebApp.RequestWriteAccess && popup.IsChecked is true, new WebAppOpenParameters(navigation.Window.ThemeParameters, Constants.WebAppHostName, mode)));
++                    var responsa = await clientService.SendAsync(new GetWebAppLinkUrl(chatId, botUser.Id, webAppShortName, startParameter, allowWriteAccess, new WebAppOpenParameters(navigation.Window.ThemeParameters, Constants.WebAppHostName, mode)));
+@@ -1760,1 +1732,1 @@
+-        public static async void NavigateToMainWebApp(IClientService clientService, INavigationService navigation, string botUsername, string startParameter, WebAppOpenMode mode, OpenUrlSource source = null)
++        public static async void NavigateToMainWebApp(IClientService clientService, INavigationService navigation, string botUsername, string startParameter, WebAppOpenMode mode, OpenUrlSource source = null, WebAppLaunchOrigin origin = WebAppLaunchOrigin.Link)
+@@ -1765,1 +1737,1 @@
+-                NavigateToMainWebApp(clientService, navigation, botUser, startParameter, mode, source);
++                NavigateToMainWebApp(clientService, navigation, botUser, startParameter, mode, source, origin);
+@@ -1773,1 +1745,1 @@
+-        public static async void NavigateToMainWebApp(IClientService clientService, INavigationService navigation, User botUser, string startParameter, WebAppOpenMode mode, OpenUrlSource source = null)
++        public static async void NavigateToMainWebApp(IClientService clientService, INavigationService navigation, User botUser, string startParameter, WebAppOpenMode mode, OpenUrlSource source = null, WebAppLaunchOrigin origin = WebAppLaunchOrigin.Shortcut)
+@@ -1780,5 +1752,1 @@
+-            AttachmentMenuBot menuBot = null;
+-            if (botUser.Type is UserTypeBot { CanBeAddedToAttachmentMenu: true })
+-            {
+-                menuBot = await clientService.SendAsync(new GetAttachmentMenuBot(botUser.Id)) as AttachmentMenuBot;
+-            }
++            var menuBot = await GetAttachmentMenuBotAsync(clientService, botUser);
+@@ -1786,1 +1754,1 @@
+-            if (menuBot?.RequestWriteAccess is true)
++            if (origin is WebAppLaunchOrigin.Link or WebAppLaunchOrigin.HiddenLink)
+@@ -1788,15 +1756,1 @@
+-                var popup = new MessagePopup
+-                {
+-                    Title = Strings.AppName,
+-                    Message = Strings.BotWebViewStartPermission,
+-                    PrimaryButtonText = Strings.Start,
+-                    SecondaryButtonText = Strings.Cancel,
+-                };
+-
+-                var textBlock = new TextBlock
+-                {
+-                    TextWrapping = TextWrapping.Wrap
+-                };
+-
+-                var markdown = ClientEx.ParseMarkdown(string.Format(Strings.OpenUrlOption2, botUser.FirstName));
+-                if (markdown != null)
++                if (menuBot?.IsAdded is false)
+@@ -1804,1 +1758,5 @@
+-                    TextBlockHelper.SetFormattedText(textBlock, markdown);
++                    var accepted = await WebAppLaunchConfirmation.AcceptTermsAsync(clientService, navigation, botUser.Id);
++                    if (!accepted)
++                    {
++                        return;
++                    }
+@@ -1808,9 +1766,5 @@
+-                    textBlock.Text = Strings.OpenUrlOption2;
+-                }
+-
+-                popup.CheckBoxLabel = textBlock;
+-
+-                var confirm = await navigation.ShowPopupAsync(popup);
+-                if (confirm != ModalPopupResult.Primary)
+-                {
+-                    return;
++                    var confirmed = await WebAppLaunchConfirmation.ConfirmAsync(clientService, navigation, botUser, origin == WebAppLaunchOrigin.HiddenLink);
++                    if (!confirmed)
++                    {
++                        return;
++                    }
+@@ -1818,0 +1773,4 @@
++            else if (origin == WebAppLaunchOrigin.Profile)
++            {
++                WebAppLaunchConfirmation.SetTrusted(clientService, botUser.Id);
++            }
+@@ -1832,0 +1791,11 @@
++        private static async Task<AttachmentMenuBot> GetAttachmentMenuBotAsync(IClientService clientService, User botUser)
++        {
++            if (botUser.Type is UserTypeBot { CanBeAddedToAttachmentMenu: true })
++            {
++                var response = await clientService.SendAsync(new GetAttachmentMenuBot(botUser.Id));
++                return response as AttachmentMenuBot;
++            }
++
++            return null;
++        }
++
+@@ -2368,10 +2337,2 @@
+-                var popup = new MessagePopup
+-                {
+-                    Title = Strings.AppName,
+-                    Message = Strings.BotWebViewStartPermission,
+-                    PrimaryButtonText = Strings.Start,
+-                    SecondaryButtonText = Strings.Cancel,
+-                };
+-
+-                var confirm = await navigation.ShowPopupAsync(popup);
+-                if (confirm != ModalPopupResult.Primary)
++                var confirmed = await WebAppLaunchConfirmation.ConfirmAsync(clientService, navigation, botUser);
++                if (!confirmed)
+@@ -2511,1 +2472,1 @@
+-                    OpenTelegramUrl(clientService, navigationService, uri, source);
++                    OpenTelegramUrl(clientService, navigationService, uri, source, untrust);
+@@ -2519,0 +2481,6 @@
++                else if (IsTelegramScheme(uri))
++                {
++                    // Windows would hand the link straight back to the app as one opened from
++                    // outside it, which is what OpenUrlSourceExternal trusts to start a login.
++                    Logger.Error("Telegram link without a session");
++                }
+
+diff --git a/Telegram/Views/Popups/WebAppLaunchPopup.xaml.cs b/Telegram/Views/Popups/WebAppLaunchPopup.xaml.cs
+@@ -0,0 +1,73 @@
++//
++// Copyright (c) Fela Ameghino 2015-2026
++//
++// Distributed under the GNU General Public License v3.0. (See accompanying
++// file LICENSE or copy at https://www.gnu.org/licenses/gpl-3.0.txt)
++//
++
++using Telegram.Common;
++using Telegram.Controls;
++using Telegram.Navigation.Services;
++using Telegram.Services;
++using Telegram.Td;
++using Telegram.Td.Api;
++using Windows.UI.Xaml;
++using Windows.UI.Xaml.Controls;
++
++namespace Telegram.Views.Popups
++{
++    public sealed partial class WebAppLaunchPopup : ModalPopup
++    {
++        private readonly INavigationService _navigationService;
++        private readonly long _botUserId;
++
++        public WebAppLaunchPopup(IClientService clientService, INavigationService navigationService, User botUser, bool requestWriteAccess)
++        {
++            InitializeComponent();
++
++            _navigationService = navigationService;
++            _botUserId = botUser.Id;
++
++            Photo.Source = ProfilePictureSource.User(clientService, botUser);
++            Identity.SetStatus(clientService, botUser, BotVerified);
++
++            Title.Text = botUser.FullName();
++
++            var markdown = ClientEx.ParseMarkdown(Strings.BotWebViewStartPermission2);
++            if (markdown != null && markdown.Entities.Count == 1)
++            {
++                markdown.Entities[0].Type = new TextEntityTypeTextUrl(Strings.BotWebViewStartPermissionLink);
++                TextBlockHelper.SetFormattedText(Message, markdown);
++            }
++            else
++            {
++                TextBlockHelper.SetMarkdown(Message, Strings.BotWebViewStartPermission2);
++            }
++
++            if (requestWriteAccess)
++            {
++                var label = new TextBlock
++                {
++                    TextWrapping = TextWrapping.Wrap
++                };
++
++                TextBlockHelper.SetMarkdown(label, string.Format(Strings.OpenUrlOption2, botUser.FirstName));
++
++                AllowWriteAccess.Content = label;
++                AllowWriteAccess.IsChecked = true;
++                AllowWriteAccess.Visibility = Visibility.Visible;
++            }
++
++            PrimaryButtonText = Strings.Start;
++            SecondaryButtonText = Strings.Cancel;
++        }
++
++        public bool IsWriteAccessAllowed => AllowWriteAccess.Visibility == Visibility.Visible && AllowWriteAccess.IsChecked == true;
++
++        private void MoreInfo_Click(object sender, RoutedEventArgs e)
++        {
++            Hide();
++            _navigationService.NavigateToUser(_botUserId);
++        }
++    }
++}

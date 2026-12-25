@@ -1,0 +1,264 @@
+diff --git a/td/generate/scheme/td_api.tl b/td/generate/scheme/td_api.tl
+@@ -132,0 +133,3 @@
++//@description Contains a list of formatted texts @texts List of formatted texts
++formattedTexts texts:vector<formattedText> = FormattedTexts;
++
+@@ -2191,1 +2194,1 @@
+-starTransactionTypeBotPaidMediaSale user_id:int53 media:vector<PaidMedia> payload:string affiliate:affiliateInfo = StarTransactionType;
++starTransactionTypeBotPaidMediaSale user_id:int53 media:vector<PaidMedia> payload:bytes affiliate:affiliateInfo = StarTransactionType;
+@@ -2600,1 +2603,4 @@
+-tonWalletStakingInfo is_halted:Bool are_deposits_closed:Bool annual_rate:double staked_amount:int64 available_amount:int64 pending_amount:int64 round_close_date:int32 = TonWalletStakingInfo;
++//@expected_daily_profit_amount Expected profit from the current staking position in a day at the current rate, in the smallest units of TON Grams; -1 if unknown
++//@expected_monthly_profit_amount Expected profit from the current staking position in 30 days at the current rate, in the smallest units of TON Grams; -1 if unknown
++//@total_profit_amount Total profit received from staking for all time, including the current position and the pending amount, in the smallest units of TON Grams; -1 if unknown
++tonWalletStakingInfo is_halted:Bool are_deposits_closed:Bool annual_rate:double staked_amount:int64 available_amount:int64 pending_amount:int64 round_close_date:int32 expected_daily_profit_amount:int64 expected_monthly_profit_amount:int64 total_profit_amount:int64 = TonWalletStakingInfo;
+@@ -4032,0 +4039,3 @@
++//@description Contains identifiers of a message and the chat to which the message belongs @chat_id Chat identifier @message_id Message identifier
++messageFullId chat_id:int53 message_id:int53 = MessageFullId;
++
+@@ -4120,0 +4130,22 @@
++//@description Contains settings of the newsfeed
++//@exclude_archived_chats True, if messages from archived channels aren't included in the newsfeed returned by getNewsfeed
++//@chat_folder_ids Identifiers of chat folders, messages from channels of which are included in the newsfeed returned by getNewsfeed;
++//-if empty, then messages from all joined channels are included. Messages from channels hidden from chat lists are always included
++//@is_recommended_newsfeed_selected True, if the recommended newsfeed was selected by the user last time; otherwise, the newsfeed returned by getNewsfeed was selected
++//@use_expanded_view True, if messages in the newsfeed must be shown in an expanded view with larger media
++//@recommended_newsfeed_translation_language_code Language code of the language to which messages in the recommended newsfeed must be automatically translated;
++//-empty if the messages must not be translated automatically
++//@recommended_newsfeed_do_not_translate_language_codes Language codes of languages, messages in which must not be translated automatically in the recommended newsfeed
++newsfeedSettings exclude_archived_chats:Bool chat_folder_ids:vector<int32> is_recommended_newsfeed_selected:Bool use_expanded_view:Bool recommended_newsfeed_translation_language_code:string recommended_newsfeed_do_not_translate_language_codes:vector<string> = NewsfeedSettings;
++
++//@description Describes a channel chat hidden from the recommended newsfeed
++//@chat_id Chat identifier of the channel
++//@hide_date Point in time (Unix timestamp) when the chat was hidden
++newsfeedHiddenChat chat_id:int53 hide_date:int32 = NewsfeedHiddenChat;
++
++//@description Contains a list of channel chats hidden from the recommended newsfeed
++//@total_count Approximate total number of chats found
++//@chats List of the hidden chats
++//@next_offset The offset for the next request. If empty, then there are no more results
++newsfeedHiddenChats total_count:int32 chats:vector<newsfeedHiddenChat> next_offset:string = NewsfeedHiddenChats;
++
+@@ -4138,3 +4168,0 @@
+-//@description The chat was hidden in the newsfeed
+-newsfeedActionHideChat = NewsfeedAction;
+-
+@@ -6092,1 +6120,1 @@
+-encryptedPassportElement type:PassportElementType data:bytes front_side:datedFile reverse_side:datedFile selfie:datedFile translation:vector<datedFile> files:vector<datedFile> value:string hash:string = EncryptedPassportElement;
++encryptedPassportElement type:PassportElementType data:bytes front_side:datedFile reverse_side:datedFile selfie:datedFile translation:vector<datedFile> files:vector<datedFile> value:string hash:bytes = EncryptedPassportElement;
+@@ -8578,1 +8606,2 @@
+-speechRecognitionModels models:vector<speechRecognitionModel> language_detection_model:document voice_activity_detection_model:document = SpeechRecognitionModels;
++//@paragraph_splitting_model The file with the model for splitting of recognized text into paragraphs; may be null if none
++speechRecognitionModels models:vector<speechRecognitionModel> language_detection_model:document voice_activity_detection_model:document paragraph_splitting_model:document = SpeechRecognitionModels;
+@@ -10456,0 +10486,48 @@
++//@description Describes the state of binding of the SIM card with the phone number of the account to a session
++//@is_required True, if binding of the SIM card is required for the account. If false, then the interface for SIM card binding must not be shown
++//@is_bound True, if the SIM card is bound to a session of the account
++//@is_current_session_primary True, if the SIM card is bound to the current session. Other sessions of the account follow the state of the primary session
++//@is_weak True, if the bound SIM card couldn't be identified unambiguously or was bound using a weak proof
++//@expiration_date Point in time (Unix timestamp) until which the current verification of the SIM card is valid; 0 if unknown
++//@is_restricted True, if the session can't be used until the SIM card is verified in the primary session. Most requests will be postponed until the restriction is lifted.
++//-The app must show a screen asking to verify the SIM card on the primary device
++simBindingState is_required:Bool is_bound:Bool is_current_session_primary:Bool is_weak:Bool expiration_date:int32 is_restricted:Bool = SimBindingState;
++
++//@description Contains information about the SIM card in the device
++//@subscription_id Identifier of the subscription of the SIM card on Android; 0 if unknown. The identifier changes when the SIM card is replaced
++//@is_ambiguous True, if the subscription of the SIM card couldn't be identified unambiguously, for example, because there are multiple SIM cards in the device
++//@carrier Name of the carrier of the SIM card; may be empty if unknown
++//@ios_token Token received from the system API for verification of the SIM card on iOS; may be empty if unknown
++simInfo subscription_id:int32 is_ambiguous:Bool carrier:string ios_token:string = SimInfo;
++
++//@description Describes a subscription of a SIM card in the device for a diagnostic event
++//@subscription_id Identifier of the subscription
++//@slot_index 0-based index of the SIM card slot; 0-7; pass -1 if unknown
++//@sim_state State of the SIM card as returned by the system API; pass -1 if unknown
++//@home_mobile_network_code Mobile country code and mobile network code of the home network of the SIM card; 5-6 digits; pass an empty string if unknown
++simBindingDiagnosticSubscription subscription_id:int32 slot_index:int32 sim_state:int32 home_mobile_network_code:string = SimBindingDiagnosticSubscription;
++
++//@description Describes a diagnostic event for SIM card binding
++//@id Unique identifier of the event; exactly 16 lowercase hexadecimal characters. The identifier must be kept the same when the event is sent again
++//@correlation_id Identifier of a group of related events in the same format as the identifier of the event; pass an empty string if none
++//@trigger Reason for the event; one of "foreground", "resume", "subscription_changed", "background", "bind", "recovery", "login", "logout"
++//@network_type Type of the network used by the device; one of "wifi", "cellular", "offline", "other"
++//@date Point in time (Unix timestamp) when the event happened according to the device clock
++//@subscriptions Current subscriptions of SIM cards in the device; up to 8. Pass an empty list if unknown
++//@active_subscription_count Number of active subscriptions of SIM cards in the device; 0-8; pass -1 if unknown. Must be non-negative if subscriptions are unknown
++//@background_duration The duration of the application being in the background, in seconds; 0-31536000; pass -1 if unknown
++//@check_duration The duration of the check of the SIM card in the device, in milliseconds; 0-3600000; pass -1 if unknown
++//@reason Result of the check of the SIM card; one of "bound_ready", "bound_missing", "different_subscription", "no_subscription", "permission_missing",
++//-"cached_server_state", "api_error", "other"; pass an empty string if unknown
++//@interface_event Event in the application interface; one of "main_shown", "verify_shown", "cleared_auto", "cleared_tap", "stuck"; pass an empty string if unknown
++//@local_bound_subscription_id Identifier of the subscription of the SIM card bound to the session as known to the application; 0 if unknown
++//@code_entry_type Type of entering of the code for SIM card binding; one of "auto", "manual", "none"; pass an empty string if unknown
++//@sms_retriever_result Result of SMS Retriever API usage; one of "received", "timeout", "not_started", "error"; pass an empty string if unknown
++//@sms_retriever_error Status of an SMS Retriever API error; up to 32 characters; pass an empty string if unknown
++//@cached_state_age Age of the state of SIM card binding cached by the application, in seconds; 0-31536000; pass -1 if unknown
++//@last_server_outcome Result of the last request to the server; one of "ok", "restricted", or "error:<CODE>"; up to 40 characters; pass an empty string if unknown
++//@is_sim_present True, if the SIM card was present in the device according to the check
++//@is_sim_changed True, if the SIM card was changed according to the check
++//@sim_info Information about the SIM card in the device; pass null if unknown. The field ios_token must be empty
++simBindingDiagnosticEvent id:string correlation_id:string trigger:string network_type:string date:int32 subscriptions:vector<simBindingDiagnosticSubscription> active_subscription_count:int32 background_duration:int32 check_duration:int32 reason:string interface_event:string local_bound_subscription_id:int32 code_entry_type:string sms_retriever_result:string sms_retriever_error:string cached_state_age:int32 last_server_outcome:string is_sim_present:Bool is_sim_changed:Bool sim_info:simInfo = SimBindingDiagnosticEvent;
++
+@@ -12061,4 +12138,5 @@
+-//@description The position of the last read message in the newsfeed has changed
+-//@chat_folder_id Identifier of the chat folder to which the newsfeed belongs; 0 for the newsfeed of all joined channels
+-//@read_position The new position of the last read message
+-updateNewsfeedReadPosition chat_folder_id:int32 read_position:newsfeedPosition = Update;
++//@description The position of the last read message in the newsfeed has changed @read_position The new position of the last read message
++updateNewsfeedReadPosition read_position:newsfeedPosition = Update;
++
++//@description Settings of the newsfeed have changed @settings The new settings
++updateNewsfeedSettings settings:newsfeedSettings = Update;
+@@ -12495,0 +12574,3 @@
++//@description The state of binding of the SIM card to a session has changed @state The new state
++updateSimBindingState state:simBindingState = Update;
++
+@@ -12724,1 +12805,1 @@
+-updateNewShippingQuery id:int64 sender_user_id:int53 invoice_payload:string shipping_address:address = Update;
++updateNewShippingQuery id:int64 sender_user_id:int53 invoice_payload:bytes shipping_address:address = Update;
+@@ -13553,2 +13634,2 @@
+-//@description Returns messages from the newsfeed in reverse chronological order. The newsfeed contains messages from all channels joined by the current user,
+-//-including the channels hidden from chat lists, or only from the channels in a chat folder.
++//@description Returns messages from the newsfeed in reverse chronological order. The newsfeed contains messages from the channels chosen in newsfeedSettings,
++//-including the channels hidden from chat lists.
+@@ -13556,1 +13636,0 @@
+-//@chat_folder_id Identifier of the chat folder from whose channels messages must be returned; pass 0 to get messages from all joined channels
+@@ -13562,1 +13642,1 @@
+-getNewsfeed chat_folder_id:int32 from_position:newsfeedPosition from_read_position:Bool offset:int32 limit:int32 = Messages;
++getNewsfeed from_position:newsfeedPosition from_read_position:Bool offset:int32 limit:int32 = Messages;
+@@ -13564,4 +13644,2 @@
+-//@description Marks messages in the newsfeed as read up to the specified position
+-//@chat_folder_id Identifier of the chat folder whose newsfeed is read; pass 0 to read the newsfeed of all joined channels
+-//@position Position of the last read message in the newsfeed
+-readNewsfeed chat_folder_id:int32 position:newsfeedPosition = Ok;
++//@description Marks messages in the newsfeed as read up to the specified position @position Position of the last read message in the newsfeed
++readNewsfeed position:newsfeedPosition = Ok;
+@@ -13587,0 +13666,36 @@
++//@description Changes the channels, messages from which are returned by getNewsfeed
++//@exclude_archived_chats Pass true to exclude messages from archived channels
++//@chat_folder_ids Identifiers of chat folders, messages from channels of which must be returned; pass an empty list to return messages from all joined channels
++setNewsfeedSources exclude_archived_chats:Bool chat_folder_ids:vector<int32> = Ok;
++
++//@description Changes the newsfeed tab selected by the user. Must be called only if the user explicitly selected the tab
++//@is_selected Pass true if the recommended newsfeed was selected; pass false if the newsfeed returned by getNewsfeed was selected
++setNewsfeedRecommendedTabSelected is_selected:Bool = Ok;
++
++//@description Changes whether messages in the newsfeed are shown in an expanded view with larger media
++//@use_expanded_view Pass true to show messages in the expanded view
++setNewsfeedExpandedView use_expanded_view:Bool = Ok;
++
++//@description Changes settings of automatic translation of messages in the recommended newsfeed
++//@language_code Language code of the language to which messages must be translated automatically; pass an empty string to disable automatic translation
++//@do_not_translate_language_codes Language codes of languages, messages in which must not be translated automatically; replaces the previous list
++setRecommendedNewsfeedTranslationSettings language_code:string do_not_translate_language_codes:vector<string> = Ok;
++
++//@description Returns the list of channel chats hidden from the recommended newsfeed in reverse chronological order of their hiding
++//@query Query to search for in titles and usernames of the chats; pass an empty string to return all hidden chats
++//@offset Offset of the first entry to return as received from the previous request; use empty string to get the first chunk of results
++//@limit The maximum number of chats to be returned; up to 100
++getNewsfeedHiddenChats query:string offset:string limit:int32 = NewsfeedHiddenChats;
++
++//@description Changes whether a channel chat is hidden from the recommended newsfeed, including search results. The newsfeed returned by getNewsfeed isn't affected
++//@chat_id Chat identifier of the channel
++//@is_hidden Pass true to hide the chat; pass false to unhide the chat. Messages from an unhidden chat may not appear in the recommended newsfeed immediately.
++//-There can be up to 1000 hidden chats
++setNewsfeedChatIsHidden chat_id:int53 is_hidden:Bool = Ok;
++
++//@description Extracts texts or captions of the given messages from channel chats and translates them to the given language. Returns translated texts in the same order;
++//-an empty text is returned for unavailable messages and messages without text. Use the method to translate messages from the recommended newsfeed
++//@message_full_ids Identifiers of the messages to translate; up to 20 messages with up to 32000 characters in total. The messages can belong to different chats
++//@to_language_code Language code of the language to which the messages are translated. See translateText.to_language_code for the list of supported values
++translateNewsfeedMessages message_full_ids:vector<messageFullId> to_language_code:string = FormattedTexts;
++
+@@ -13596,1 +13710,1 @@
+-//@message_id Identifier of the message; pass 0 for newsfeedActionHideChat and newsfeedActionOpenChat if the action isn't related to a message
++//@message_id Identifier of the message; pass 0 for newsfeedActionOpenChat if the action isn't related to a message
+@@ -14033,2 +14147,3 @@
+-//-including models for speech language and voice activity detection. If the request fails or no models are returned, then built-in models or recognizeSpeech
+-//-must be used instead. The method is supposed to be called after an application update, before the first on-device speech recognition, and from application settings.
++//-including models for speech language and voice activity detection and for splitting of recognized text into paragraphs.
++//-If the request fails or no models are returned, then built-in models or recognizeSpeech must be used instead.
++//-The method is supposed to be called after an application update, before the first on-device speech recognition, and from application settings.
+@@ -17010,0 +17126,5 @@
++//@description Reports diagnostic events for SIM card binding; for official mobile applications only
++//@events The events to report in the order they happened; 1-20 events
++reportSimBindingDiagnostics events:vector<simBindingDiagnosticEvent> = Ok;
++
++
+
+diff --git a/td/generate/scheme/telegram_api.tl b/td/generate/scheme/telegram_api.tl
+@@ -379,1 +379,1 @@
+-updateChannelTooLong#f4e4e5a flags:# channel_id:long pts:flags.0?int last_msg_id:flags.1?int last_msg_date:flags.1?int = Update;
++updateChannelTooLong#97926e24 flags:# channel_id:long pts:flags.0?int last_msg_id:flags.1?int last_msg_date:flags.1?int last_message:flags.2?Message = Update;
+@@ -534,0 +535,2 @@
++updateSimBindState#c5adbac5 state:account.SimBindState = Update;
++updateForYouSettings#b61725ae settings:FeedSettings = Update;
+@@ -2463,2 +2465,2 @@
+-feed.feedMessagesNotModified#db1a3503 = feed.FeedMessages;
+-feed.feedMessages#dcf754b9 flags:# max_position:flags.0?FeedPosition min_position:flags.1?FeedPosition read_max_position:flags.2?FeedPosition messages:Vector<Message> chats:Vector<Chat> users:Vector<User> = feed.FeedMessages;
++feed.feedMessagesNotModified#c7a196e2 settings:FeedSettings = feed.FeedMessages;
++feed.feedMessages#b5704d14 flags:# settings:FeedSettings max_position:flags.0?FeedPosition min_position:flags.1?FeedPosition read_max_position:flags.2?FeedPosition messages:Vector<Message> chats:Vector<Chat> users:Vector<User> = feed.FeedMessages;
+@@ -2481,1 +2483,1 @@
+-walletStakingInfo#77f36bf3 flags:# halted:flags.0?true deposits_closed:flags.1?true apr:double staked:long available:long pending_ton:long round_closes_at:int = wallet.StakingInfo;
++walletStakingInfo#d90a0d4a flags:# halted:flags.0?true deposits_closed:flags.1?true apr:double staked:long available:long pending_ton:long round_closes_at:int daily_profit:flags.2?long monthly_profit:flags.3?long earned_total:flags.4?long = wallet.StakingInfo;
+@@ -2488,0 +2491,19 @@
++inputSimInfo#aa73cfff flags:# ambiguous:flags.1?true subscription_id:flags.0?int carrier:flags.2?string ios_token:flags.3?string = InputSimInfo;
++
++inputSimBindDiagnosticSubscription#24ece61c flags:# subscription_id:int slot_index:flags.0?int sim_state:flags.1?int home_mcc_mnc:flags.2?string = InputSimBindDiagnosticSubscription;
++
++inputSimBindDiagnosticEvent#ca57b6f6 flags:# sim_present:flags.11?true sim_changed:flags.12?true event_id:string correlation_id:flags.14?string trigger:string network:string client_date:int subscriptions:flags.0?Vector<InputSimBindDiagnosticSubscription> active_subscription_count:flags.1?int background_seconds:flags.2?int check_duration_ms:flags.3?int reason:flags.4?string ui_event:flags.5?string local_bound_subscription_id:flags.6?int code_entry:flags.7?string retriever_result:flags.8?string retriever_error:flags.15?string cached_state_age_seconds:flags.9?int last_server_outcome:flags.10?string sim:flags.13?InputSimInfo = InputSimBindDiagnosticEvent;
++
++account.simBindState#ea80490 flags:# bound:flags.0?true primary:flags.1?true weak:flags.2?true required:flags.4?true restricted:flags.5?true until_date:flags.3?int = account.SimBindState;
++
++feedSourcesSettings#13e71cbc flags:# exclude_archive:flags.0?true filter_ids:flags.1?Vector<int> = FeedSourcesSettings;
++
++feedSettings#721251fe flags:# exclude_archive:flags.0?true open_added:flags.1?true expanded_view:flags.4?true filter_ids:Vector<int> for_you_translate_to_lang:flags.2?string for_you_do_not_translate_langs:flags.3?Vector<string> = FeedSettings;
++
++inputFeedPost#86083459 peer:InputPeer msg_id:int = InputFeedPost;
++inputFeedPostText#ebbccfce text:TextWithEntities = InputFeedPost;
++
++feed.hiddenChannel#b1e5b0c4 peer:Peer hidden_at:int = feed.HiddenChannel;
++
++feed.hiddenChannels#a5c48fa count:int items:Vector<feed.HiddenChannel> chats:Vector<Chat> users:Vector<User> next_offset:string = feed.HiddenChannels;
++
+@@ -2661,0 +2683,1 @@
++account.reportSimBindDiagnostics#12573e2 events:Vector<InputSimBindDiagnosticEvent> = Updates;
+@@ -3410,1 +3432,1 @@
+-feed.getFeed#7e76d7d3 flags:# offset_to_max_read:flags.3?true filter_id:int offset_position:flags.0?FeedPosition add_offset:int limit:int max_position:flags.1?FeedPosition min_position:flags.2?FeedPosition hash:long = feed.FeedMessages;
++feed.getFeed#9be28f71 flags:# offset_to_max_read:flags.3?true filter_id:int settings:flags.4?FeedSourcesSettings offset_position:flags.0?FeedPosition add_offset:int limit:int max_position:flags.1?FeedPosition min_position:flags.2?FeedPosition hash:long = feed.FeedMessages;
+@@ -3417,0 +3440,7 @@
++feed.getSettings#c840bdc7 = FeedSettings;
++feed.setSelectedTab#fc22dbd8 open_added:Bool = FeedSettings;
++feed.setExpandedView#d09bf9b7 expanded_view:Bool = FeedSettings;
++feed.setForYouSettings#de270467 flags:# translate_to_lang:flags.0?string do_not_translate_langs:flags.1?Vector<string> = FeedSettings;
++feed.translatePosts#e6d7795e posts:Vector<InputFeedPost> to_lang:string = messages.TranslatedText;
++feed.getHiddenChannels#ed7bf82b flags:# query:flags.0?string offset:string limit:int = feed.HiddenChannels;
++feed.setChannelHidden#1e9646f1 channel:InputChannel hidden:Bool = Bool;
+diff --git a/td/generate/tl_writer_h.cpp b/td/generate/tl_writer_h.cpp
+@@ -214,1 +214,3 @@
+-    return type_name == "stories.editStory" && (a.name == "media_areas" || a.name == "privacy_rules");
++    return (type_name == "stories.editStory" && (a.name == "media_areas" || a.name == "privacy_rules")) ||
++           (type_name == "feed.setForYouSettings" && a.name == "do_not_translate_langs") ||
++           (type_name == "feedSourcesSettings" && a.name == "filter_ids");
+
+diff --git a/td/telegram/TonWalletManager.cpp b/td/telegram/TonWalletManager.cpp
+@@ -30,2 +29,0 @@
+-#include "td/e2e/e2e_api.h"
+-
+@@ -33,0 +32,2 @@
++#include "td/e2e/e2e_api.h"
++
+@@ -496,0 +497,6 @@
++    auto get_profit = [flags = info->flags_](int32 mask, int64 profit) {
++      if ((flags & mask) == 0) {
++        return static_cast<int64>(-1);
++      }
++      return max(static_cast<int64>(0), profit);
++    };
+@@ -500,1 +506,4 @@
+-        max(0, info->round_closes_at_)));
++        max(0, info->round_closes_at_),
++        get_profit(telegram_api::walletStakingInfo::DAILY_PROFIT_MASK, info->daily_profit_),
++        get_profit(telegram_api::walletStakingInfo::MONTHLY_PROFIT_MASK, info->monthly_profit_),
++        get_profit(telegram_api::walletStakingInfo::EARNED_TOTAL_MASK, info->earned_total_)));
+

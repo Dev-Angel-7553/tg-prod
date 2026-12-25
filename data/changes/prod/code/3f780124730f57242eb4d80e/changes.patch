@@ -1,0 +1,619 @@
+diff --git a/td/telegram/BusinessAwayMessage.cpp b/td/telegram/BusinessAwayMessage.cpp
+@@ -9,0 +10,2 @@
++#include "td/telegram/QuickReplyManager.h"
++#include "td/telegram/Td.h"
+@@ -23,1 +25,1 @@
+-BusinessAwayMessage::BusinessAwayMessage(td_api::object_ptr<td_api::businessAwayMessageSettings> away_message) {
++BusinessAwayMessage::BusinessAwayMessage(Td *td, td_api::object_ptr<td_api::businessAwayMessageSettings> away_message) {
+@@ -27,1 +29,1 @@
+-  shortcut_id_ = QuickReplyShortcutId(away_message->shortcut_id_);
++  shortcut_id_ = td->quick_reply_manager_->get_persistent_shortcut_id(QuickReplyShortcutId(away_message->shortcut_id_));
+
+diff --git a/td/telegram/BusinessAwayMessage.h b/td/telegram/BusinessAwayMessage.h
+@@ -29,1 +29,1 @@
+-  explicit BusinessAwayMessage(td_api::object_ptr<td_api::businessAwayMessageSettings> away_message);
++  BusinessAwayMessage(Td *td, td_api::object_ptr<td_api::businessAwayMessageSettings> away_message);
+@@ -42,0 +43,4 @@
++  QuickReplyShortcutId get_shortcut_id() const {
++    return shortcut_id_;
++  }
++
+
+diff --git a/td/telegram/BusinessGreetingMessage.cpp b/td/telegram/BusinessGreetingMessage.cpp
+@@ -9,0 +10,2 @@
++#include "td/telegram/QuickReplyManager.h"
++#include "td/telegram/Td.h"
+@@ -26,1 +28,1 @@
+-    td_api::object_ptr<td_api::businessGreetingMessageSettings> greeting_message) {
++    Td *td, td_api::object_ptr<td_api::businessGreetingMessageSettings> greeting_message) {
+@@ -34,1 +36,2 @@
+-  shortcut_id_ = QuickReplyShortcutId(greeting_message->shortcut_id_);
++  shortcut_id_ =
++      td->quick_reply_manager_->get_persistent_shortcut_id(QuickReplyShortcutId(greeting_message->shortcut_id_));
+
+diff --git a/td/telegram/BusinessGreetingMessage.h b/td/telegram/BusinessGreetingMessage.h
+@@ -28,1 +28,1 @@
+-  explicit BusinessGreetingMessage(td_api::object_ptr<td_api::businessGreetingMessageSettings> greeting_message);
++  BusinessGreetingMessage(Td *td, td_api::object_ptr<td_api::businessGreetingMessageSettings> greeting_message);
+@@ -43,0 +44,4 @@
++  QuickReplyShortcutId get_shortcut_id() const {
++    return shortcut_id_;
++  }
++
+
+diff --git a/td/telegram/ChatManager.cpp b/td/telegram/ChatManager.cpp
+@@ -3958,2 +3958,2 @@
+-  return c == nullptr || get_channel_type(c) != ChannelType::Megagroup || !get_channel_status(c).is_creator() ||
+-         c->is_gigagroup || c->default_permissions != RestrictedRights::restrict_all();
++  return c != nullptr && get_channel_type(c) == ChannelType::Megagroup && get_channel_status(c).is_creator() &&
++         !c->is_gigagroup;
+
+diff --git a/td/telegram/MessageContent.cpp b/td/telegram/MessageContent.cpp
+@@ -6482,0 +6483,5 @@
++    case MessageContentType::Invoice: {
++      const auto *m = static_cast<const MessageInvoice *>(content);
++      CHECK(input_media.size() <= 1u);
++      return m->input_invoice.get_input_media_invoice(td, input_media.empty() ? nullptr : std::move(input_media[0]));
++    }
+@@ -7269,0 +7275,4 @@
++    case MessageContentType::Invoice: {
++      const auto *m = static_cast<const MessageInvoice *>(content);
++      return m->input_invoice.get_individual_message_contents();
++    }
+@@ -10845,0 +10855,3 @@
++  if (to_secret && !can_send_message_content_to_secret_chat(content->get_type())) {
++    return nullptr;
++  }
+@@ -13442,0 +13455,7 @@
++    case MessageContentType::Invoice: {
++      auto cover = static_cast<const MessageInvoice *>(content)->input_invoice.get_need_to_upload_cover(td);
++      if (cover.is_empty()) {
++        break;
++      }
++      return {std::move(cover)};
++    }
+
+diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
+@@ -789,3 +788,0 @@
+-    auto input_peer = td_->dialog_manager_->get_input_peer(dialog_id, AccessRights::Read);
+-    CHECK(input_peer != nullptr);
+-
+@@ -796,0 +794,7 @@
++    auto input_peer = td_->dialog_manager_->get_input_peer(dialog_id, AccessRights::Read);
++    if (input_peer == nullptr) {
++      return on_error(Status::Error(400, "Can't access the chat"));
++    }
++    if (!message_topic.is_accessible(td_)) {
++      return on_error(Status::Error(400, "Can't access the topic"));
++    }
+@@ -880,0 +885,3 @@
++    if (!message_topic.is_accessible(td_)) {
++      return on_error(Status::Error(400, "Can't access the topic"));
++    }
+@@ -1091,0 +1099,3 @@
++    if (!message_topic.is_accessible(td_)) {
++      return on_error(Status::Error(400, "Can't access the topic"));
++    }
+@@ -1105,5 +1115,5 @@
+-        telegram_api::messages_sendMessage(
+-            flags, false, false, false, false, false, false, false, false, std::move(input_peer), std::move(reply_to),
+-            text.text, random_id, get_input_reply_markup(td_->user_manager_.get(), reply_markup), std::move(entities),
+-            schedule_date, schedule_repeat_period, std::move(as_input_peer), nullptr, effect_id.get(),
+-            paid_message_star_count, std::move(post), nullptr),
++        telegram_api::messages_sendMessage(flags, false, false, false, false, false, false, false, false,
++                                           std::move(input_peer), std::move(reply_to), text.text, random_id,
++                                           get_input_reply_markup(td_, reply_markup), std::move(entities),
++                                           schedule_date, schedule_repeat_period, std::move(as_input_peer), nullptr,
++                                           effect_id.get(), paid_message_star_count, std::move(post), nullptr),
+@@ -1222,3 +1232,4 @@
+-  NetQueryRef send(int32 flags, DialogId dialog_id, tl_object_ptr<telegram_api::InputPeer> as_input_peer,
+-                   const MessageInputReplyTo &input_reply_to, const MessageTopic &message_topic, int32 schedule_date,
+-                   int64 paid_message_star_count, int64 random_id, int64 query_id, const string &result_id) {
++  void send(int32 flags, DialogId dialog_id, tl_object_ptr<telegram_api::InputPeer> as_input_peer,
++            const MessageInputReplyTo &input_reply_to, const MessageTopic &message_topic, int32 schedule_date,
++            int64 paid_message_star_count, int64 random_id, int64 query_id, const string &result_id,
++            NetQueryRef *send_query_ref) {
+@@ -1229,1 +1240,6 @@
+-    CHECK(input_peer != nullptr);
++    if (input_peer == nullptr) {
++      return on_error(Status::Error(400, "Have no write access to the chat"));
++    }
++    if (!message_topic.is_accessible(td_)) {
++      return on_error(Status::Error(400, "Can't access the topic"));
++    }
+@@ -1237,1 +1253,1 @@
+-    auto send_query_ref = query.get_weak();
++    *send_query_ref = query.get_weak();
+@@ -1239,1 +1254,0 @@
+-    return send_query_ref;
+@@ -1293,0 +1309,3 @@
++    if (!message_topic.is_accessible(td_)) {
++      return on_error(Status::Error(400, "Can't access the topic"));
++    }
+@@ -1412,0 +1431,3 @@
++    if (!message_topic.is_accessible(td_)) {
++      return on_error(Status::Error(400, "Can't access the topic"));
++    }
+@@ -1425,1 +1446,1 @@
+-      auto input_reply_markup = get_input_reply_markup(td_->user_manager_.get(), reply_markup);
++      auto input_reply_markup = get_input_reply_markup(td_, reply_markup);
+@@ -1451,3 +1472,3 @@
+-              string(), random_id, get_input_reply_markup(td_->user_manager_.get(), reply_markup), Auto(),
+-              schedule_date, schedule_repeat_period, std::move(as_input_peer), nullptr, effect_id.get(),
+-              paid_message_star_count, std::move(post), std::move(input_media.rich_message_)),
++              string(), random_id, get_input_reply_markup(td_, reply_markup), Auto(), schedule_date,
++              schedule_repeat_period, std::move(as_input_peer), nullptr, effect_id.get(), paid_message_star_count,
++              std::move(post), std::move(input_media.rich_message_)),
+@@ -1472,3 +1493,2 @@
+-            get_input_reply_markup(td_->user_manager_.get(), reply_markup), std::move(entities), schedule_date,
+-            schedule_repeat_period, std::move(as_input_peer), nullptr, effect_id.get(), paid_message_star_count,
+-            std::move(post)),
++            get_input_reply_markup(td_, reply_markup), std::move(entities), schedule_date, schedule_repeat_period,
++            std::move(as_input_peer), nullptr, effect_id.get(), paid_message_star_count, std::move(post)),
+@@ -1706,1 +1726,1 @@
+-    auto input_reply_markup = get_input_reply_markup(td_->user_manager_.get(), reply_markup);
++    auto input_reply_markup = get_input_reply_markup(td_, reply_markup);
+@@ -1793,0 +1814,3 @@
++    if (!message_topic.is_accessible(td_)) {
++      return on_error(Status::Error(400, "Can't access the topic"));
++    }
+@@ -5392,0 +5416,4 @@
++  if (max_unavailable_message_id == MessageId::max()) {
++    LOG(ERROR) << "Ignore max unavailable " << max_unavailable_message_id << " in " << dialog_id << " from " << source;
++    return;
++  }
+@@ -5792,0 +5820,1 @@
++  td_->message_query_manager_->delete_cached_full_rich_message(message_full_id);
+@@ -6663,2 +6691,3 @@
+-  if (m->reply_markup == nullptr) {
+-    return Status::Error(400, "Message has no inline keyboard");
++  const auto *rich_message = get_message_content_rich_message(m->content.get());
++  if (m->reply_markup == nullptr && rich_message == nullptr) {
++    return Status::Error(400, "Message has no inline buttons");
+@@ -6677,3 +6706,18 @@
+-  const auto *url = m->reply_markup->get_login_button_url(button_id);
+-  if (url != nullptr) {
+-    return *url;
++  if (rich_message != nullptr) {
++    const auto *url = rich_message->get_login_button_url(button_id);
++    if (url == nullptr && !rich_message->is_full()) {
++      const auto *full_rich_message =
++          td_->message_query_manager_->get_cached_full_rich_message(message_full_id, m->edit_date);
++      if (full_rich_message != nullptr) {
++        url = full_rich_message->get_login_button_url(button_id);
++      }
++    }
++    if (url != nullptr) {
++      return *url;
++    }
++  }
++  if (m->reply_markup != nullptr) {
++    const auto *url = m->reply_markup->get_login_button_url(button_id);
++    if (url != nullptr) {
++      return *url;
++    }
+@@ -9190,1 +9233,0 @@
+-    CHECK(has_unread_poll_votes(dialog_id, m));
+@@ -11494,0 +11538,4 @@
++  if (message_id == MessageId::max()) {
++    LOG(ERROR) << "Ignore " << message_id << " in " << dialog_id << " from " << source;
++    return {DialogId(), nullptr};
++  }
+@@ -12131,0 +12179,4 @@
++  if (last_new_message_id == MessageId::max()) {
++    LOG(ERROR) << "Ignore last new " << last_new_message_id << " in " << d->dialog_id << " from " << source;
++    return;
++  }
+@@ -13727,0 +13779,1 @@
++  td_->message_query_manager_->delete_cached_full_rich_message({d->dialog_id, m->message_id});
+@@ -14854,0 +14907,3 @@
++  if (message_thread_info.dialog_id != expected_dialog_id) {
++    return promise.set_error(400, "Message thread has changed");
++  }
+@@ -15363,0 +15419,4 @@
++  const auto *rich_message = td_->message_query_manager_->get_cached_full_rich_message(message_full_id, m->edit_date);
++  if (rich_message != nullptr) {
++    return promise.set_value(rich_message->get_rich_message_object(td_, true));
++  }
+@@ -20421,3 +20480,3 @@
+-  return td_api::make_object<td_api::ephemeralMessageContent>(
+-      can_be_saved, has_timestamped_media, get_message_message_content_object(dialog_id, m),
+-      get_reply_markup_object(td_->user_manager_.get(), m->reply_markup));
++  return td_api::make_object<td_api::ephemeralMessageContent>(can_be_saved, has_timestamped_media,
++                                                              get_message_message_content_object(dialog_id, m),
++                                                              get_reply_markup_object(td_, m->reply_markup));
+@@ -20463,1 +20522,1 @@
+-  auto reply_markup = get_reply_markup_object(td_->user_manager_.get(), m->reply_markup);
++  auto reply_markup = get_reply_markup_object(td_, m->reply_markup);
+@@ -20539,1 +20598,1 @@
+-  auto reply_markup = get_reply_markup_object(td_->user_manager_.get(), m->reply_markup);
++  auto reply_markup = get_reply_markup_object(td_, m->reply_markup);
+@@ -20642,1 +20701,1 @@
+-  auto reply_markup = get_reply_markup_object(td_->user_manager_.get(), m->reply_markup);
++  auto reply_markup = get_reply_markup_object(td_, m->reply_markup);
+@@ -20777,1 +20836,2 @@
+-    // it can be missing, only if it is unknown message from a push notification, or an unknown top thread message
++    // it can be missing, only if it is unknown message from a push notification, or an unknown top thread message,
++    // or a preview of another forwarded message
+@@ -20788,1 +20848,1 @@
+-      } else {
++      } else if (!options.only_preview) {
+@@ -23041,1 +23101,1 @@
+-  m->send_query_ref = td_->create_handler<SendInlineBotResultQuery>()->send(
++  td_->create_handler<SendInlineBotResultQuery>()->send(
+@@ -23044,1 +23104,1 @@
+-      query_id, result_id);
++      query_id, result_id, &m->send_query_ref);
+@@ -24922,0 +24983,1 @@
++  shortcut_id = td_->quick_reply_manager_->get_persistent_shortcut_id(shortcut_id);
+@@ -25320,1 +25381,4 @@
+-  const Message *m = get_message_force(message_full_id, "process_suggested_post");
++  auto dialog_id = message_full_id.get_dialog_id();
++  TRY_RESULT_PROMISE(promise, d, check_dialog_access(dialog_id, false, AccessRights::Read, "process_suggested_post"));
++
++  const Message *m = get_message_force(d, message_full_id.get_message_id(), "process_suggested_post");
+@@ -25324,1 +25387,0 @@
+-  auto dialog_id = message_full_id.get_dialog_id();
+@@ -25567,0 +25631,8 @@
++  if (new_message_id == MessageId::max()) {
++    LOG(ERROR) << "Receive " << new_message_id << " in updateMessageID with random_id " << random_id << " from "
++               << source;
++    on_send_message_fail(
++        random_id,
++        Status::Error(500, "Internal Server Error: receive invalid message identifier as sent message identifier"));
++    return false;
++  }
+@@ -26973,3 +27044,3 @@
+-               td_api::make_object<td_api::updateMessageEdited>(
+-                   get_chat_id_object(dialog_id, "updateMessageEdited"), m->message_id.get(), edit_date,
+-                   get_reply_markup_object(td_->user_manager_.get(), m->reply_markup)));
++               td_api::make_object<td_api::updateMessageEdited>(get_chat_id_object(dialog_id, "updateMessageEdited"),
++                                                                m->message_id.get(), edit_date,
++                                                                get_reply_markup_object(td_, m->reply_markup)));
+@@ -27786,1 +27857,1 @@
+-  if (!new_message_id.is_valid()) {
++  if (!new_message_id.is_valid() || new_message_id == MessageId::max()) {
+@@ -30467,0 +30539,1 @@
++      TRY_STATUS_PROMISE(promise, check_dialog_access(dialog_id, false, AccessRights::Write, "set_dialog_theme 2"));
+@@ -32896,0 +32969,1 @@
++      td_->message_query_manager_->delete_cached_full_rich_message({dialog_id, old_message->message_id});
+@@ -34983,1 +35056,4 @@
+-            changed_message_ids.insert(MessageId(ServerMessageId(message)));
++            auto message_id = MessageId(ServerMessageId(message));
++            if (message_id.is_valid()) {
++              changed_message_ids.insert(message_id);
++            }
+@@ -34993,1 +35069,1 @@
+-        } else {
++        } else if (message_full_id.get_message_id().is_valid()) {
+@@ -36052,2 +36128,8 @@
+-        message->content = dup_message_content(td_, dialog_id, message->content.get(), MessageContentDupType::Send,
+-                                               false, MessageCopyOptions());
++        auto content = dup_message_content(td_, dialog_id, message->content.get(), MessageContentDupType::Send, false,
++                                           MessageCopyOptions());
++        if (content == nullptr) {
++          LOG(ERROR) << "Can't continue to send " << message->content->get_type() << " to " << dialog_id;
++          binlog_erase(G()->td_db()->get_binlog(), event.id_);
++          continue;
++        }
++        message->content = std::move(content);
+@@ -36159,1 +36241,1 @@
+-        message->send_message_log_event_id = 0;  // to not allow event deletion by message deletion
++        message->send_message_log_event_id = event.id_;
+@@ -36170,0 +36253,2 @@
++          result_message->send_message_log_event_id = 0;  // to not allow event deletion by message deletion
++
+@@ -36224,1 +36308,12 @@
+-        for (auto &message : messages) {
++        vector<int32> forwarded_ids;
++        CHECK(messages.size() == log_event.ids.size());
++        for (size_t i = 0; i < messages.size(); i++) {
++          auto &message = messages[i];
++          auto content = dup_message_content(td_, to_dialog_id, message->content.get(), MessageContentDupType::Forward,
++                                             message->via_bot_user_id.is_valid(), MessageCopyOptions());
++          if (content == nullptr) {
++            LOG(ERROR) << "Can't continue to forward " << message->content->get_type() << " to " << to_dialog_id;
++            continue;
++          }
++          message->content = std::move(content);
++
+@@ -36231,4 +36325,0 @@
+-          message->content =
+-              dup_message_content(td_, to_dialog_id, message->content.get(), MessageContentDupType::Forward,
+-                                  message->via_bot_user_id.is_valid(), MessageCopyOptions());
+-          CHECK(message->content != nullptr);
+@@ -36239,0 +36331,1 @@
++          forwarded_ids.push_back(log_event.ids[i]);
+@@ -36241,0 +36334,4 @@
++        if (forwarded_messages.empty()) {
++          binlog_erase(G()->td_db()->get_binlog(), event.id_);
++          continue;
++        }
+@@ -36249,1 +36345,1 @@
+-        do_forward_messages(to_dialog_id, from_dialog_id, forwarded_messages, log_event.ids, log_event.is_ephemeral,
++        do_forward_messages(to_dialog_id, from_dialog_id, forwarded_messages, forwarded_ids, log_event.is_ephemeral,
+
+diff --git a/td/telegram/QuickReplyManager.cpp b/td/telegram/QuickReplyManager.cpp
+@@ -900,1 +900,1 @@
+-      if (!message_id.is_server()) {
++      if (!message_id.is_server() || message_id == MessageId::max()) {
+@@ -1069,2 +1069,1 @@
+-      get_quick_reply_message_message_content_object(m),
+-      get_reply_markup_object(td_->user_manager_.get(), m->reply_markup));
++      get_quick_reply_message_message_content_object(m), get_reply_markup_object(td_, m->reply_markup));
+@@ -1236,10 +1235,1 @@
+-                CHECK(shortcut->local_total_count_ == 0);
+-                shortcut->local_total_count_ = static_cast<int32>(old_shortcut->messages_.size());
+-                for (auto &message : old_shortcut->messages_) {
+-                  CHECK(message->shortcut_id == shortcut_id);
+-                  unregister_message_content(message.get(), "on_reload_quick_reply_shortcuts 2");
+-                  message->shortcut_id = shortcut->shortcut_id_;
+-                  register_message_content(message.get(), "on_reload_quick_reply_shortcuts 3");
+-                }
+-                append(shortcut->messages_, std::move(old_shortcut->messages_));
+-                sort_quick_reply_messages(shortcut->messages_);
++                move_local_messages(old_shortcut, shortcut.get(), "on_reload_quick_reply_shortcuts 2");
+@@ -1262,0 +1253,1 @@
++          shortcut->last_assigned_message_id_ = old_shortcut->last_assigned_message_id_;
+@@ -1339,0 +1331,1 @@
++  shortcut_id = shortcut->shortcut_id_;
+@@ -1381,0 +1374,1 @@
++  shortcut_id = (*it)->shortcut_id_;
+@@ -1416,1 +1409,2 @@
+-    if (get_shortcut(shortcut_id) == nullptr) {
++    const auto *shortcut = get_shortcut(shortcut_id);
++    if (shortcut == nullptr) {
+@@ -1419,2 +1413,2 @@
+-    CHECK(shortcut_id.is_valid());
+-    unique_shortcut_ids.insert(shortcut_id);
++    CHECK(shortcut->shortcut_id_.is_valid());
++    unique_shortcut_ids.insert(shortcut->shortcut_id_);
+@@ -1621,0 +1616,1 @@
++  shortcut_id = s->shortcut_id_;
+@@ -1643,1 +1638,1 @@
+-  if (message_ids.empty()) {
++  if (message_ids.empty() || !shortcut_id.is_server()) {
+@@ -1750,7 +1744,0 @@
+-      for (auto &message : (*it)->messages_) {
+-        CHECK(message->shortcut_id == shortcut_id);
+-        unregister_message_content(message.get(), "process_send_quick_reply_updates 1");
+-        message->shortcut_id = new_shortcut_id;
+-        register_message_content(message.get(), "process_send_quick_reply_updates 1");
+-      }
+-
+@@ -1758,0 +1747,6 @@
++        for (auto &message : (*it)->messages_) {
++          CHECK(message->shortcut_id == shortcut_id);
++          unregister_message_content(message.get(), "process_send_quick_reply_updates 1");
++          message->shortcut_id = new_shortcut_id;
++          register_message_content(message.get(), "process_send_quick_reply_updates 1");
++        }
+@@ -1762,8 +1756,1 @@
+-        if ((*it)->last_assigned_message_id_ > s->last_assigned_message_id_) {
+-          s->last_assigned_message_id_ = (*it)->last_assigned_message_id_;
+-        }
+-        for (auto &message : (*it)->messages_) {
+-          CHECK(!message->message_id.is_server());
+-          s->messages_.push_back(std::move(message));
+-          s->local_total_count_++;
+-        }
++        move_local_messages(it->get(), s, "process_send_quick_reply_updates 1");
+@@ -1780,0 +1768,1 @@
++    // the shortcut was deleted while the messages were sent, but the messages could have been moved to another shortcut
+@@ -1782,1 +1770,2 @@
+-    return;  // the shortcut was deleted while the message was sent
++    return on_failed_send_quick_reply_messages(shortcut_id, std::move(random_ids),
++                                               Status::Error(400, "Shortcut was deleted"));
+@@ -1871,2 +1860,6 @@
+-    // the shortcut was deleted
+-    return;
++    s = get_shortcut_by_random_ids(random_ids);
++    if (s == nullptr) {
++      // the shortcut was deleted
++      return;
++    }
++    shortcut_id = s->shortcut_id_;
+@@ -2111,1 +2104,1 @@
+-    if (m == nullptr) {
++    if (m == nullptr || m->media_album_id != media_album_id) {
+@@ -2158,1 +2151,4 @@
+-    return;
++    s = get_shortcut_by_random_ids(random_ids);
++    if (s == nullptr) {
++      return;
++    }
+@@ -2488,0 +2485,1 @@
++  shortcut_id = s->shortcut_id_;
+@@ -2756,0 +2754,10 @@
++QuickReplyShortcutId QuickReplyManager::get_persistent_shortcut_id(QuickReplyShortcutId shortcut_id) const {
++  if (shortcut_id.is_local()) {
++    auto it = persistent_shortcut_ids_.find(shortcut_id);
++    if (it != persistent_shortcut_ids_.end()) {
++      return it->second;
++    }
++  }
++  return shortcut_id;
++}
++
+@@ -2804,0 +2812,14 @@
++QuickReplyManager::Shortcut *QuickReplyManager::get_shortcut_by_random_ids(const vector<int64> &random_ids) {
++  if (!shortcuts_.are_inited_) {
++    return nullptr;
++  }
++  for (auto &shortcut : shortcuts_.shortcuts_) {
++    for (const auto &message : shortcut->messages_) {
++      if (message->message_id.is_yet_unsent() && td::contains(random_ids, message->random_id)) {
++        return shortcut.get();
++      }
++    }
++  }
++  return nullptr;
++}
++
+@@ -2995,0 +3017,40 @@
++void QuickReplyManager::move_local_messages(Shortcut *old_shortcut, Shortcut *new_shortcut, const char *source) {
++  CHECK(old_shortcut != nullptr);
++  CHECK(new_shortcut != nullptr);
++  auto &last_message_id = new_shortcut->last_assigned_message_id_;
++  last_message_id = max(last_message_id, old_shortcut->last_assigned_message_id_);
++  for (const auto &message : old_shortcut->messages_) {
++    last_message_id = max(last_message_id, message->message_id);
++  }
++  for (const auto &message : new_shortcut->messages_) {
++    last_message_id = max(last_message_id, message->message_id);
++  }
++
++  for (auto &message : old_shortcut->messages_) {
++    CHECK(message->shortcut_id == old_shortcut->shortcut_id_);
++    auto old_message_id = message->message_id;
++    CHECK(!old_message_id.is_server());
++    unregister_message_content(message.get(), source);
++    message->shortcut_id = new_shortcut->shortcut_id_;
++    if (get_message_it(new_shortcut, old_message_id) != new_shortcut->messages_.end() ||
++        deleted_message_full_ids_.count({new_shortcut->shortcut_id_, old_message_id})) {
++      message->message_id = get_next_message_id(new_shortcut, old_message_id.get_type());
++      if (message->media_album_id != 0) {
++        auto it = pending_message_group_sends_.find(message->media_album_id);
++        if (it != pending_message_group_sends_.end()) {
++          for (auto &message_id : it->second.message_ids) {
++            if (message_id == old_message_id) {
++              message_id = message->message_id;
++            }
++          }
++        }
++      }
++    }
++    register_message_content(message.get(), source);
++    new_shortcut->messages_.push_back(std::move(message));
++    new_shortcut->local_total_count_++;
++  }
++  old_shortcut->messages_.clear();
++  sort_quick_reply_messages(new_shortcut->messages_);
++}
++
+@@ -3122,0 +3184,1 @@
++  new_shortcut->last_assigned_message_id_ = old_shortcut->last_assigned_message_id_;
+@@ -3174,0 +3237,3 @@
++    if (!shortcut->messages_.empty()) {
++      shortcut->last_assigned_message_id_ = shortcut->messages_.back()->message_id;
++    }
+@@ -3175,0 +3241,2 @@
++    vector<MessageId> failed_edit_message_ids;
++    vector<int64> failed_random_ids;
+@@ -3189,1 +3256,7 @@
+-          being_sent_messages.push_back(message.get());
++          if (can_message_content_have_input_media(td_, message->edited_content.get(), false)) {
++            being_sent_messages.push_back(message.get());
++          } else {
++            LOG(ERROR) << "Can't continue to edit " << message->message_id << " in " << message->shortcut_id << " to "
++                       << message->edited_content->get_type();
++            failed_edit_message_ids.push_back(message->message_id);
++          }
+@@ -3192,1 +3265,6 @@
+-        being_sent_messages.push_back(message.get());
++        if (message->inline_query_id != 0 || can_message_content_have_input_media(td_, message->content.get(), false)) {
++          being_sent_messages.push_back(message.get());
++        } else {
++          LOG(ERROR) << "Can't continue to send " << message->content->get_type() << " to " << message->shortcut_id;
++          failed_random_ids.push_back(message->random_id);
++        }
+@@ -3198,0 +3277,7 @@
++    for (auto message_id : failed_edit_message_ids) {
++      on_failed_edit_quick_reply_message(shortcut->shortcut_id_, message_id);
++    }
++    if (!failed_random_ids.empty()) {
++      on_failed_send_quick_reply_messages(shortcut->shortcut_id_, std::move(failed_random_ids),
++                                          Status::Error(400, "Message content is inaccessible"));
++    }
+
+diff --git a/td/telegram/QuickReplyManager.h b/td/telegram/QuickReplyManager.h
+@@ -52,0 +53,2 @@
++  QuickReplyShortcutId get_persistent_shortcut_id(QuickReplyShortcutId shortcut_id) const;
++
+@@ -280,0 +283,2 @@
++  Shortcut *get_shortcut_by_random_ids(const vector<int64> &random_ids);
++
+@@ -309,0 +314,2 @@
++  void move_local_messages(Shortcut *old_shortcut, Shortcut *new_shortcut, const char *source);
++
+
+diff --git a/td/telegram/SecretChatActor.cpp b/td/telegram/SecretChatActor.cpp
+@@ -542,1 +542,1 @@
+-      TRY_STATUS(auth_state_.handshake.run_checks(true, context_->dh_callback()));
++      TRY_STATUS(auth_state_.handshake.run_checks());
+@@ -849,1 +848,0 @@
+-  CHECK(is_aligned_pointer<4>(data.data()));
+@@ -850,0 +850,1 @@
++  CHECK(is_aligned_pointer<4>(data.data()));
+@@ -1889,1 +1889,1 @@
+-  auth_state_.handshake.set_g_a(update.g_a_.as_slice());
++  TRY_STATUS(auth_state_.handshake.set_g_a(update.g_a_.as_slice()));
+@@ -1920,2 +1920,1 @@
+-    auth_state_.handshake.set_g_a(update.g_a_or_b_.as_slice());
+-    TRY_STATUS(auth_state_.handshake.run_checks(true, context_->dh_callback()));
++    TRY_STATUS(auth_state_.handshake.set_g_a(update.g_a_or_b_.as_slice()));
+@@ -2250,2 +2249,1 @@
+-  pfs_state_.handshake.set_g_a(request_key.g_a_.as_slice());
+-  TRY_STATUS(pfs_state_.handshake.run_checks(true, context_->dh_callback()));
++  TRY_STATUS(pfs_state_.handshake.set_g_a(request_key.g_a_.as_slice()));
+@@ -2269,2 +2267,1 @@
+-  pfs_state_.handshake.set_g_a(accept_key.g_b_.as_slice());
+-  TRY_STATUS(pfs_state_.handshake.run_checks(true, context_->dh_callback()));
++  TRY_STATUS(pfs_state_.handshake.set_g_a(accept_key.g_b_.as_slice()));
+
+diff --git a/td/telegram/SuggestedActionManager.cpp b/td/telegram/SuggestedActionManager.cpp
+@@ -13,0 +14,1 @@
++#include "td/telegram/DialogParticipant.h"
+@@ -245,1 +246,1 @@
+-  if (it == dialog_suggested_actions_.end() && !pending_suggestions.empty()) {
++  if (it == dialog_suggested_actions_.end() && pending_suggestions.empty()) {
+@@ -254,1 +255,3 @@
+-           !td_->chat_manager_->can_convert_channel_to_gigagroup(dialog_id.get_channel_id()))) {
++           !td_->chat_manager_->can_convert_channel_to_gigagroup(dialog_id.get_channel_id()) ||
++           td_->chat_manager_->get_channel_default_permissions(dialog_id.get_channel_id()) !=
++               RestrictedRights::restrict_all())) {
+
+diff --git a/td/telegram/ThemeManager.cpp b/td/telegram/ThemeManager.cpp
+@@ -1311,1 +1311,1 @@
+-  TRY_STATUS_PROMISE(promise, td_->dialog_manager_->check_dialog_access(dialog_id, false, AccessRights::Write,
++  TRY_STATUS_PROMISE(promise, td_->dialog_manager_->check_dialog_access(dialog_id, false, AccessRights::Read,
+@@ -1313,2 +1313,8 @@
+-  if (dialog_id != td_->dialog_manager_->get_my_dialog_id() && dialog_id.get_type() != DialogType::Channel) {
+-    return promise.set_error(400, "Can't change theme of the chat");
++  if (dialog_id != td_->dialog_manager_->get_my_dialog_id()) {
++    if (dialog_id.get_type() != DialogType::Channel) {
++      return promise.set_error(400, "Can't change theme of the chat");
++    }
++    if (!td_->chat_manager_->get_channel_permissions(dialog_id.get_channel_id())
++             .can_change_info_and_settings_as_administrator()) {
++      return promise.set_error(400, "Not enough rights to change theme of the chat");
++    }
+
+diff --git a/td/telegram/TonWalletManager.cpp b/td/telegram/TonWalletManager.cpp
+@@ -31,0 +32,2 @@
++#include "td/actor/SleepActor.h"
++
+@@ -702,0 +705,1 @@
++    td_->ton_wallet_manager_->on_wallet_transaction_sent();
+@@ -1589,0 +1593,1 @@
++  next_wallet_state_reload_at_ = Time::now() + 2900;
+@@ -1594,1 +1597,0 @@
+-  next_wallet_state_reload_at_ = Time::now() + 3500;
+@@ -1617,0 +1621,1 @@
++  TRY_STATUS_PROMISE(promise, G()->close_status());
+@@ -1626,0 +1631,9 @@
++void TonWalletManager::on_wallet_transaction_sent() {
++  reload_wallet_state(Promise<Unit>());
++  for (auto delay : {1.0, 5.0, 15.0}) {
++    create_actor<SleepActor>("ReloadWalletStateSleepActor", delay, [actor_id = actor_id(this)] {
++      send_closure(actor_id, &TonWalletManager::reload_wallet_state, Promise<Unit>());
++    }).release();
++  }
++}
++
+
+diff --git a/td/telegram/TonWalletManager.h b/td/telegram/TonWalletManager.h
+@@ -47,0 +48,2 @@
++  void on_wallet_transaction_sent();
++
+

@@ -1,0 +1,2724 @@
+diff --git a/Telegram/SourceFiles/api/api_premium.cpp b/Telegram/SourceFiles/api/api_premium.cpp
+@@ -13,0 +14,1 @@
++#include "data/components/gift_auctions.h"
+@@ -25,0 +27,1 @@
++#include "storage/storage_account.h"
+@@ -607,12 +609,2 @@
+-				if (qs(data.vcurrency()) == Ui::kCreditsCurrency) {
+-					continue;
+-				}
+-
+-				const auto token = Token{ data.vusers().v, data.vmonths().v };
+-				_stores[token] = Store{
+-					.amount = data.vamount().v,
+-					.currency = qs(data.vcurrency()),
+-					.product = qs(data.vstore_product().value_or_empty()),
+-					.quantity = data.vstore_quantity().value_or_empty(),
+-				};
+-				if (!ranges::contains(_availablePresets, data.vusers().v)) {
++				if (addStore(data)
++					&& !ranges::contains(_availablePresets, data.vusers().v)) {
+@@ -670,0 +663,16 @@
++bool PremiumGiftCodeOptions::addStore(
++		const MTPDpremiumGiftCodeOption &data) {
++	const auto currency = qs(data.vcurrency());
++	if (currency == Ui::kCreditsCurrency) {
++		return false;
++	}
++	const auto token = Token{ data.vusers().v, data.vmonths().v };
++	_stores[token] = Store{
++		.amount = data.vamount().v,
++		.currency = currency,
++		.product = qs(data.vstore_product().value_or_empty()),
++		.quantity = data.vstore_quantity().value_or_empty(),
++	};
++	return true;
++}
++
+@@ -739,0 +748,1 @@
++			addStore(tlOptions.back().data());
+@@ -1240,1 +1249,1 @@
+-		uint64 giftId,
++		const std::vector<uint64> &giftIds,
+@@ -1247,1 +1255,0 @@
+-		.giftId = giftId,
+@@ -1254,0 +1263,2 @@
++
++	auto &known = session->giftAuctions().resaleAttributes(giftIds);
+@@ -1256,28 +1266,18 @@
+-		info.attributesHash = hash->v;
+-	}
+-	const auto &attributes = data.vattributes()
+-		? data.vattributes()->v
+-		: QVector<MTPStarGiftAttribute>();
+-	const auto &counters = data.vcounters()
+-		? data.vcounters()->v
+-		: QVector<MTPStarGiftAttributeCounter>();
+-	auto counts = base::flat_map<Data::GiftAttributeId, int>();
+-	counts.reserve(counters.size());
+-	for (const auto &counter : counters) {
+-		const auto &data = counter.data();
+-		counts.emplace(FromTL(data.vattribute()), data.vcount().v);
+-	}
+-	const auto count = [&](Data::GiftAttributeId id) {
+-		const auto i = counts.find(id);
+-		return i != end(counts) ? i->second : 0;
+-	};
+-	info.models.reserve(attributes.size());
+-	info.patterns.reserve(attributes.size());
+-	info.backdrops.reserve(attributes.size());
+-	for (const auto &attribute : attributes) {
+-		attribute.match([&](const MTPDstarGiftAttributeModel &data) {
+-			const auto parsed = FromTL(session, data);
+-			info.models.push_back({
+-				.model = parsed,
+-				.count = count(Data::IdFor(parsed)),
+-				.crafted = data.is_crafted(),
++		auto now = Data::ResaleGiftsAttributes{ .hash = uint64(hash->v) };
++		const auto &attributes = data.vattributes()
++			? data.vattributes()->v
++			: QVector<MTPStarGiftAttribute>();
++		now.models.reserve(attributes.size());
++		now.patterns.reserve(attributes.size());
++		now.backdrops.reserve(attributes.size());
++		for (const auto &attribute : attributes) {
++			attribute.match([&](const MTPDstarGiftAttributeModel &data) {
++				now.models.push_back({
++					.model = FromTL(session, data),
++					.crafted = data.is_crafted(),
++				});
++			}, [&](const MTPDstarGiftAttributePattern &data) {
++				now.patterns.push_back({ FromTL(session, data) });
++			}, [&](const MTPDstarGiftAttributeBackdrop &data) {
++				now.backdrops.push_back({ FromTL(data) });
++			}, [](const MTPDstarGiftAttributeOriginalDetails &data) {
+@@ -1285,8 +1285,26 @@
+-		}, [&](const MTPDstarGiftAttributePattern &data) {
+-			const auto parsed = FromTL(session, data);
+-			info.patterns.push_back({ parsed, count(Data::IdFor(parsed)) });
+-		}, [&](const MTPDstarGiftAttributeBackdrop &data) {
+-			const auto parsed = FromTL(data);
+-			info.backdrops.push_back({ parsed, count(Data::IdFor(parsed)) });
+-		}, [](const MTPDstarGiftAttributeOriginalDetails &data) {
+-		});
++		}
++		known = std::move(now);
++		if (giftIds.empty()) {
++			session->local().writeGiftMarketAttributes(known);
++		}
++	}
++	if (const auto counters = data.vcounters()) {
++		auto counts = base::flat_map<Data::GiftAttributeId, int>();
++		counts.reserve(counters->v.size());
++		for (const auto &counter : counters->v) {
++			const auto &data = counter.data();
++			counts.emplace(FromTL(data.vattribute()), data.vcount().v);
++		}
++		const auto count = [&](const auto &attribute) {
++			const auto i = counts.find(Data::IdFor(attribute));
++			return (i != end(counts)) ? i->second : 0;
++		};
++		for (auto &entry : known.models) {
++			entry.count = count(entry.model);
++		}
++		for (auto &entry : known.patterns) {
++			entry.count = count(entry.pattern);
++		}
++		for (auto &entry : known.backdrops) {
++			entry.count = count(entry.backdrop);
++		}
+@@ -1293,0 +1312,3 @@
++	info.models = known.models;
++	info.patterns = known.patterns;
++	info.backdrops = known.backdrops;
+@@ -1314,1 +1335,1 @@
+-			| (filter.attributesHash ? Flag::f_attributes_hash : Flag())
++			| Flag::f_attributes_hash
+@@ -1316,0 +1338,2 @@
++		const auto &known = session->giftAuctions().resaleAttributes(
++			filter.giftIds);
+@@ -1320,1 +1343,1 @@
+-				MTP_long(filter.attributesHash.value_or(0)),
++				MTP_long(known.hash),
+@@ -1329,1 +1352,4 @@
+-			consumer.put_next(ParseResaleGifts(session, 0, result));
++			consumer.put_next(ParseResaleGifts(
++				session,
++				filter.giftIds,
++				result));
+
+diff --git a/Telegram/SourceFiles/boxes/gift_market_filter_box.cpp b/Telegram/SourceFiles/boxes/gift_market_filter_box.cpp
+@@ -10,2 +9,0 @@
+-#include "api/api_premium.h"
+-#include "base/timer.h"
+@@ -52,3 +49,0 @@
+-constexpr auto kFloorsBatchLimit = 100;
+-constexpr auto kFloorsDelay = crl::time(300);
+-
+@@ -65,1 +59,0 @@
+-	FlatLabel *price = nullptr;
+@@ -347,20 +340,0 @@
+-[[nodiscard]] uint64 VisibleWithoutFloor(
+-		const std::vector<Entry> &entries,
+-		const base::flat_map<uint64, CreditsAmount> &floors,
+-		VisibleRange visible) {
+-	auto result = (const Entry*)nullptr;
+-	for (const auto &entry : entries) {
+-		const auto button = entry.button.get();
+-		const auto top = button->y();
+-		if (button->isHidden()
+-			|| top >= visible.bottom
+-			|| top + button->height() <= visible.top
+-			|| floors.contains(entry.row.id)
+-			|| (result && result->button->y() < top)) {
+-			continue;
+-		}
+-		result = &entry;
+-	}
+-	return result ? result->row.id : 0;
+-}
+-
+@@ -433,1 +406,0 @@
+-		.price = price,
+@@ -494,5 +466,0 @@
+-		base::flat_map<uint64, CreditsAmount> floors;
+-		VisibleRange visible;
+-		rpl::lifetime floorsRequest;
+-		base::Timer floorsTimer;
+-		bool floorsSingles = false;
+@@ -505,1 +472,0 @@
+-	const auto floorsGiftId = args.floorsGiftId;
+@@ -564,1 +531,1 @@
+-		object_ptr<VisibleRangeWidget>(box),
++		object_ptr<RpWidget>(box),
+@@ -575,7 +541,0 @@
+-	const auto scheduleFloor = [=] {
+-		if (state->floorsSingles
+-			&& !state->floorsRequest
+-			&& !state->floorsTimer.isActive()) {
+-			state->floorsTimer.callOnce(kFloorsDelay);
+-		}
+-	};
+@@ -636,4 +595,0 @@
+-		const auto visibleTop = box->scrollTop() - container->y();
+-		container->setVisibleTopBottom(
+-			visibleTop,
+-			visibleTop + box->scrollHeight());
+@@ -641,1 +596,0 @@
+-		scheduleFloor();
+@@ -656,12 +610,0 @@
+-	const auto installFloors = [=] {
+-		auto changed = false;
+-		for (auto &entry : state->entries) {
+-			const auto i = state->floors.find(entry.row.id);
+-			if (i != end(state->floors) && entry.row.price != i->second) {
+-				entry.row.price = i->second;
+-				SetPriceText(entry.price, i->second);
+-				changed = true;
+-			}
+-		}
+-		return changed;
+-	};
+@@ -687,1 +629,0 @@
+-		installFloors();
+@@ -775,58 +716,0 @@
+-	if (floorsGiftId) {
+-		const auto floorsFilter = Data::ResaleGiftsFilter{
+-			.giftIds = { floorsGiftId },
+-			.sort = Data::ResaleGiftsSort::Price,
+-		};
+-		const auto applyFloors = [=](const Data::ResaleGiftsDescriptor &slice) {
+-			for (const auto &gift : slice.list) {
+-				state->floors.emplace(
+-					Data::IdFor(gift.unique->model).value,
+-					Data::UniqueGiftResaleAsked(*gift.unique));
+-			}
+-			if (installFloors()
+-				&& state->order.current() != PriceOrder::Default) {
+-				refresh();
+-			}
+-		};
+-		const auto floorsDone = [=] {
+-			state->floorsRequest.destroy();
+-			scheduleFloor();
+-		};
+-		state->floorsTimer.setCallback([=] {
+-			const auto id = VisibleWithoutFloor(
+-				state->entries,
+-				state->floors,
+-				state->visible);
+-			if (!id) {
+-				return;
+-			}
+-			auto filter = floorsFilter;
+-			filter.attributes.emplace(Data::GiftAttributeId{
+-				.value = id,
+-				.type = Data::GiftAttributeIdType::Model,
+-			});
+-			state->floorsRequest = Api::ResaleGiftsMergedSlice(
+-				session,
+-				std::move(filter),
+-				QString(),
+-				1
+-			) | rpl::on_next_done(applyFloors, [=] {
+-				state->floors.emplace(id, CreditsAmount());
+-				floorsDone();
+-			});
+-		});
+-		state->floorsRequest = Api::ResaleGiftsMergedSlice(
+-			session,
+-			floorsFilter,
+-			QString(),
+-			kFloorsBatchLimit
+-		) | rpl::on_next_done([=](const Data::ResaleGiftsDescriptor &slice) {
+-			state->floorsSingles = !slice.offset.isEmpty();
+-			applyFloors(slice);
+-		}, floorsDone);
+-		container->visibleRange() | rpl::on_next([=](VisibleRange range) {
+-			state->visible = range;
+-			scheduleFloor();
+-		}, container->lifetime());
+-	}
+-
+
+diff --git a/Telegram/SourceFiles/boxes/language_list_loader.cpp b/Telegram/SourceFiles/boxes/language_list_loader.cpp
+@@ -0,0 +1,137 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "boxes/language_list_loader.h"
++
++#include "boxes/language_box.h"
++#include "lang/lang_cloud_manager.h"
++#include "lang/lang_instance.h"
++#include "lang/lang_keys.h"
++#include "settings/settings_common.h"
++#include "ui/effects/skeleton_glare.h"
++#include "ui/widgets/buttons.h"
++#include "ui/wrap/padding_wrap.h"
++#include "ui/wrap/vertical_layout.h"
++#include "ui/painter.h"
++
++#include "styles/style_boxes.h"
++#include "styles/style_layers.h"
++#include "styles/style_passport.h"
++#include "styles/style_settings.h"
++
++namespace {
++
++Fn<void()> ShowSkeleton(
++		not_null<Ui::VerticalLayout*> rows,
++		rpl::producer<int> available) {
++	const auto height = LanguageList::RowHeight();
++	const auto overlay = rows->add(object_ptr<Ui::FixedHeightWidget>(rows));
++	const auto glare = overlay->lifetime().make_state<Ui::Skeleton::Glare>(
++		overlay,
++		st::windowBg->c);
++	const auto fade = overlay->lifetime()
++		.make_state<Ui::Animations::Simple>();
++	std::move(available) | rpl::on_next([=](int h) {
++		overlay->resize(overlay->width(), h);
++	}, overlay->lifetime());
++	overlay->paintRequest() | rpl::on_next([=](QRect clip) {
++		auto p = QPainter(overlay);
++		auto hq = PainterHighQualityEnabler(p);
++		p.setOpacity(fade->value(1.));
++		p.fillRect(clip, st::windowBg);
++		p.setPen(Qt::NoPen);
++		p.setBrush(st::windowBgOver);
++		const auto w = overlay->width();
++		const auto pad = st::passportRowPadding.left();
++		const auto radio = st::langsRadio.diameter;
++		const auto left = 2 * pad + radio;
++		const auto unit = std::max(w - left - pad, 0) / 12;
++		const auto bar = st::normalFont->height / 2;
++		const auto start = st::defaultBox.margin.top();
++		for (auto i = 0; start + i * height < clip.bottom(); ++i) {
++			const auto y = start + i * height;
++			const auto circle = QRect(
++				pad,
++				y + (height - radio) / 2,
++				radio,
++				radio);
++			p.drawEllipse(style::rtlrect(circle, w));
++			const auto line = [&](int top, int length, int h) {
++				const auto rect = QRect(
++					left,
++					top + (h - bar) / 2,
++					length,
++					bar);
++				const auto radius = bar / 2.;
++				p.drawRoundedRect(style::rtlrect(rect, w), radius, radius);
++			};
++			const auto top = y + st::passportRowPadding.top();
++			line(top, (3 + i % 3) * unit, st::semiboldFont->height);
++			line(
++				top + st::semiboldFont->height + st::passportRowSkip,
++				(2 + (i + 1) % 3) * unit,
++				st::normalFont->height);
++		}
++		glare->paint(p, overlay->size());
++	}, overlay->lifetime());
++	return [=] {
++		if (anim::Disabled()) {
++			overlay->deleteLater();
++			return;
++		}
++		glare->stop();
++		overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
++		overlay->raise();
++		overlay->show();
++		const auto repaint = [=] {
++			overlay->update();
++			if (!fade->animating()) {
++				overlay->hide();
++				overlay->deleteLater();
++			}
++		};
++		fade->start(repaint, 1., 0., st::fadeWrapDuration);
++	};
++}
++
++} // namespace
++
++void LoadLanguageList(
++		not_null<Ui::VerticalLayout*> rows,
++		rpl::producer<int> available,
++		Fn<void(not_null<LanguageList*>)> ready) {
++	rows->clear();
++	auto &manager = Lang::CurrentCloudManager();
++	const auto show = [=] {
++		ready(rows->add(object_ptr<LanguageList>(rows)));
++	};
++	if (!manager.languageList().empty()) {
++		show();
++	} else {
++		const auto reveal = ShowSkeleton(rows, rpl::duplicate(available));
++		rpl::merge(
++			manager.languageListChanged(),
++			manager.languageListFailed()
++		) | rpl::take(1) | rpl::on_next([=, &manager] {
++			if (manager.languageList().empty()) {
++				rows->clear();
++				const auto retry = Settings::AddButtonWithIcon(
++					rows,
++					tr::lng_bot_download_retry(),
++					st::settingsButtonLightNoIcon);
++				retry->setClickedCallback([=] {
++					LoadLanguageList(rows, rpl::duplicate(available), ready);
++				});
++			} else {
++				rows->detachRows();
++				show();
++				reveal();
++			}
++		}, rows->lifetime());
++	}
++	manager.requestLanguageList();
++}
+diff --git a/Telegram/SourceFiles/boxes/peers/edit_peer_permissions_box.cpp b/Telegram/SourceFiles/boxes/peers/edit_peer_permissions_box.cpp
+@@ -666,0 +667,2 @@
++	auto highlightWidget = QPointer<Ui::RpWidget>();
++	const auto highlightFlags = descriptor.highlightFlags;
+@@ -706,0 +709,3 @@
++				if (descriptor.expandHighlighted && highlightFlags == flags) {
++					highlightWidget = button;
++				}
+@@ -728,0 +734,3 @@
++				if (highlightFlags && highlightFlags == flags) {
++					highlightWidget = button.get();
++				}
+@@ -794,2 +801,0 @@
+-	auto highlightWidget = QPointer<Ui::RpWidget>();
+-	const auto highlightFlags = descriptor.highlightFlags;
+@@ -817,1 +823,3 @@
+-			raw->hide(anim::type::instant);
++			const auto expand = highlightWidget
++				&& highlightWidget->parentWidget() == verticalLayout;
++			raw->toggle(expand, anim::type::instant);
+@@ -826,1 +834,1 @@
+-			if (highlightFlags && (sectionFlags & highlightFlags)) {
++			if (!highlightWidget && (sectionFlags & highlightFlags)) {
+@@ -1565,1 +1573,2 @@
+-		PowerSaving::Flags highlightFlags) {
++		PowerSaving::Flags highlightFlags,
++		bool expandHighlighted) {
+@@ -1569,0 +1579,1 @@
++	descriptor.expandHighlighted = expandHighlighted;
+
+diff --git a/Telegram/SourceFiles/calls/calls_panel.cpp b/Telegram/SourceFiles/calls/calls_panel.cpp
+@@ -28,0 +29,1 @@
++#include "core/shortcuts.h"
+@@ -67,2 +67,0 @@
+-#include <QtWidgets/QApplication>
+-#include <QtGui/QWindow>
+@@ -69,0 +69,1 @@
++#include <QtGui/QWindow>
+@@ -70,0 +71,1 @@
++#include <QtWidgets/QApplication>
+@@ -274,0 +276,8 @@
++bool Panel::canHandleShortcut() const {
++	return _call
++		&& isActive()
++		&& !_window->isLayerShown()
++		&& !_devicesMenu
++		&& !QApplication::activePopupWidget();
++}
++
+@@ -279,0 +289,1 @@
++	Shortcuts::Listen(window());
+@@ -281,1 +291,1 @@
+-	base::install_event_filter(window().get(), [=](not_null<QEvent*> e) {
++	const auto filter = [=](not_null<QEvent*> e) {
+@@ -286,2 +296,3 @@
+-			if ((static_cast<QKeyEvent*>(e.get())->key() == Qt::Key_Escape)
+-				&& window()->isFullScreen()) {
++			const auto event = static_cast<QKeyEvent*>(e.get());
++			const auto key = event->key();
++			if (key == Qt::Key_Escape && window()->isFullScreen()) {
+@@ -288,0 +300,19 @@
++				return base::EventFilterResult::Cancel;
++			}
++			if (event->isAutoRepeat()
++				|| (event->modifiers() & ~Qt::KeypadModifier)
++				|| !canHandleShortcut()) {
++				return base::EventFilterResult::Continue;
++			}
++			const auto enter = (key == Qt::Key_Return)
++				|| (key == Qt::Key_Enter);
++			if (enter && _call->state() == State::WaitingUserConfirmation) {
++				_startOutgoingRequests.fire(false);
++				return base::EventFilterResult::Cancel;
++			} else if (_call->isIncomingWaiting()
++				&& (enter || key == Qt::Key_Escape)) {
++				const auto button = enter
++					? _answerHangupRedial.get()
++					: _decline->entity();
++				button->clicked({}, Qt::LeftButton);
++				return base::EventFilterResult::Cancel;
+@@ -311,1 +341,2 @@
+-	}, lifetime());
++	};
++	base::install_event_filter(window().get(), filter, lifetime());
+@@ -441,0 +473,19 @@
++	Shortcuts::Requests(
++	) | rpl::filter([=] {
++		return canHandleShortcut()
++			&& (_call->isIncomingWaiting()
++				|| _call->state() == State::Established);
++	}) | rpl::on_next([=](not_null<Shortcuts::Request*> request) {
++		using Command = Shortcuts::Command;
++		const auto mic = request->check(Command::ToggleCallMicrophone);
++		if (mic || request->check(Command::ToggleCallCamera)) {
++			request->handle([=] {
++				controlsShownForce(true);
++				_controlsShownForceTimer.callOnce(kHideControlsQuickTimeout);
++				const auto button = mic ? _mute->entity() : _camera.get();
++				button->clicked({}, Qt::LeftButton);
++				return true;
++			});
++		}
++	}, lifetime());
++
+
+diff --git a/Telegram/SourceFiles/calls/group/calls_group_settings.cpp b/Telegram/SourceFiles/calls/group/calls_group_settings.cpp
+@@ -847,0 +848,6 @@
++		call->stateValue(
++		) | rpl::filter(&GroupCall::IsEnding) | rpl::on_next([=] {
++			state->levelUpdateTimer.cancel();
++			state->micTester = nullptr;
++		}, box->lifetime());
++
+@@ -851,1 +857,3 @@
+-				if (MicrophonePermissionUndecided()) {
++				if (!weakCall
++					|| GroupCall::IsEnding(weakCall->state())
++					|| MicrophonePermissionUndecided()) {
+
+diff --git a/Telegram/SourceFiles/core/crash_report_window.cpp b/Telegram/SourceFiles/core/crash_report_window.cpp
+@@ -10,1 +10,1 @@
+-#include "core/crash_reports.h"
++#include "base/zlib_help.h"
+@@ -11,0 +12,1 @@
++#include "core/crash_reports.h"
+@@ -13,1 +13,0 @@
+-#include "core/update_checker.h"
+@@ -14,0 +15,1 @@
++#include "core/update_checker.h"
+@@ -16,1 +16,0 @@
+-#include "window/main_window.h"
+@@ -18,1 +18,1 @@
+-#include "base/zlib_help.h"
++#include "window/main_window.h"
+@@ -20,2 +20,1 @@
+-#include <QtWidgets/QFileDialog>
+-#include <QtWidgets/QMenu>
++#include <QtCore/QStandardPaths>
+@@ -23,0 +23,1 @@
++#include <QtGui/QDesktopServices>
+@@ -27,3 +27,2 @@
+-#include <QtGui/QDesktopServices>
+-#include <QtCore/QStandardPaths>
+-#include <QtCore/QTimer>
++#include <QtWidgets/QFileDialog>
++#include <QtWidgets/QMenu>
+@@ -248,3 +247,6 @@
+-	_label.setText(u"Could not start Telegram Desktop!\nYou can see complete log below:"_q);
+-
+-	_log.setPlainText(Logs::full());
++	const auto log = Logs::full();
++	_label.setText(log.isEmpty()
++		? u"Could not start Telegram Desktop!"_q
++		: u"Could not start Telegram Desktop!\n"
++			"You can see complete log below:"_q);
++	_log.setPlainText(log.isEmpty() ? CrashReports::OpenError() : log);
+
+diff --git a/Telegram/SourceFiles/core/sandbox.cpp b/Telegram/SourceFiles/core/sandbox.cpp
+@@ -40,0 +41,4 @@
++#ifndef DESKTOP_APP_DISABLE_PRIVATE_QT_API
++#include <private/qdnd_p.h>
++#endif // !DESKTOP_APP_DISABLE_PRIVATE_QT_API
++
+@@ -722,0 +727,6 @@
++#ifndef DESKTOP_APP_DISABLE_PRIVATE_QT_API
++	if (e->type() == QEvent::DragEnter) {
++		// Qt keeps a bare pointer to a target destroyed without a leave.
++		QDragManager::self()->setCurrentTarget(nullptr, true);
++	}
++#endif // !DESKTOP_APP_DISABLE_PRIVATE_QT_API
+
+diff --git a/Telegram/SourceFiles/data/components/recent_shared_media_gifts.cpp b/Telegram/SourceFiles/data/components/recent_shared_media_gifts.cpp
+@@ -29,0 +30,11 @@
++[[nodiscard]] Fn<void(const MTP::Error&)> PinError(
++		std::shared_ptr<ChatHelpers::Show> show) {
++	return [=](const MTP::Error &error) {
++		if (show
++			&& !MTP::IgnoreError(error)
++			&& !Ui::ShowGiftErrorToast(show, error)) {
++			MTP::ShowErrorFallback(show, error);
++		}
++	};
++}
++
+@@ -58,17 +69,13 @@
+-		bool onlyPinnedToTop) {
+-	const auto it = _recent.find(peer->id);
+-	if (it != _recent.end()) {
+-		auto &entry = it->second;
+-		if (entry.lastRequestTime
+-			&& entry.lastRequestTime + kReloadThreshold > crl::now()) {
+-			done(filterGifts(entry.gifts, onlyPinnedToTop));
+-			return;
+-		}
+-		if (entry.requestId) {
+-			entry.pendingCallbacks.push_back([=] {
+-				const auto it = _recent.find(peer->id);
+-				if (it != _recent.end()) {
+-					done(filterGifts(it->second.gifts, onlyPinnedToTop));
+-				}
+-			});
+-			return;
++		bool onlyPinnedToTop,
++		Fn<void(const MTP::Error&)> fail) {
++	auto &entry = _recent[peer->id];
++	if (entry.lastRequestTime
++		&& entry.lastRequestTime + kReloadThreshold > crl::now()) {
++		done(filterGifts(entry.gifts, onlyPinnedToTop));
++		return;
++	}
++	const auto callback = [=](const MTP::Error *error) {
++		if (error && fail) {
++			fail(*error);
++		} else {
++			done(filterGifts(_recent[peer->id].gifts, onlyPinnedToTop));
+@@ -75,0 +83,4 @@
++	};
++	if (entry.requestId) {
++		entry.pendingCallbacks.push_back(callback);
++		return;
+@@ -77,2 +88,1 @@
+-
+-	const auto finish = [=] {
++	const auto finish = [=](const MTP::Error *error) {
+@@ -82,3 +92,3 @@
+-		done(filterGifts(entry.gifts, onlyPinnedToTop));
+-		for (const auto &callback : pending) {
+-			callback();
++		callback(error);
++		for (const auto &other : pending) {
++			other(error);
+@@ -87,1 +97,1 @@
+-	_recent[peer->id].requestId = peer->session().api().request(
++	entry.requestId = peer->session().api().request(
+@@ -109,2 +119,2 @@
+-		finish();
+-	}).fail(finish).send();
++		finish(nullptr);
++	}).fail([=](const MTP::Error &error) { finish(&error); }).send();
+@@ -150,5 +160,1 @@
+-	}).fail([=](const MTP::Error &error) {
+-		if (!Ui::ShowGiftErrorToast(show, error)) {
+-			show->showToast(error.type());
+-		}
+-	}).send();
++	}).fail(PinError(show)).send();
+@@ -163,1 +169,3 @@
+-		std::shared_ptr<Data::UniqueGift> replacingData) {
++		std::shared_ptr<Data::UniqueGift> replacingData,
++		const Data::SavedStarGiftId &replacingId) {
++	const auto limit = _session->appConfig().pinnedGiftsLimit();
+@@ -165,1 +172,0 @@
+-		const auto limit = _session->appConfig().pinnedGiftsLimit();
+@@ -167,0 +175,9 @@
++		for (const auto &gift : gifts) {
++			const auto &unique = gift.info.unique;
++			const auto replaced = replacingData
++				&& unique
++				&& (unique->id == replacingData->id);
++			if (gift.pinned && !replaced && gift.manageId != manageId) {
++				manageIds.push_back(gift.manageId);
++			}
++		}
+@@ -169,7 +185,2 @@
+-			for (const auto &gift : gifts) {
+-				if (gift.pinned && gift.manageId != manageId) {
+-					manageIds.push_back(gift.manageId);
+-					if (manageIds.size() >= limit - 1) {
+-						break;
+-					}
+-				}
++			if (manageIds.size() >= limit) {
++				return;
+@@ -178,6 +188,0 @@
+-		} else {
+-			for (const auto &gift : gifts) {
+-				if (gift.pinned && gift.manageId != manageId) {
+-					manageIds.push_back(gift.manageId);
+-				}
+-			}
+@@ -187,0 +193,6 @@
++				if (replacingId) {
++					_session->data().notifyGiftUpdate({
++						.id = replacingId,
++						.action = GiftAction::Unpin,
++					});
++				}
+@@ -224,2 +235,5 @@
+-					const auto &tlGift = result.data().vgifts().v.front();
+-					if (auto parsed = Api::FromTL(peer, tlGift)) {
++					const auto &list = result.data().vgifts().v;
++					if (list.isEmpty()) {
++						return;
++					}
++					if (auto parsed = Api::FromTL(peer, list.front())) {
+@@ -245,1 +259,11 @@
+-	request(peer, performToggle, true);
++	if (pinned && !replacingData) {
++		const auto i = _recent.find(peer->id);
++		if (i != end(_recent)
++			&& ranges::count(
++				i->second.gifts,
++				true,
++				&SavedStarGift::pinned) >= limit) {
++			clearLastRequestTime(peer);
++		}
++	}
++	request(peer, performToggle, true, PinError(show));
+@@ -270,1 +294,1 @@
+-	request(peer, performReorder, true);
++	request(peer, performReorder, true, PinError(show));
+
+diff --git a/Telegram/SourceFiles/data/components/recent_shared_media_gifts.h b/Telegram/SourceFiles/data/components/recent_shared_media_gifts.h
+@@ -19,0 +20,4 @@
++namespace MTP {
++class Error;
++} // namespace MTP
++
+@@ -30,1 +34,2 @@
+-		bool onlyPinnedToTop = false);
++		bool onlyPinnedToTop = false,
++		Fn<void(const MTP::Error&)> fail = nullptr);
+@@ -40,1 +45,2 @@
+-		std::shared_ptr<Data::UniqueGift> replacingData = nullptr);
++		std::shared_ptr<Data::UniqueGift> replacingData = nullptr,
++		const Data::SavedStarGiftId &replacingId = {});
+@@ -64,1 +70,1 @@
+-		std::vector<Fn<void()>> pendingCallbacks;
++		std::vector<Fn<void(const MTP::Error*)>> pendingCallbacks;
+
+diff --git a/Telegram/SourceFiles/data/data_star_gift.cpp b/Telegram/SourceFiles/data/data_star_gift.cpp
+@@ -11,0 +12,1 @@
++#include "data/components/gift_auctions.h"
+@@ -326,0 +328,2 @@
++		const auto &known = session->giftAuctions().resaleAttributes(
++			{ giftId });
+@@ -344,1 +347,1 @@
+-				MTP_long(filter.attributesHash.value_or(0)),
++				MTP_long(known.hash),
+@@ -351,1 +354,3 @@
+-			consumer.put_next(Api::ParseResaleGifts(session, giftId, result));
++			auto slice = Api::ParseResaleGifts(session, { giftId }, result);
++			slice.giftId = giftId;
++			consumer.put_next(std::move(slice));
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -64,0 +65,1 @@
++#include "history/view/history_view_bot_thread_button.h"
+@@ -82,1 +82,0 @@
+-#include "history/history_drag_area.h"
+@@ -536,0 +537,6 @@
++	if (mode() == Mode::History && !_topic) {
++		BotThreadButton::TrackLastTopic(
++			_history,
++			[=] { _inner->updateSize(); },
++			_inner->lifetime());
++	}
+@@ -1182,0 +1189,4 @@
++	if (_attachDragAreas.document) {
++		_attachDragAreas.document->raise();
++		_attachDragAreas.photo->raise();
++	}
+@@ -1584,0 +1595,1 @@
++		session().frozenValue(),
+@@ -1591,1 +1602,1 @@
+-	) | rpl::map([=](auto, auto, auto, auto) {
++	) | rpl::map([=] {
+@@ -1601,1 +1612,2 @@
+-			Data::PeerUpdate::Flag::Rights),
++			(Data::PeerUpdate::Flag::Rights
++				| Data::PeerUpdate::Flag::FullInfo)),
+@@ -1613,4 +1625,1 @@
+-		if (_bottom->isButtonActive()) {
+-			return Controls::WriteRestriction();
+-		}
+-		if (info) {
++		if (info && !_peer->isFreezeAppealChat()) {
+@@ -1653,1 +1662,3 @@
+-			.type = Controls::WriteRestrictionType::Rights,
++			.type = (text.premiumToLift
++				? Controls::WriteRestrictionType::PremiumRequired
++				: Controls::WriteRestrictionType::Rights),
+@@ -6298,7 +6308,0 @@
+-bool ChatWidget::lastForceReplyReplied() const {
+-	return _keyboard
+-		&& _keyboard->forceReply()
+-		&& _keyboard->forMsgId() == replyTo().messageId
+-		&& (_keyboard->forMsgId() == keyboardSourceId());
+-}
+-
+@@ -6710,1 +6714,1 @@
+-	const auto areas = DragArea::SetupDragAreaToContainer(
++	_attachDragAreas = DragArea::SetupDragAreaToContainer(
+@@ -6724,3 +6728,4 @@
+-	areas.document->setDroppedCallback(droppedCallback(false));
+-	areas.photo->setDroppedCallback(droppedCallback(true));
+-	areas.photo->setArchiveDroppedCallback([=](const QMimeData *data) {
++	_attachDragAreas.document->setDroppedCallback(droppedCallback(false));
++	_attachDragAreas.photo->setDroppedCallback(droppedCallback(true));
++	_attachDragAreas.photo->setArchiveDroppedCallback([=](
++			const QMimeData *data) {
+@@ -6754,0 +6760,2 @@
++		request->check(Command::StartCall, 1)
++			&& request->handle([=] { return _topBar->startCall(); });
+
+diff --git a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+@@ -576,1 +576,3 @@
+-	auto lastPinnedIndex = 0;
++	const auto session = &_window->session();
++	const auto limit = session->appConfig().pinnedGiftsLimit();
++	auto pinnedIndex = 0;
+@@ -578,3 +580,3 @@
+-		if (j->gift.pinned) {
+-			lastPinnedIndex = int(j - begin(*_list));
+-		} else {
++		if (j == i) {
++			continue;
++		} else if (!j->gift.pinned || pinnedIndex + 1 >= limit) {
+@@ -582,0 +585,1 @@
++		++pinnedIndex;
+@@ -585,2 +588,2 @@
+-	if (index != lastPinnedIndex) {
+-		base::reorder(*_list, index, lastPinnedIndex);
++	if (index != pinnedIndex) {
++		base::reorder(*_list, index, pinnedIndex);
+@@ -589,2 +591,0 @@
+-	const auto session = &_window->session();
+-	const auto limit = session->appConfig().pinnedGiftsLimit();
+@@ -999,0 +1001,3 @@
++	if (_descriptor.current().collectionId) {
++		return nullptr;
++	}
+@@ -1016,1 +1020,1 @@
+-	return [entries] {
++	return [entries, mine = _peer->isSelf()] {
+@@ -1026,0 +1031,1 @@
++				.in = mine,
+@@ -1227,1 +1232,1 @@
+-	entry.pinnedSavedGifts = collectionId > 0 ? nullptr : pinnedSavedGifts();
++	entry.pinnedSavedGifts = pinnedSavedGifts();
+@@ -2014,0 +2020,1 @@
++		_dragging.lastSelected = index;
+
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_agent_section.cpp b/Telegram/SourceFiles/info/profile/info_profile_agent_section.cpp
+@@ -24,0 +25,1 @@
++#include "ui/widgets/box_content_divider.h"
+@@ -339,0 +341,13 @@
++	if (bot->botInfo->hasMainApp) {
++		const auto skip = st::infoProfileSkip;
++		const auto divider = inner->add(
++			object_ptr<Ui::SlideWrap<Ui::BoxContentDivider>>(
++				inner,
++				object_ptr<Ui::BoxContentDivider>(inner),
++				QMargins{ 0, skip, 0, skip }));
++		divider->setDuration(st::infoSlideDuration);
++		divider->toggleOn(AgentKeysShownValue(bot, [](int count) {
++			return count == 1;
++		}));
++	}
++
+@@ -348,1 +362,1 @@
+-	blocks.addAbout({
++	blocks.addNote({
+@@ -390,1 +404,1 @@
+-	blocks.addAbout({
++	blocks.addNote({
+
+diff --git a/Telegram/SourceFiles/intro/intro_qr.cpp b/Telegram/SourceFiles/intro/intro_qr.cpp
+@@ -401,2 +401,1 @@
+-			Platform::WebAuthn::Login(loginData, crl::guard(this, [=](
+-					Platform::WebAuthn::LoginResult result) {
++			auto doneNative = [=](Platform::WebAuthn::LoginResult result) {
+@@ -407,0 +407,2 @@
++					} else if (result.error == Error::Native) {
++						showError(tr::lng_passkey_error_login());
+@@ -424,1 +425,5 @@
+-			}));
++			};
++			Platform::WebAuthn::Login(
++				this,
++				loginData,
++				crl::guard(this, std::move(doneNative)));
+
+diff --git a/Telegram/SourceFiles/platform/mac/global_menu_mac.mm b/Telegram/SourceFiles/platform/mac/global_menu_mac.mm
+@@ -21,0 +22,1 @@
++#include "platform/mac/menu_action_mac.h"
+@@ -24,1 +24,0 @@
+-#include "ui/text/text_utilities.h"
+@@ -30,1 +29,0 @@
+-#include <QtGui/QAction>
+@@ -35,2 +33,0 @@
+-#include <QtWidgets/QMenu>
+-#include <QtWidgets/QMenuBar>
+@@ -45,13 +42,13 @@
+-	bool logoutDisabled = false;
+-	bool undoDisabled = false;
+-	bool redoDisabled = false;
+-	bool cutDisabled = false;
+-	bool copyDisabled = false;
+-	bool pasteDisabled = false;
+-	bool deleteDisabled = false;
+-	bool selectAllDisabled = false;
+-	bool contactsDisabled = false;
+-	bool addContactDisabled = false;
+-	bool newGroupDisabled = false;
+-	bool newChannelDisabled = false;
+-	bool showTelegramDisabled = false;
++	bool logoutEnabled = false;
++	bool undoEnabled = false;
++	bool redoEnabled = false;
++	bool cutEnabled = false;
++	bool copyEnabled = false;
++	bool pasteEnabled = false;
++	bool deleteEnabled = false;
++	bool selectAllEnabled = false;
++	bool contactsEnabled = false;
++	bool addContactEnabled = false;
++	bool newGroupEnabled = false;
++	bool newChannelEnabled = false;
++	bool showTelegramEnabled = false;
+@@ -75,1 +72,1 @@
+-	void buildAppleMenu(QMenu *main);
++	void buildAppleMenu(NSMenu *main);
+@@ -77,3 +74,3 @@
+-	void buildFileMenu(QMenu *file);
+-	void buildEditMenu(QMenu *edit);
+-	void buildWindowMenu(QMenu *window);
++	void buildFileMenu(NSMenu *file);
++	void buildEditMenu(NSMenu *edit);
++	void buildWindowMenu(NSMenu *window);
+@@ -100,1 +97,1 @@
+-	std::unique_ptr<QMenuBar> _menuBar;
++	NSMenu *_menuBar = nullptr;
+@@ -106,28 +103,33 @@
+-	QMenu *_file = nullptr;
+-	QMenu *_edit = nullptr;
+-	QMenu *_window = nullptr;
+-	QAction *_about = nullptr;
+-	QAction *_checkForUpdates = nullptr;
+-	QAction *_preferences = nullptr;
+-	QAction *_logout = nullptr;
+-	QAction *_undo = nullptr;
+-	QAction *_redo = nullptr;
+-	QAction *_cut = nullptr;
+-	QAction *_copy = nullptr;
+-	QAction *_paste = nullptr;
+-	QAction *_delete = nullptr;
+-	QAction *_selectAll = nullptr;
+-	QAction *_contacts = nullptr;
+-	QAction *_addContact = nullptr;
+-	QAction *_newGroup = nullptr;
+-	QAction *_newChannel = nullptr;
+-	QAction *_showTelegram = nullptr;
+-	QAction *_fullScreen = nullptr;
+-	QAction *_emoji = nullptr;
+-	QAction *_bold = nullptr;
+-	QAction *_italic = nullptr;
+-	QAction *_underline = nullptr;
+-	QAction *_strikeOut = nullptr;
+-	QAction *_blockquote = nullptr;
+-	QAction *_monospace = nullptr;
+-	QAction *_clearFormat = nullptr;
++	NSMenu *_file = nullptr;
++	NSMenu *_edit = nullptr;
++	NSMenu *_window = nullptr;
++	NSMenuItem *_about = nullptr;
++	NSMenuItem *_checkForUpdates = nullptr;
++	NSMenuItem *_preferences = nullptr;
++	NSMenuItem *_services = nullptr;
++	NSMenuItem *_hide = nullptr;
++	NSMenuItem *_hideOthers = nullptr;
++	NSMenuItem *_showAll = nullptr;
++	NSMenuItem *_quit = nullptr;
++	NSMenuItem *_logout = nullptr;
++	NSMenuItem *_undo = nullptr;
++	NSMenuItem *_redo = nullptr;
++	NSMenuItem *_cut = nullptr;
++	NSMenuItem *_copy = nullptr;
++	NSMenuItem *_paste = nullptr;
++	NSMenuItem *_delete = nullptr;
++	NSMenuItem *_selectAll = nullptr;
++	NSMenuItem *_contacts = nullptr;
++	NSMenuItem *_addContact = nullptr;
++	NSMenuItem *_newGroup = nullptr;
++	NSMenuItem *_newChannel = nullptr;
++	NSMenuItem *_showTelegram = nullptr;
++	NSMenuItem *_fullScreen = nullptr;
++	NSMenuItem *_emoji = nullptr;
++	NSMenuItem *_bold = nullptr;
++	NSMenuItem *_italic = nullptr;
++	NSMenuItem *_underline = nullptr;
++	NSMenuItem *_strikeOut = nullptr;
++	NSMenuItem *_blockquote = nullptr;
++	NSMenuItem *_monospace = nullptr;
++	NSMenuItem *_clearFormat = nullptr;
+@@ -147,0 +150,20 @@
++[[nodiscard]] bool OverrideShortcut(
++		Qt::Key key,
++		Qt::KeyboardModifiers modifiers) {
++	const auto event = NSApp.currentEvent;
++	const auto focused = QGuiApplication::focusObject();
++	if (!focused
++		|| event.type != NSEventTypeKeyDown
++		|| !(event.modifierFlags & NSEventModifierFlagCommand)) {
++		return false;
++	}
++	auto request = QKeyEvent(QEvent::ShortcutOverride, key, modifiers);
++	request.ignore();
++	QCoreApplication::sendEvent(focused, &request);
++	if (!request.isAccepted()) {
++		return false;
++	}
++	[NSApp.keyWindow sendEvent:event];
++	return true;
++}
++
+@@ -169,1 +190,0 @@
+-// Same name Qt uses for the native "Hide %1" / "Quit %1" items.
+@@ -178,6 +199,14 @@
+-void ForceDisabled(QAction *action, bool disabled) {
+-	if (action->isEnabled()) {
+-		if (disabled) action->setDisabled(true);
+-	} else if (!disabled) {
+-		action->setDisabled(false);
+-	}
++[[nodiscard]] NSMenu *AddSubmenu(NSMenu *menu, NSString *title) {
++	const auto item = [menu addItemWithTitle:title
++		action:nil
++		keyEquivalent:@""];
++	item.submenu = [[[NSMenu alloc] initWithTitle:title] autorelease];
++	return item.submenu;
++}
++
++void SetMenuTitle(NSMenu *menu, const QString &title) {
++	const auto parent = menu.supermenu;
++	const auto index = [parent indexOfItemWithSubmenu:menu];
++	const auto text = title.toNSString();
++	[parent itemAtIndex:index].title = text;
++	menu.title = text;
+@@ -204,24 +233,8 @@
+-	if (const auto loaderClass = NSClassFromString(@"QCocoaMenuLoader")) {
+-		if ([loaderClass respondsToSelector:@selector(sharedMenuLoader)]) {
+-			if (const id loader = [loaderClass performSelector:@selector(sharedMenuLoader)]) {
+-				if ([loader respondsToSelector:@selector(qtTranslateApplicationMenu)]) {
+-					[loader performSelector:@selector(qtTranslateApplicationMenu)];
+-				}
+-			}
+-		}
+-	}
+-	if (_file) {
+-		_file->setTitle(tr::lng_mac_menu_file(tr::now));
+-	}
+-	if (_edit) {
+-		_edit->setTitle(tr::lng_mac_menu_edit(tr::now));
+-	}
+-	if (_window) {
+-		_window->setTitle(tr::lng_mac_menu_window(tr::now));
+-	}
+-	if (_about) {
+-		_about->setText(tr::lng_mac_menu_about_telegram(
+-			tr::now,
+-			lt_telegram,
+-			BundleApplicationName()));
+-	}
++	const auto name = BundleApplicationName();
++	SetMenuTitle(_file, tr::lng_mac_menu_file(tr::now));
++	SetMenuTitle(_edit, tr::lng_mac_menu_edit(tr::now));
++	SetMenuTitle(_window, tr::lng_mac_menu_window(tr::now));
++	_about.title = tr::lng_mac_menu_about_telegram(
++		tr::now,
++		lt_telegram,
++		name).toNSString();
+@@ -229,76 +242,42 @@
+-		const auto text = tr::lng_settings_check_now(
+-			tr::now,
+-			Ui::Text::FixAmpersandInAction);
+-		_checkForUpdates->setText(text + QChar(0x2026));
+-	}
+-	if (_preferences) {
+-		_preferences->setText(tr::lng_mac_menu_preferences(tr::now));
+-	}
+-	if (_logout) {
+-		_logout->setText(tr::lng_mac_menu_logout(tr::now));
+-	}
+-	if (_undo) {
+-		_undo->setText(tr::lng_mac_menu_undo(tr::now));
+-	}
+-	if (_redo) {
+-		_redo->setText(tr::lng_mac_menu_redo(tr::now));
+-	}
+-	if (_cut) {
+-		_cut->setText(tr::lng_mac_menu_cut(tr::now));
+-	}
+-	if (_copy) {
+-		_copy->setText(tr::lng_mac_menu_copy(tr::now));
+-	}
+-	if (_paste) {
+-		_paste->setText(tr::lng_mac_menu_paste(tr::now));
+-	}
+-	if (_delete) {
+-		_delete->setText(tr::lng_mac_menu_delete(tr::now));
+-	}
+-	if (_selectAll) {
+-		_selectAll->setText(tr::lng_mac_menu_select_all(tr::now));
+-	}
+-	if (_contacts) {
+-		_contacts->setText(tr::lng_mac_menu_contacts(tr::now));
+-	}
+-	if (_addContact) {
+-		_addContact->setText(tr::lng_mac_menu_add_contact(tr::now));
+-	}
+-	if (_newGroup) {
+-		_newGroup->setText(tr::lng_mac_menu_new_group(tr::now));
+-	}
+-	if (_newChannel) {
+-		_newChannel->setText(tr::lng_mac_menu_new_channel(tr::now));
+-	}
+-	if (_showTelegram) {
+-		_showTelegram->setText(tr::lng_mac_menu_show(tr::now));
+-	}
+-	if (_fullScreen) {
+-		_fullScreen->setText(tr::lng_mac_menu_fullscreen(tr::now));
+-	}
+-	if (_emoji) {
+-		_emoji->setText(tr::lng_mac_menu_emoji_and_symbols(
+-			tr::now,
+-			Ui::Text::FixAmpersandInAction));
+-	}
+-	if (_bold) {
+-		_bold->setText(tr::lng_menu_formatting_bold(tr::now));
+-	}
+-	if (_italic) {
+-		_italic->setText(tr::lng_menu_formatting_italic(tr::now));
+-	}
+-	if (_underline) {
+-		_underline->setText(tr::lng_menu_formatting_underline(tr::now));
+-	}
+-	if (_strikeOut) {
+-		_strikeOut->setText(tr::lng_menu_formatting_strike_out(tr::now));
+-	}
+-	if (_blockquote) {
+-		_blockquote->setText(tr::lng_menu_formatting_blockquote(tr::now));
+-	}
+-	if (_monospace) {
+-		_monospace->setText(tr::lng_menu_formatting_monospace(tr::now));
+-	}
+-	if (_clearFormat) {
+-		_clearFormat->setText(tr::lng_menu_formatting_clear(tr::now));
+-	}
++		const auto text = tr::lng_settings_check_now(tr::now);
++		_checkForUpdates.title = (text + QChar(0x2026)).toNSString();
++	}
++	_services.title = tr::lng_mac_menu_services(tr::now).toNSString();
++	_services.submenu.title = _services.title;
++	_hide.title = tr::lng_mac_menu_hide_telegram(
++		tr::now,
++		lt_telegram,
++		name).toNSString();
++	_hideOthers.title = tr::lng_mac_menu_hide_others(tr::now).toNSString();
++	_showAll.title = tr::lng_mac_menu_show_all(tr::now).toNSString();
++	_quit.title = tr::lng_mac_menu_quit_telegram(
++		tr::now,
++		lt_telegram,
++		name).toNSString();
++	_preferences.title = tr::lng_mac_menu_preferences(tr::now).toNSString();
++	_logout.title = tr::lng_mac_menu_logout(tr::now).toNSString();
++	_undo.title = tr::lng_mac_menu_undo(tr::now).toNSString();
++	_redo.title = tr::lng_mac_menu_redo(tr::now).toNSString();
++	_cut.title = tr::lng_mac_menu_cut(tr::now).toNSString();
++	_copy.title = tr::lng_mac_menu_copy(tr::now).toNSString();
++	_paste.title = tr::lng_mac_menu_paste(tr::now).toNSString();
++	_delete.title = tr::lng_mac_menu_delete(tr::now).toNSString();
++	_selectAll.title = tr::lng_mac_menu_select_all(tr::now).toNSString();
++	_contacts.title = tr::lng_mac_menu_contacts(tr::now).toNSString();
++	_addContact.title = tr::lng_mac_menu_add_contact(tr::now).toNSString();
++	_newGroup.title = tr::lng_mac_menu_new_group(tr::now).toNSString();
++	_newChannel.title = tr::lng_mac_menu_new_channel(tr::now).toNSString();
++	_showTelegram.title = tr::lng_mac_menu_show(tr::now).toNSString();
++	_fullScreen.title = tr::lng_mac_menu_fullscreen(tr::now).toNSString();
++	_emoji.title = tr::lng_mac_menu_emoji_and_symbols(tr::now).toNSString();
++	_bold.title = tr::lng_menu_formatting_bold(tr::now).toNSString();
++	_italic.title = tr::lng_menu_formatting_italic(tr::now).toNSString();
++	_underline.title = tr::lng_menu_formatting_underline(
++		tr::now).toNSString();
++	_strikeOut.title = tr::lng_menu_formatting_strike_out(
++		tr::now).toNSString();
++	_blockquote.title = tr::lng_menu_formatting_blockquote(
++		tr::now).toNSString();
++	_monospace.title = tr::lng_menu_formatting_monospace(
++		tr::now).toNSString();
++	_clearFormat.title = tr::lng_menu_formatting_clear(tr::now).toNSString();
+@@ -313,3 +292,1 @@
+-	Lang::Updated() | rpl::on_next([this] {
+-		retranslate();
+-	}, _lifetime);
++	Lang::Updated() | rpl::on_next([this] { retranslate(); }, _lifetime);
+@@ -378,1 +355,1 @@
+-	const auto inactive = !logged || window->locked();
++	const auto active = logged && !window->locked();
+@@ -381,14 +358,14 @@
+-	auto next = ComputedState{
+-		.logoutDisabled = !logged && !Core::App().passcodeLocked(),
+-		.undoDisabled = !canUndo && !Ui::CanUndoToast(),
+-		.redoDisabled = !canRedo,
+-		.cutDisabled = !canCut,
+-		.copyDisabled = !canCopy,
+-		.pasteDisabled = !canPaste,
+-		.deleteDisabled = !canDelete,
+-		.selectAllDisabled = !canSelectAll,
+-		.contactsDisabled = inactive || support,
+-		.addContactDisabled = inactive,
+-		.newGroupDisabled = inactive || support,
+-		.newChannelDisabled = inactive || support,
+-		.showTelegramDisabled = widget->isActive(),
++	const auto next = ComputedState{
++		.logoutEnabled = logged || Core::App().passcodeLocked(),
++		.undoEnabled = canUndo || Ui::CanUndoToast(),
++		.redoEnabled = canRedo,
++		.cutEnabled = canCut,
++		.copyEnabled = canCopy,
++		.pasteEnabled = canPaste,
++		.deleteEnabled = canDelete,
++		.selectAllEnabled = canSelectAll,
++		.contactsEnabled = active && !support,
++		.addContactEnabled = active,
++		.newGroupEnabled = active && !support,
++		.newChannelEnabled = active && !support,
++		.showTelegramEnabled = !widget->isActive(),
+@@ -404,16 +381,16 @@
+-	ForceDisabled(_logout, next.logoutDisabled);
+-	ForceDisabled(_undo, next.undoDisabled);
+-	ForceDisabled(_redo, next.redoDisabled);
+-	ForceDisabled(_cut, next.cutDisabled);
+-	ForceDisabled(_copy, next.copyDisabled);
+-	ForceDisabled(_paste, next.pasteDisabled);
+-	ForceDisabled(_delete, next.deleteDisabled);
+-	ForceDisabled(_selectAll, next.selectAllDisabled);
+-	ForceDisabled(_contacts, next.contactsDisabled);
+-	ForceDisabled(_addContact, next.addContactDisabled);
+-	ForceDisabled(_newGroup, next.newGroupDisabled);
+-	ForceDisabled(_newChannel, next.newChannelDisabled);
+-	ForceDisabled(_showTelegram, next.showTelegramDisabled);
+-
+-	const auto disabled = [&](const QString &tag) {
+-		return !markdownState.enabledForTag(tag);
++	SetMenuActionEnabled(_logout, next.logoutEnabled);
++	SetMenuActionEnabled(_undo, next.undoEnabled);
++	SetMenuActionEnabled(_redo, next.redoEnabled);
++	SetMenuActionEnabled(_cut, next.cutEnabled);
++	SetMenuActionEnabled(_copy, next.copyEnabled);
++	SetMenuActionEnabled(_paste, next.pasteEnabled);
++	SetMenuActionEnabled(_delete, next.deleteEnabled);
++	SetMenuActionEnabled(_selectAll, next.selectAllEnabled);
++	SetMenuActionEnabled(_contacts, next.contactsEnabled);
++	SetMenuActionEnabled(_addContact, next.addContactEnabled);
++	SetMenuActionEnabled(_newGroup, next.newGroupEnabled);
++	SetMenuActionEnabled(_newChannel, next.newChannelEnabled);
++	SetMenuActionEnabled(_showTelegram, next.showTelegramEnabled);
++
++	const auto enabled = [&](const QString &tag) {
++		return markdownState.enabledForTag(tag);
+@@ -422,6 +399,6 @@
+-	ForceDisabled(_bold, disabled(Field::kTagBold));
+-	ForceDisabled(_italic, disabled(Field::kTagItalic));
+-	ForceDisabled(_underline, disabled(Field::kTagUnderline));
+-	ForceDisabled(_strikeOut, disabled(Field::kTagStrikeOut));
+-	ForceDisabled(_blockquote, disabled(Field::kTagBlockquote));
+-	ForceDisabled(
++	SetMenuActionEnabled(_bold, enabled(Field::kTagBold));
++	SetMenuActionEnabled(_italic, enabled(Field::kTagItalic));
++	SetMenuActionEnabled(_underline, enabled(Field::kTagUnderline));
++	SetMenuActionEnabled(_strikeOut, enabled(Field::kTagStrikeOut));
++	SetMenuActionEnabled(_blockquote, enabled(Field::kTagBlockquote));
++	SetMenuActionEnabled(
+@@ -429,2 +406,2 @@
+-		disabled(Field::kTagPre) || disabled(Field::kTagCode));
+-	ForceDisabled(_clearFormat, markdownState.disabled());
++		enabled(Field::kTagPre) && enabled(Field::kTagCode));
++	SetMenuActionEnabled(_clearFormat, !markdownState.disabled());
+@@ -443,1 +420,1 @@
+-		_checkForUpdates->setEnabled(false);
++		SetMenuActionEnabled(_checkForUpdates, false);
+@@ -450,1 +427,1 @@
+-		_checkForUpdates->setEnabled(true);
++		SetMenuActionEnabled(_checkForUpdates, true);
+@@ -462,12 +439,6 @@
+-void Manager::buildAppleMenu(QMenu *main) {
+-	{
+-		auto callback = [this] {
+-			withActiveWindow([](not_null<Window::Controller*> window) {
+-				window->show(Box(AboutBox));
+-			});
+-		};
+-		_about = main->addAction(
+-			u"About Telegram"_q,
+-			std::move(callback));
+-		_about->setMenuRole(QAction::AboutRole);
+-	}
++void Manager::buildAppleMenu(NSMenu *main) {
++	_about = AddMenuAction(main, @"About Telegram", [this] {
++		withActiveWindow([](not_null<Window::Controller*> window) {
++			window->show(Box(AboutBox));
++		});
++	});
+@@ -475,17 +446,3 @@
+-		_checkForUpdates = main->addAction(
+-			u"Check for Updates…"_q,
+-			_menuBar.get(),
+-			[this] {
+-				withActiveWindow([this](auto window) {
+-					checkForUpdates(window);
+-				});
+-			});
+-		// Qt places this slot just after About, before the first separator.
+-		_checkForUpdates->setMenuRole(QAction::AboutQtRole);
+-	}
+-
+-	main->addSeparator();
+-	{
+-		auto callback = [this] {
+-			withActiveWindow([](not_null<Window::Controller*> window) {
+-				window->showSettings();
++		const auto check = [this] {
++			withActiveWindow([this](auto window) {
++				checkForUpdates(window);
+@@ -494,7 +451,1 @@
+-		_preferences = main->addAction(
+-			u"Preferences..."_q,
+-			_menuBar.get(),
+-			std::move(callback),
+-			QKeySequence(Qt::ControlModifier | Qt::Key_Comma));
+-		_preferences->setMenuRole(QAction::PreferencesRole);
+-		_preferences->setShortcutContext(Qt::WidgetShortcut);
++		_checkForUpdates = AddMenuAction(main, @"Check for Updates…", check);
+@@ -501,0 +453,39 @@
++	[main addItem:[NSMenuItem separatorItem]];
++	_preferences = AddMenuAction(main, @"Preferences...", [this] {
++		if (OverrideShortcut(Qt::Key_Comma, Qt::ControlModifier)) {
++			return;
++		}
++		withActiveWindow([](not_null<Window::Controller*> window) {
++			window->showSettings();
++		});
++	}, @",");
++	[main addItem:[NSMenuItem separatorItem]];
++	_services = [main addItemWithTitle:@"Services"
++		action:nil
++		keyEquivalent:@""];
++	if (const auto services = [[NSApp.servicesMenu retain] autorelease]) {
++		const auto parent = services.supermenu;
++		const auto index = [parent indexOfItemWithSubmenu:services];
++		[parent itemAtIndex:index].submenu = nil;
++		_services.submenu = services;
++	} else {
++		const auto menu = [[NSMenu alloc] initWithTitle:@"Services"];
++		_services.submenu = [menu autorelease];
++		NSApp.servicesMenu = _services.submenu;
++	}
++	[main addItem:[NSMenuItem separatorItem]];
++	_hide = [main addItemWithTitle:@"Hide Telegram"
++		action:@selector(hide:)
++		keyEquivalent:@"h"];
++	_hideOthers = [main addItemWithTitle:@"Hide Others"
++		action:@selector(hideOtherApplications:)
++		keyEquivalent:@"h"];
++	_hideOthers.keyEquivalentModifierMask = NSEventModifierFlagCommand
++		| NSEventModifierFlagOption;
++	_showAll = [main addItemWithTitle:@"Show All"
++		action:@selector(unhideAllApplications:)
++		keyEquivalent:@""];
++	[main addItem:[NSMenuItem separatorItem]];
++	_quit = [main addItemWithTitle:@"Quit Telegram"
++		action:@selector(terminate:)
++		keyEquivalent:@"q"];
+@@ -504,2 +494,2 @@
+-void Manager::buildFileMenu(QMenu *file) {
+-	auto callback = [this] {
++void Manager::buildFileMenu(NSMenu *file) {
++	_logout = AddMenuAction(file, @"Log Out", [this] {
+@@ -509,5 +499,1 @@
+-	};
+-	_logout = file->addAction(
+-		u"Log Out"_q,
+-		_menuBar.get(),
+-		std::move(callback));
++	});
+@@ -516,8 +502,19 @@
+-void Manager::buildEditMenu(QMenu *edit) {
+-	const auto receiver = _menuBar.get();
+-	_undo = edit->addAction(
+-		u"Undo"_q,
+-		receiver,
+-		[] {
+-			if (!Ui::TryUndoToast()) {
+-				SendKeySequence(Qt::Key_Z, Qt::ControlModifier);
++void Manager::buildEditMenu(NSMenu *edit) {
++	const auto add = [=](
++			NSString *title,
++			NSString *equivalent,
++			Qt::Key key,
++			SEL action = nullptr,
++			bool shift = false) {
++		const auto modifiers = Qt::ControlModifier
++			| (shift ? Qt::ShiftModifier : Qt::NoModifier);
++		const auto mask = NSEventModifierFlagCommand
++			| (shift ? NSEventModifierFlagShift : 0);
++		const auto invoke = [=] {
++			if (OverrideShortcut(key, modifiers)
++				|| (key == Qt::Key_Z && !shift && Ui::TryUndoToast())) {
++				return;
++			} else if (key == Qt::Key_Backspace) {
++				SendKeySequence(Qt::Key_Delete);
++			} else {
++				SendKeySequence(key, modifiers);
+@@ -525,107 +522,20 @@
+-		},
+-		QKeySequence::Undo);
+-	_undo->setShortcutContext(Qt::WidgetShortcut);
+-	_redo = edit->addAction(
+-		u"Redo"_q,
+-		receiver,
+-		[] {
+-			SendKeySequence(
+-				Qt::Key_Z,
+-				Qt::ControlModifier | Qt::ShiftModifier);
+-		},
+-		QKeySequence::Redo);
+-	_redo->setShortcutContext(Qt::WidgetShortcut);
+-	edit->addSeparator();
+-	_cut = edit->addAction(
+-		u"Cut"_q,
+-		receiver,
+-		[] { SendKeySequence(Qt::Key_X, Qt::ControlModifier); },
+-		QKeySequence::Cut);
+-	_cut->setShortcutContext(Qt::WidgetShortcut);
+-	_copy = edit->addAction(
+-		u"Copy"_q,
+-		receiver,
+-		[] { SendKeySequence(Qt::Key_C, Qt::ControlModifier); },
+-		QKeySequence::Copy);
+-	_copy->setShortcutContext(Qt::WidgetShortcut);
+-	_paste = edit->addAction(
+-		u"Paste"_q,
+-		receiver,
+-		[] { SendKeySequence(Qt::Key_V, Qt::ControlModifier); },
+-		QKeySequence::Paste);
+-	_paste->setShortcutContext(Qt::WidgetShortcut);
+-	_delete = edit->addAction(
+-		u"Delete"_q,
+-		receiver,
+-		[] { SendKeySequence(Qt::Key_Delete); },
+-		QKeySequence(Qt::ControlModifier | Qt::Key_Backspace));
+-	_delete->setShortcutContext(Qt::WidgetShortcut);
+-
+-	edit->addSeparator();
+-	_bold = edit->addAction(
+-		u"Bold"_q,
+-		receiver,
+-		[] { SendKeySequence(Qt::Key_B, Qt::ControlModifier); },
+-		QKeySequence::Bold);
+-	_bold->setShortcutContext(Qt::WidgetShortcut);
+-	_italic = edit->addAction(
+-		u"Italic"_q,
+-		receiver,
+-		[] { SendKeySequence(Qt::Key_I, Qt::ControlModifier); },
+-		QKeySequence::Italic);
+-	_italic->setShortcutContext(Qt::WidgetShortcut);
+-	_underline = edit->addAction(
+-		u"Underline"_q,
+-		receiver,
+-		[] { SendKeySequence(Qt::Key_U, Qt::ControlModifier); },
+-		QKeySequence::Underline);
+-	_underline->setShortcutContext(Qt::WidgetShortcut);
+-	_strikeOut = edit->addAction(
+-		u"Strikethrough"_q,
+-		receiver,
+-		[] {
+-			SendKeySequence(
+-				Qt::Key_X,
+-				Qt::ControlModifier | Qt::ShiftModifier);
+-		},
+-		Ui::kStrikeOutSequence);
+-	_strikeOut->setShortcutContext(Qt::WidgetShortcut);
+-	_blockquote = edit->addAction(
+-		u"Quote"_q,
+-		receiver,
+-		[] {
+-			SendKeySequence(
+-				Qt::Key_Period,
+-				Qt::ControlModifier | Qt::ShiftModifier);
+-		},
+-		Ui::kBlockquoteSequence);
+-	_blockquote->setShortcutContext(Qt::WidgetShortcut);
+-	_monospace = edit->addAction(
+-		u"Monospace"_q,
+-		receiver,
+-		[] {
+-			SendKeySequence(
+-				Qt::Key_M,
+-				Qt::ControlModifier | Qt::ShiftModifier);
+-		},
+-		Ui::kMonospaceSequence);
+-	_monospace->setShortcutContext(Qt::WidgetShortcut);
+-	_clearFormat = edit->addAction(
+-		u"Clear formatting"_q,
+-		receiver,
+-		[] {
+-			SendKeySequence(
+-				Qt::Key_N,
+-				Qt::ControlModifier | Qt::ShiftModifier);
+-		},
+-		Ui::kClearFormatSequence);
+-	_clearFormat->setShortcutContext(Qt::WidgetShortcut);
+-
+-	edit->addSeparator();
+-	_selectAll = edit->addAction(
+-		u"Select All"_q,
+-		receiver,
+-		[] { SendKeySequence(Qt::Key_A, Qt::ControlModifier); },
+-		QKeySequence::SelectAll);
+-	_selectAll->setShortcutContext(Qt::WidgetShortcut);
+-
++		};
++		return AddMenuAction(edit, title, invoke, equivalent, mask, action);
++	};
++	_undo = add(@"Undo", @"z", Qt::Key_Z, @selector(undo:));
++	_redo = add(@"Redo", @"z", Qt::Key_Z, @selector(redo:), true);
++	[edit addItem:[NSMenuItem separatorItem]];
++	_cut = add(@"Cut", @"x", Qt::Key_X, @selector(cut:));
++	_copy = add(@"Copy", @"c", Qt::Key_C, @selector(copy:));
++	_paste = add(@"Paste", @"v", Qt::Key_V, @selector(paste:));
++	_delete = add(@"Delete", @"\b", Qt::Key_Backspace, @selector(delete:));
++	[edit addItem:[NSMenuItem separatorItem]];
++	_bold = add(@"Bold", @"b", Qt::Key_B);
++	_italic = add(@"Italic", @"i", Qt::Key_I);
++	_underline = add(@"Underline", @"u", Qt::Key_U);
++	_strikeOut = add(@"Strikethrough", @"x", Qt::Key_X, nullptr, true);
++	_blockquote = add(@"Quote", @".", Qt::Key_Period, nullptr, true);
++	_monospace = add(@"Monospace", @"m", Qt::Key_M, nullptr, true);
++	_clearFormat = add(@"Clear formatting", @"n", Qt::Key_N, nullptr, true);
++	[edit addItem:[NSMenuItem separatorItem]];
++	_selectAll = add(@"Select All", @"a", Qt::Key_A, @selector(selectAll:));
+@@ -633,9 +543,6 @@
+-		edit->addSeparator();
+-		_emoji = edit->addAction(
+-			u"Emoji & Symbols"_q,
+-			receiver,
+-			[] { [NSApp orderFrontCharacterPalette:nil]; },
+-			QKeySequence(Qt::MetaModifier
+-				| Qt::ControlModifier
+-				| Qt::Key_Space));
+-		_emoji->setShortcutContext(Qt::WidgetShortcut);
++		[edit addItem:[NSMenuItem separatorItem]];
++		_emoji = [edit addItemWithTitle:@"Emoji & Symbols"
++			action:@selector(orderFrontCharacterPalette:)
++			keyEquivalent:@" "];
++		_emoji.keyEquivalentModifierMask = NSEventModifierFlagControl
++			| NSEventModifierFlagCommand;
+@@ -645,61 +552,12 @@
+-void Manager::buildWindowMenu(QMenu *window) {
+-	const auto receiver = _menuBar.get();
+-	_fullScreen = window->addAction(
+-		u"Toggle Full Screen"_q,
+-		receiver,
+-		[this] {
+-			withActiveWindow([](not_null<Window::Controller*> w) {
+-				const auto view = reinterpret_cast<NSView*>(
+-					w->widget()->winId());
+-				NSWindow *nsWindow = [view window];
+-				[nsWindow toggleFullScreen:nsWindow];
+-			});
+-		},
+-		QKeySequence(Qt::MetaModifier | Qt::ControlModifier | Qt::Key_F));
+-	_fullScreen->setShortcutContext(Qt::WidgetShortcut);
+-	window->addSeparator();
+-
+-	_contacts = window->addAction(u"Contacts"_q);
+-	QObject::connect(_contacts, &QAction::triggered, _contacts, [this] {
+-		withActiveWindow([](not_null<Window::Controller*> w) {
+-			const auto sc = w->sessionController();
+-			if (!sc || w->locked()) {
+-				return;
+-			}
+-			sc->show(PrepareContactsBox(sc));
+-		});
+-	});
+-	{
+-		auto callback = [this] {
+-			withActiveWindow([](not_null<Window::Controller*> w) {
+-				const auto sc = w->sessionController();
+-				if (!sc || w->locked()) {
+-					return;
+-				}
+-				sc->showAddContact();
+-			});
+-		};
+-		_addContact = window->addAction(
+-			u"Add Contact"_q,
+-			receiver,
+-			std::move(callback));
+-	}
+-	window->addSeparator();
+-	{
+-		auto callback = [this] {
+-			withActiveWindow([](not_null<Window::Controller*> w) {
+-				const auto sc = w->sessionController();
+-				if (!sc || w->locked()) {
+-					return;
+-				}
+-				sc->showNewGroup();
+-			});
+-		};
+-		_newGroup = window->addAction(
+-			u"New Group"_q,
+-			receiver,
+-			std::move(callback));
+-	}
+-	{
+-		auto callback = [this] {
+-			withActiveWindow([](not_null<Window::Controller*> w) {
++void Manager::buildWindowMenu(NSMenu *window) {
++	if (!Platform::IsMac26_0OrGreater()) {
++		_fullScreen = [window addItemWithTitle:@"Toggle Full Screen"
++			action:@selector(toggleFullScreen:)
++			keyEquivalent:@"f"];
++		_fullScreen.keyEquivalentModifierMask = NSEventModifierFlagControl
++			| NSEventModifierFlagCommand;
++		[window addItem:[NSMenuItem separatorItem]];
++	}
++	const auto add = [&](NSString *title, auto callback) {
++		const auto invoke = [this, callback] {
++			withActiveWindow([=](not_null<Window::Controller*> w) {
+@@ -707,2 +565,2 @@
+-				if (!sc || w->locked()) {
+-					return;
++				if (sc && !w->locked()) {
++					callback(sc);
+@@ -710,1 +567,0 @@
+-				sc->showNewChannel();
+@@ -713,16 +570,15 @@
+-		_newChannel = window->addAction(
+-			u"New Channel"_q,
+-			receiver,
+-			std::move(callback));
+-	}
+-	window->addSeparator();
+-	_showTelegram = window->addAction(
+-		u"Show Telegram"_q,
+-		receiver,
+-		[this] {
+-			if (const auto w = resolveActiveWindow()) {
+-				w->widget()->showFromTray();
+-			}
+-		});
+-
+-	[NSApp setWindowsMenu:window->toNSMenu()];
++		return AddMenuAction(window, title, invoke);
++	};
++	_contacts = add(@"Contacts", [](auto sc) {
++		sc->show(PrepareContactsBox(sc));
++	});
++	_addContact = add(@"Add Contact", [](auto sc) { sc->showAddContact(); });
++	[window addItem:[NSMenuItem separatorItem]];
++	_newGroup = add(@"New Group", [](auto sc) { sc->showNewGroup(); });
++	_newChannel = add(@"New Channel", [](auto sc) { sc->showNewChannel(); });
++	[window addItem:[NSMenuItem separatorItem]];
++	_showTelegram = AddMenuAction(window, @"Show Telegram", [this] {
++		if (const auto w = resolveActiveWindow()) {
++			w->widget()->showFromTray();
++		}
++	});
+@@ -732,2 +588,3 @@
+-	buildAppleMenu(_menuBar->addMenu(u"Telegram"_q));
+-	_file = _menuBar->addMenu(u"File"_q);
++	const auto name = BundleApplicationName();
++	buildAppleMenu(AddSubmenu(_menuBar, name.toNSString()));
++	_file = AddSubmenu(_menuBar, @"File");
+@@ -735,1 +592,1 @@
+-	_edit = _menuBar->addMenu(u"Edit"_q);
++	_edit = AddSubmenu(_menuBar, @"Edit");
+@@ -737,1 +594,1 @@
+-	_window = _menuBar->addMenu(u"Window"_q);
++	_window = AddSubmenu(_menuBar, @"Window");
+@@ -738,0 +596,2 @@
++	NSApp.windowsMenu = _window;
++	NSApp.mainMenu = _menuBar;
+@@ -745,1 +604,1 @@
+-	_menuBar = std::make_unique<QMenuBar>();
++	_menuBar = [[NSMenu alloc] initWithTitle:@""];
+@@ -761,2 +620,8 @@
+-	[NSApp setWindowsMenu:nil];
+-	_menuBar.reset();
++	NSApp.windowsMenu = nil;
++	NSApp.servicesMenu = nil;
++	if (NSApp.mainMenu == _menuBar) {
++		NSApp.mainMenu = nil;
++	}
++	[_menuBar release];
++	_menuBar = nullptr;
++	_services = _hide = _hideOthers = _showAll = _quit = nullptr;
+
+diff --git a/Telegram/SourceFiles/platform/mac/tray_mac.mm b/Telegram/SourceFiles/platform/mac/tray_mac.mm
+@@ -13,0 +14,3 @@
++#include "platform/mac/menu_action_mac.h"
++#include "ui/dynamic_image.h"
++#include "ui/painter.h"
+@@ -16,3 +18,0 @@
+-#include "ui/painter.h"
+-#include "ui/dynamic_image.h"
+-#include "styles/style_window.h"
+@@ -20,2 +20,1 @@
+-#include <QtWidgets/QMenu>
+-#include <QtGui/QIcon>
++#include "styles/style_window.h"
+@@ -254,1 +253,1 @@
+-	void setMenuProvider(Fn<QMenu*(bool rightButton)> provider);
++	void setMenuProvider(Fn<NSMenu*(bool rightButton)> provider);
+@@ -266,1 +265,1 @@
+-	Fn<QMenu*(bool rightButton)> _menuProvider;
++	Fn<NSMenu*(bool rightButton)> _menuProvider;
+@@ -337,0 +337,1 @@
++	_status.menu = nil;
+@@ -348,1 +348,1 @@
+-void NativeIcon::setMenuProvider(Fn<QMenu*(bool rightButton)> provider) {
++void NativeIcon::setMenuProvider(Fn<NSMenu*(bool rightButton)> provider) {
+@@ -358,4 +358,3 @@
+-			const auto nativeMenu = menu->toNSMenu();
+-			ShowMenuImages(nativeMenu);
+-			_status.menu = nativeMenu;
+-			_status.menu.delegate = _delegate;
++			ShowMenuImages(menu);
++			menu.delegate = _delegate;
++			_status.menu = menu;
+@@ -388,1 +387,1 @@
+-		_nativeIcon->setMenuProvider([=](bool rightButton) -> QMenu* {
++		_nativeIcon->setMenuProvider([=](bool rightButton) -> NSMenu* {
+@@ -390,1 +389,1 @@
+-				? _menu.get()
++				? _menu
+@@ -416,1 +415,1 @@
+-		_menu = base::make_unique_q<QMenu>(nullptr);
++		_menu = [[NSMenu alloc] initWithTitle:@""];
+@@ -421,3 +419,0 @@
+-	if (_menu) {
+-		_menu->clear();
+-	}
+@@ -424,0 +421,2 @@
++	[_menu cancelTracking];
++	[_menu removeAllItems];
+@@ -428,18 +426,1 @@
+-	addAction(std::move(text), std::move(callback), QIcon());
+-}
+-
+-void Tray::addAction(
+-		rpl::producer<QString> text,
+-		Fn<void()> &&callback,
+-		const QIcon &icon) {
+-	if (!_menu) {
+-		return;
+-	}
+-
+-	const auto action = _menu->addAction(QString(), std::move(callback));
+-	action->setIcon(icon);
+-	std::move(
+-		text
+-	) | rpl::on_next([=](const QString &text) {
+-		action->setText(text);
+-	}, _actionsLifetime);
++	addAction(std::move(text), std::move(callback), nullptr, 0);
+@@ -457,1 +438,1 @@
+-	const auto action = _menu->addAction(QString(), std::move(callback));
++	const auto item = AddMenuAction(_menu, @"", std::move(callback));
+@@ -459,3 +440,7 @@
+-		const auto updateIcon = crl::guard(action, [=] {
+-			action->setIcon(QIcon(QPixmap::fromImage(icon->image(size))));
+-		});
++		const auto updateIcon = [=] {
++			const auto image = Q2NSImage(icon->image(size));
++			const auto font = [NSFont menuFontOfSize:0];
++			const auto side = std::ceil(font.ascender - font.descender);
++			image.size = NSMakeSize(side, side);
++			item.image = image;
++		};
+@@ -463,3 +448,1 @@
+-			Core::Sandbox::Instance().customEnterFromEventLoop([=] {
+-				updateIcon();
+-			});
++			Core::Sandbox::Instance().customEnterFromEventLoop(updateIcon);
+@@ -475,1 +458,1 @@
+-		action->setText(text);
++		item.title = text.toNSString();
+@@ -480,3 +463,1 @@
+-	if (_menu) {
+-		_menu->addSeparator();
+-	}
++	[_menu addItem:[NSMenuItem separatorItem]];
+@@ -516,1 +497,5 @@
+-Tray::~Tray() = default;
++Tray::~Tray() {
++	destroyIcon();
++	destroyMenu();
++	[_menu release];
++}
+
+diff --git a/Telegram/SourceFiles/platform/win/specific_win.cpp b/Telegram/SourceFiles/platform/win/specific_win.cpp
+@@ -10,6 +9,0 @@
+-#include "platform/win/main_window_win.h"
+-#include "platform/win/notifications_manager_win.h"
+-#include "platform/win/windows_app_user_model_id.h"
+-#include "platform/win/windows_dlls.h"
+-#include "platform/win/windows_autostart_task.h"
+-#include "base/platform/base_platform_info.h"
+@@ -20,2 +14,1 @@
+-#include "core/version.h"
+-#include "history/history_location_manager.h"
++#include "base/platform/base_platform_info.h"
+@@ -23,0 +17,6 @@
++#include "history/history_location_manager.h"
++#include "platform/win/main_window_win.h"
++#include "platform/win/notifications_manager_win.h"
++#include "platform/win/windows_app_user_model_id.h"
++#include "platform/win/windows_autostart_task.h"
++#include "platform/win/windows_dlls.h"
+@@ -26,1 +24,0 @@
+-#include <QtWidgets/QApplication>
+@@ -28,0 +27,1 @@
++#include <QtWidgets/QApplication>
+
+diff --git a/Telegram/SourceFiles/platform/win/webauthn_win.cpp b/Telegram/SourceFiles/platform/win/webauthn_win.cpp
+@@ -9,2 +8,0 @@
+-#include "platform/platform_webauthn.h"
+-
+@@ -12,1 +10,1 @@
+-#include "core/application.h"
++#include "base/event_filter.h"
+@@ -14,1 +12,1 @@
+-#include "lang/lang_keys.h"
++#include "platform/platform_webauthn.h"
+@@ -16,1 +13,0 @@
+-#include "window/window_controller.h"
+@@ -17,0 +15,5 @@
++#include <crl/crl.h>
++#include <QtCore/QEvent>
++#include <QtCore/QPointer>
++#include <QtWidgets/QWidget>
++#include <atomic>
+@@ -19,1 +20,0 @@
+-#include <combaseapi.h>
+@@ -24,0 +26,2 @@
++HRESULT(__stdcall *WebAuthNGetCancellationId)(GUID *id);
++HRESULT(__stdcall *WebAuthNCancelCurrentOperation)(const GUID *id);
+@@ -57,0 +61,2 @@
++	LOAD_SYMBOL(WebAuthNGetCancellationId);
++	LOAD_SYMBOL(WebAuthNCancelCurrentOperation);
+@@ -74,3 +78,0 @@
+-	if (!Supported()) {
+-		return false;
+-	}
+@@ -88,17 +90,21 @@
+-[[nodiscard]] Window::Controller *ActiveController() {
+-	if (const auto active = Core::App().activeWindow()) {
+-		return active;
+-	}
+-	return Core::App().activePrimaryWindow();
+-}
+-
+-void ShowNativeError(const QString &text) {
+-	if (const auto controller = ActiveController()) {
+-		controller->showToast(text);
+-	}
+-}
+-
+-[[nodiscard]] HWND NativeParentWindow() {
+-	const auto controller = ActiveController();
+-	if (!controller) {
+-		return nullptr;
++struct Operation {
++	HWND window = nullptr;
++	GUID cancellationId = {};
++	std::atomic<bool> cancelled = false;
++};
++
++std::weak_ptr<Operation> Pending;
++
++template <typename Data, typename Result>
++void RunNative(
++		not_null<QWidget*> parent,
++		const Data &data,
++		Fn<void(Result)> callback,
++		Result (*run)(const Data&, Operation&),
++		void (*fallback)(
++			not_null<QWidget*>,
++			const Data&,
++			Fn<void(Result)>) = nullptr) {
++	if (!Pending.expired() || parent->isHidden()) {
++		callback(Result{ .error = Error::Cancelled });
++		return;
+@@ -106,4 +112,6 @@
+-	const auto result = HWND(controller->widget()->winId());
+-	if (result) {
+-		SetForegroundWindow(result);
+-		SetFocus(result);
++	const auto operation = std::make_shared<Operation>();
++	operation->window = HWND(parent->window()->winId());
++	if (!operation->window
++		|| FAILED(WebAuthNGetCancellationId(&operation->cancellationId))) {
++		callback(Result{ .error = Error::Native });
++		return;
+@@ -111,1 +119,39 @@
+-	return result;
++	Pending = operation;
++	const auto cancel = [=] {
++		if (!operation->cancelled.exchange(true)) {
++			WebAuthNCancelCurrentOperation(&operation->cancellationId);
++		}
++	};
++	const auto watch = [=](not_null<QEvent*> event) {
++		if (event->type() == QEvent::Hide && !event->spontaneous()) {
++			cancel();
++		}
++		return base::EventFilterResult::Continue;
++	};
++	const auto filter = base::install_event_filter(parent, watch);
++	QObject::connect(parent, &QObject::destroyed, filter, cancel);
++	const auto weak = QPointer<QObject>(filter.get());
++	crl::async([=, callback = std::move(callback)]() mutable {
++		const auto native = !fallback
++			|| (!operation->cancelled && NativeAuthenticatorAvailable());
++		auto result = (native && !operation->cancelled)
++			? run(data, *operation)
++			: Result();
++		crl::on_main([=,
++				callback = std::move(callback),
++				result = std::move(result)]() mutable {
++			Pending.reset();
++			if (!weak) {
++				return;
++			}
++			delete weak.data();
++			if (operation->cancelled) {
++				return;
++			}
++			if (native) {
++				callback(std::move(result));
++			} else {
++				fallback(parent, data, std::move(callback));
++			}
++		});
++	});
+@@ -114,1 +160,1 @@
+-void RegisterViaNative(
++[[nodiscard]] RegisterResult RegisterViaNative(
+@@ -116,6 +162,1 @@
+-		Fn<void(RegisterResult result)> callback) {
+-	if (!Supported()) {
+-		callback({});
+-		return;
+-	}
+-
++		Operation &operation) {
+@@ -170,3 +210,0 @@
+-	auto cancellationId = GUID();
+-	CoCreateGuid(&cancellationId);
+-
+@@ -185,1 +223,1 @@
+-	options.pCancellationId = &cancellationId;
++	options.pCancellationId = &operation.cancellationId;
+@@ -196,1 +234,3 @@
+-	const auto hwnd = NativeParentWindow();
++	if (operation.cancelled) {
++		return { .error = Error::Cancelled };
++	}
+@@ -199,2 +239,2 @@
+-	auto hr = (HRESULT)(WebAuthNAuthenticatorMakeCredential)(
+-		hwnd,
++	const auto hr = WebAuthNAuthenticatorMakeCredential(
++		operation.window,
+@@ -219,1 +259,1 @@
+-		callback(result);
++		return result;
+@@ -227,2 +267,1 @@
+-			result.error = Error::Other;
+-			ShowNativeError(tr::lng_passkey_error_register(tr::now));
++			result.error = Error::Native;
+@@ -230,1 +269,1 @@
+-		callback(result);
++		return result;
+@@ -234,1 +273,1 @@
+-void LoginViaNative(
++[[nodiscard]] LoginResult LoginViaNative(
+@@ -236,6 +275,1 @@
+-		Fn<void(LoginResult result)> callback) {
+-	if (!Supported()) {
+-		callback({});
+-		return;
+-	}
+-
++		Operation &operation) {
+@@ -266,3 +299,0 @@
+-	auto cancellationId = GUID();
+-	CoCreateGuid(&cancellationId);
+-
+@@ -278,1 +309,1 @@
+-	options.pCancellationId = &cancellationId;
++	options.pCancellationId = &operation.cancellationId;
+@@ -290,1 +321,3 @@
+-	const auto hwnd = NativeParentWindow();
++	if (operation.cancelled) {
++		return { .error = Error::Cancelled };
++	}
+@@ -293,2 +326,2 @@
+-	auto hr = (HRESULT)(WebAuthNAuthenticatorGetAssertion)(
+-		hwnd,
++	const auto hr = WebAuthNAuthenticatorGetAssertion(
++		operation.window,
+@@ -316,1 +349,1 @@
+-		callback(result);
++		return result;
+@@ -324,2 +357,1 @@
+-			result.error = Error::Other;
+-			ShowNativeError(tr::lng_passkey_error_login(tr::now));
++			result.error = Error::Native;
+@@ -327,1 +359,1 @@
+-		callback(result);
++		return result;
+@@ -341,0 +374,1 @@
++		not_null<QWidget*> parent,
+@@ -345,1 +378,1 @@
+-		RegisterViaNative(data, std::move(callback));
++		RunNative(parent, data, std::move(callback), &RegisterViaNative);
+@@ -351,0 +385,1 @@
++		not_null<QWidget*> parent,
+@@ -355,1 +389,1 @@
+-		LoginViaNative(data, std::move(callback));
++		RunNative(parent, data, std::move(callback), &LoginViaNative);
+@@ -361,0 +396,1 @@
++		not_null<QWidget*> parent,
+@@ -363,3 +398,8 @@
+-		Fn<void(RegisterResult result)> callback) {
+-	if (NativeAuthenticatorAvailable()) {
+-		RegisterViaNative(data, std::move(callback));
++		Fn<void(RegisterResult)> callback) {
++	if (Supported()) {
++		RunNative(
++			parent,
++			data,
++			std::move(callback),
++			&RegisterViaNative,
++			&RegisterViaCable);
+@@ -367,1 +407,1 @@
+-		RegisterViaCable(data, std::move(callback));
++		RegisterViaCable(parent, data, std::move(callback));
+@@ -371,0 +412,1 @@
++		not_null<QWidget*> parent,
+@@ -373,3 +414,8 @@
+-		Fn<void(LoginResult result)> callback) {
+-	if (NativeAuthenticatorAvailable()) {
+-		LoginViaNative(data, std::move(callback));
++		Fn<void(LoginResult)> callback) {
++	if (Supported()) {
++		RunNative(
++			parent,
++			data,
++			std::move(callback),
++			&LoginViaNative,
++			&LoginViaCable);
+@@ -377,1 +423,1 @@
+-		LoginViaCable(data, std::move(callback));
++		LoginViaCable(parent, data, std::move(callback));
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_calls.cpp b/Telegram/SourceFiles/settings/sections/settings_calls.cpp
+@@ -31,1 +30,0 @@
+-#include "ui/effects/animations.h"
+@@ -50,6 +48,0 @@
+-
+-Webrtc::VideoTrack *AddCameraSubsection(
+-	std::shared_ptr<Ui::Show> show,
+-	not_null<Ui::VerticalLayout*> content,
+-	bool saveToSettings);
+-
+@@ -64,1 +57,5 @@
+-	return std::move(id) | rpl::map([type](const QString &id) {
++	return std::move(id) | rpl::map([type](
++			const QString &id) -> rpl::producer<QString> {
++		if (id == kDefaultDeviceId) {
++			return tr::lng_settings_call_device_default();
++		}
+@@ -124,3 +121,1 @@
+-		object_ptr<Ui::LevelMeter>(
+-			container,
+-			st::defaultLevelMeter),
++		object_ptr<Ui::LevelMeter>(container, st::settingsLevelMeter),
+@@ -129,1 +124,1 @@
+-	level->resize(QSize(0, st::defaultLevelMeter.height));
++	level->resize(QSize(0, st::settingsLevelMeter.height));
+@@ -277,8 +272,1 @@
+-	builder.add([controller, settings, same](const WidgetContext &ctx) {
+-		const auto container = ctx.container.get();
+-		const auto different = container->add(
+-			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+-				container,
+-				object_ptr<Ui::VerticalLayout>(container)));
+-		const auto calls = different->entity();
+-
++	const auto fill = [=](not_null<Ui::VerticalLayout*> calls) {
+@@ -296,7 +283,0 @@
+-		struct LevelStateStub {
+-			std::unique_ptr<Webrtc::DeviceResolver> deviceId;
+-			std::unique_ptr<Webrtc::AudioInputTester> tester;
+-			base::Timer timer;
+-			Ui::Animations::Simple animation;
+-			float level = 0.;
+-		};
+@@ -321,13 +302,28 @@
+-
+-		if (same) {
+-			different->toggleOn(
+-				same->toggledValue() | rpl::map(!rpl::mappers::_1));
+-		}
+-		return SectionBuilder::WidgetToAdd{};
+-	}, [] {
+-		return SearchEntry{
+-			.id = u"calls/call-speakers"_q,
+-			.title = tr::lng_group_call_speakers(tr::now),
+-			.keywords = { u"speakers"_q, u"calls"_q },
+-		};
+-	});
++	};
++	builder.add(
++		[fill, same](const WidgetContext &ctx) {
++			const auto container = ctx.container.get();
++			const auto different = container->add(
++				object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
++					container,
++					object_ptr<Ui::VerticalLayout>(container)));
++			const auto calls = different->entity();
++
++			auto shown = same
++				? same->toggledValue() | rpl::map(!rpl::mappers::_1)
++				: rpl::producer<bool>(rpl::single(true));
++			rpl::duplicate(shown) | rpl::filter(
++				rpl::mappers::_1
++			) | rpl::take(1) | rpl::on_next([=] {
++				fill(calls);
++			}, calls->lifetime());
++			different->toggleOn(std::move(shown));
++			return SectionBuilder::WidgetToAdd{};
++		},
++		[] {
++			return SearchEntry{
++				.id = u"calls/call-speakers"_q,
++				.title = tr::lng_group_call_speakers(tr::now),
++				.keywords = { u"speakers"_q, u"calls"_q },
++			};
++		});
+@@ -363,10 +359,16 @@
+-	builder.add([controller](const WidgetContext &ctx) {
+-		AddCameraSubsection(controller->uiShow(), ctx.container, true);
+-		return SectionBuilder::WidgetToAdd{};
+-	}, [] {
+-		return SearchEntry{
+-			.id = u"calls/camera/device"_q,
+-			.title = tr::lng_settings_call_input_device(tr::now),
+-			.keywords = { u"camera"_q, u"video"_q, u"webcam"_q },
+-		};
+-	});
++	builder.add(
++		[controller](const WidgetContext &ctx) {
++			AddCameraSubsection(
++				controller->uiShow(),
++				ctx.container,
++				true,
++				rpl::duplicate(ctx.showFinished));
++			return SectionBuilder::WidgetToAdd{};
++		},
++		[] {
++			return SearchEntry{
++				.id = u"calls/camera/device"_q,
++				.title = tr::lng_settings_call_input_device(tr::now),
++				.keywords = { u"camera"_q, u"video"_q, u"webcam"_q },
++			};
++		});
+@@ -680,2 +681,0 @@
+-	controller->session().api().authorizations().reload();
+-
+@@ -683,1 +683,5 @@
+-	requestPermissionAndStartTestingMicrophone();
++	showFinishes() | rpl::take(1) | rpl::on_next([=] {
++		crl::on_main(this, [=] {
++			requestPermissionAndStartTestingMicrophone();
++		});
++	}, lifetime());
+@@ -722,0 +727,1 @@
++			.showFinished = std::move(showFinished),
+@@ -782,1 +787,2 @@
+-		bool saveToSettings) {
++		bool saveToSettings,
++		rpl::producer<> ready) {
+@@ -885,2 +891,6 @@
+-		Core::App().calls().currentGroupCallValue()
+-	) | rpl::on_next([=](::Calls::Call *call, ::Calls::GroupCall *group) {
++		Core::App().calls().currentGroupCallValue(),
++		std::move(ready) | rpl::take(1)
++	) | rpl::on_next([=](
++			::Calls::Call *call,
++			::Calls::GroupCall *group,
++			rpl::empty_value) {
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_passkeys.cpp b/Telegram/SourceFiles/settings/sections/settings_passkeys.cpp
+@@ -486,3 +486,2 @@
+-			session->passkeys().initRegistration(crl::guard(box, [=](
+-					const Data::Passkey::RegisterData &data) {
+-				Platform::WebAuthn::RegisterKey(data, crl::guard(box, [=](
++			auto start = [=](const Data::Passkey::RegisterData &data) {
++				auto doneNative = [=](
+@@ -495,0 +495,3 @@
++						} else if (result.error == Error::Native) {
++							show->showToast(
++								tr::lng_passkey_error_register(tr::now));
+@@ -502,2 +504,8 @@
+-				}));
+-			}));
++				};
++				Platform::WebAuthn::RegisterKey(
++					box,
++					data,
++					crl::guard(box, std::move(doneNative)));
++			};
++			session->passkeys().initRegistration(
++				crl::guard(box, std::move(start)));
+
+diff --git a/Telegram/SourceFiles/settings/settings_key_navigation.cpp b/Telegram/SourceFiles/settings/settings_key_navigation.cpp
+@@ -30,0 +31,16 @@
++[[nodiscard]] bool IsClippedByParents(
++		not_null<const QWidget*> widget,
++		not_null<const QWidget*> inner) {
++	auto part = widget->geometry();
++	for (auto parent = widget->parentWidget()
++		; parent != inner
++		; parent = parent->parentWidget()) {
++		part &= parent->rect();
++		if (part.isEmpty()) {
++			return true;
++		}
++		part.translate(parent->pos());
++	}
++	return false;
++}
++
+@@ -80,1 +96,2 @@
+-			|| (button ? button->isDisabled() : slider->isDisabled())) {
++			|| (button ? button->isDisabled() : slider->isDisabled())
++			|| IsClippedByParents(raw, _inner)) {
+
+diff --git a/Telegram/SourceFiles/settings/settings_power_saving.cpp b/Telegram/SourceFiles/settings/settings_power_saving.cpp
+@@ -15,1 +15,3 @@
+-#include "settings/settings_common.h"
++#include "settings/sections/settings_main.h"
++#include "settings/settings_builder.h"
++#include "settings/settings_common_session.h"
+@@ -19,0 +22,2 @@
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
+@@ -30,8 +34,1 @@
+-} // namespace
+-
+-void PowerSavingBox(
+-		not_null<Ui::GenericBox*> box,
+-		PowerSaving::Flags highlightFlags) {
+-	box->setStyle(st::layerBox);
+-	box->setTitle(tr::lng_settings_power_title());
+-	box->setWidth(st::boxWideWidth);
++const auto kPowerPrefix = u"power/"_q;
+@@ -39,1 +36,5 @@
+-	const auto container = box->verticalLayout();
++Ui::RpWidget *SetupPowerSaving(
++		not_null<Ui::VerticalLayout*> container,
++		std::shared_ptr<Ui::Show> show,
++		Ui::GenericBox *box = nullptr,
++		PowerSaving::Flags highlightFlags = {}) {
+@@ -43,4 +43,0 @@
+-	// Force top shadow visibility.
+-	box->setPinnedToTopContent(
+-		object_ptr<Ui::FixedHeightWidget>(box, st::lineWidth));
+-
+@@ -61,1 +58,1 @@
+-		box,
++		container,
+@@ -64,1 +61,2 @@
+-		highlightFlags);
++		highlightFlags,
++		!box);
+@@ -68,1 +66,1 @@
+-	box->addRow(std::move(checkboxes), style::margins());
++	container->add(std::move(checkboxes));
+@@ -92,1 +89,0 @@
+-		const auto show = box->uiShow();
+@@ -117,1 +114,1 @@
+-	box->addButton(tr::lng_settings_save(), [=, collect = getResult] {
++	const auto save = [=, collect = getResult] {
+@@ -126,0 +124,12 @@
++	};
++	if (!box) {
++		std::move(changes) | rpl::on_next(save, container->lifetime());
++		if (automatic) {
++			automatic->toggledChanges(
++			) | rpl::on_next(save, container->lifetime());
++		}
++		return highlightFlags ? highlightWidgetRaw : automatic;
++	}
++
++	box->addButton(tr::lng_settings_save(), [=] {
++		save();
+@@ -136,0 +146,107 @@
++	return nullptr;
++}
++
++class PowerSavingSection final : public Section<PowerSavingSection> {
++public:
++	PowerSavingSection(
++		QWidget *parent,
++		not_null<Window::SessionController*> controller);
++
++	[[nodiscard]] rpl::producer<QString> title() override;
++
++};
++
++PowerSavingSection::PowerSavingSection(
++	QWidget *parent,
++	not_null<Window::SessionController*> controller)
++: Section(parent, controller) {
++	const auto content = Ui::CreateChild<Ui::VerticalLayout>(this);
++	Ui::AddSkip(content);
++	const auto id = controller->highlightControlId();
++	const auto flags = id.startsWith(kPowerPrefix)
++		? PowerSaving::Flags::from_raw(id.mid(kPowerPrefix.size()).toUInt())
++		: PowerSaving::Flags();
++	const auto target = SetupPowerSaving(
++		content,
++		controller->window().uiShow(),
++		nullptr,
++		flags);
++	if (target && (flags || id == u"power/auto"_q)) {
++		showFinishes() | rpl::take(1) | rpl::on_next([=] {
++			controller->checkHighlightControl(id, target);
++		}, lifetime());
++	}
++	Ui::ResizeFitChild(this, content);
++}
++
++rpl::producer<QString> PowerSavingSection::title() {
++	return tr::lng_settings_power_menu();
++}
++
++void IndexControls(Builder::SectionBuilder &builder) {
++	auto descriptor = PowerSavingLabels();
++	const auto add = [&](PowerSaving::Flags flags, const QString &text) {
++		builder.addControl({
++			.id = kPowerPrefix + QString::number(flags.value()),
++			.title = rpl::single(text),
++		});
++	};
++	for (auto &group : descriptor.labels) {
++		auto title = QString();
++		auto flags = PowerSaving::Flags();
++		if (group.nestingLabel) {
++			const auto label = rpl::variable<QString>(
++				std::move(*group.nestingLabel));
++			title = label.current();
++		}
++		for (const auto &entry : group.nested) {
++			flags |= entry.flags;
++			const auto text = title.isEmpty()
++				? entry.label
++				: title + u" > "_q + entry.label;
++			add(entry.flags, text);
++		}
++		if (!title.isEmpty()) {
++			add(flags, title);
++		}
++	}
++	if (Core::App().batterySaving().enabled().has_value()) {
++		builder.addControl({
++			.id = u"power/auto"_q,
++			.title = tr::lng_settings_power_auto(),
++		});
++	}
++}
++
++const auto kMeta = Builder::BuildHelper(
++	{
++		.id = PowerSavingSection::Id(),
++		.parentId = MainId(),
++		.title = &tr::lng_settings_power_menu,
++		.icon = &st::menuIconPowerUsage,
++		.indexTitle = false,
++	},
++	IndexControls);
++
++} // namespace
++
++Type PowerSavingId() {
++	return PowerSavingSection::Id();
++}
++
++void PowerSavingBox(
++		not_null<Ui::GenericBox*> box,
++		PowerSaving::Flags highlightFlags) {
++	box->setStyle(st::layerBox);
++	box->setTitle(tr::lng_settings_power_title());
++	box->setWidth(st::boxWideWidth);
++
++	// Force top shadow visibility.
++	box->setPinnedToTopContent(
++		object_ptr<Ui::FixedHeightWidget>(box, st::lineWidth));
++
++	SetupPowerSaving(
++		box->verticalLayout(),
++		box->uiShow(),
++		box,
++		highlightFlags);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -33,0 +34,1 @@
++struct ResaleGiftsAttributes;
+@@ -157,0 +159,1 @@
++	void preloadStickerSets(Fn<void()> done);
+@@ -159,1 +161,1 @@
+-	void readFeaturedStickers();
++	void readFeaturedSets();
+@@ -173,1 +175,3 @@
+-	void readFeaturedCustomEmoji();
++
++	void writeGiftMarketAttributes(const Data::ResaleGiftsAttributes &list);
++	[[nodiscard]] Data::ResaleGiftsAttributes readGiftMarketAttributes();
+@@ -269,0 +274,5 @@
++	static constexpr auto kStickersVersionTag = quint32(-1);
++	static constexpr auto kDefaultStickerInstallDate = TimeId(1);
++	static constexpr auto kGiftMarketAttributesKeyPref
++		= "gift_market_attributes_key"_cs;
++
+@@ -334,1 +343,4 @@
+-		Data::StickersSetFlags readingFlags = 0);
++		Data::StickersSetFlags readingFlags = 0,
++		Fn<void()> done = nullptr);
++	struct StickerSetsRead;
++	void readStickerSetsPart(std::unique_ptr<StickerSetsRead> read);
+@@ -383,0 +396,3 @@
++	base::flat_map<
++		FileKey,
++		std::unique_ptr<details::FileReadDescriptor>> _preloadedStickerSets;
+@@ -384,0 +400,1 @@
++	FileKey _readingFeatured = 0;
+@@ -405,0 +422,1 @@
++	FileKey _giftMarketAttributesKey = 0;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_gifts.cpp b/Telegram/SourceFiles/storage/storage_account_gifts.cpp
+@@ -0,0 +1,244 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "storage/storage_account.h"
++
++#include "data/data_document.h"
++#include "data/data_star_gift.h"
++#include "main/main_account.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/serialize_common.h"
++#include "storage/serialize_document.h"
++
++namespace Storage {
++namespace {
++
++using namespace details;
++
++template <typename Attribute>
++[[nodiscard]] int GiftAttributeSize(const Attribute &attribute) {
++	return Serialize::stringSize(attribute.name)
++		+ sizeof(qint32)
++		+ 2 * sizeof(quint64)
++		+ Serialize::Document::sizeInStream(attribute.document);
++}
++
++template <typename Attribute>
++void WriteGiftAttribute(QDataStream &stream, const Attribute &attribute) {
++	const auto sticker = attribute.document->sticker();
++	stream
++		<< attribute.name
++		<< qint32(attribute.rarityValue)
++		<< quint64(sticker ? sticker->set.id : 0)
++		<< quint64(sticker ? sticker->set.accessHash : 0);
++	Serialize::Document::writeToStream(stream, attribute.document);
++}
++
++[[nodiscard]] bool ReadGiftNameAndRarity(
++		QDataStream &stream,
++		Data::UniqueGiftAttribute &attribute) {
++	auto rarity = qint32();
++	stream >> attribute.name >> rarity;
++	attribute.rarityValue = rarity;
++	return CheckStreamStatus(stream)
++		&& (rarity >= int(Data::UniqueGiftRarity::Legendary));
++}
++
++template <typename Attribute>
++[[nodiscard]] std::optional<Attribute> ReadGiftAttribute(
++		not_null<Main::Session*> session,
++		FileReadDescriptor &file) {
++	auto common = Data::UniqueGiftAttribute();
++	if (!ReadGiftNameAndRarity(file.stream, common)) {
++		return std::nullopt;
++	}
++	auto setId = quint64();
++	auto accessHash = quint64();
++	file.stream >> setId >> accessHash;
++	const auto document = Serialize::Document::readStickerFromStream(
++		session,
++		file.version,
++		file.stream,
++		Serialize::Document::StickerSetInfo(setId, accessHash, QString()));
++	if (!document || !CheckStreamStatus(file.stream)) {
++		return std::nullopt;
++	}
++	const auto sticker = document->sticker();
++	if (sticker && setId && !sticker->set.id) {
++		sticker->set = StickerSetIdentifier{
++			.id = setId,
++			.accessHash = accessHash,
++		};
++	}
++	auto result = Attribute{ .document = document };
++	result.name = common.name;
++	result.rarityValue = common.rarityValue;
++	return result;
++}
++
++[[nodiscard]] std::optional<Data::UniqueGiftBackdrop> ReadGiftBackdrop(
++		QDataStream &stream) {
++	auto result = Data::UniqueGiftBackdrop();
++	if (!ReadGiftNameAndRarity(stream, result)) {
++		return std::nullopt;
++	}
++	auto id = qint32();
++	stream >> id;
++	result.id = id;
++	result.centerColor = Serialize::readColor(stream);
++	result.edgeColor = Serialize::readColor(stream);
++	result.patternColor = Serialize::readColor(stream);
++	result.textColor = Serialize::readColor(stream);
++	if (!CheckStreamStatus(stream)) {
++		return std::nullopt;
++	}
++	return result;
++}
++
++[[nodiscard]] std::optional<int> ReadGiftsCount(FileReadDescriptor &file) {
++	auto count = qint32();
++	file.stream >> count;
++	const auto limit = file.buffer.bytesAvailable() / qint64(sizeof(quint64));
++	if (!CheckStreamStatus(file.stream) || count < 0 || count > limit) {
++		return std::nullopt;
++	}
++	return count;
++}
++
++} // namespace
++
++void Account::writeGiftMarketAttributes(
++		const Data::ResaleGiftsAttributes &list) {
++	auto size = uint32(sizeof(quint64) + 3 * sizeof(qint32));
++	for (const auto &entry : list.models) {
++		size += GiftAttributeSize(entry.model) + sizeof(qint32);
++	}
++	for (const auto &entry : list.backdrops) {
++		size += Serialize::stringSize(entry.backdrop.name)
++			+ 2 * sizeof(qint32)
++			+ 4 * Serialize::colorSize();
++	}
++	for (const auto &entry : list.patterns) {
++		size += GiftAttributeSize(entry.pattern);
++	}
++
++	if (!_giftMarketAttributesKey) {
++		_giftMarketAttributesKey = GenerateKey(_basePath);
++		writePref<QByteArray>(
++			kGiftMarketAttributesKeyPref,
++			QByteArray::number(_giftMarketAttributesKey));
++	}
++	EncryptedDescriptor data(size);
++	data.stream << quint64(list.hash) << qint32(list.models.size());
++	for (const auto &entry : list.models) {
++		WriteGiftAttribute(data.stream, entry.model);
++		data.stream << qint32(entry.crafted ? 1 : 0);
++	}
++	data.stream << qint32(list.backdrops.size());
++	for (const auto &entry : list.backdrops) {
++		const auto &backdrop = entry.backdrop;
++		data.stream
++			<< backdrop.name
++			<< qint32(backdrop.rarityValue)
++			<< qint32(backdrop.id);
++		Serialize::writeColor(data.stream, backdrop.centerColor);
++		Serialize::writeColor(data.stream, backdrop.edgeColor);
++		Serialize::writeColor(data.stream, backdrop.patternColor);
++		Serialize::writeColor(data.stream, backdrop.textColor);
++	}
++	data.stream << qint32(list.patterns.size());
++	for (const auto &entry : list.patterns) {
++		WriteGiftAttribute(data.stream, entry.pattern);
++	}
++	FileWriteDescriptor file(_giftMarketAttributesKey, _basePath);
++	file.writeEncrypted(data, _localKey);
++}
++
++Data::ResaleGiftsAttributes Account::readGiftMarketAttributes() {
++	if (!_giftMarketAttributesKey) {
++		return {};
++	}
++	const auto failed = [&] {
++		ClearKey(_giftMarketAttributesKey, _basePath);
++		_giftMarketAttributesKey = 0;
++		clearPref(kGiftMarketAttributesKeyPref);
++		return Data::ResaleGiftsAttributes();
++	};
++	FileReadDescriptor file;
++	if (!ReadEncryptedFile(
++			file,
++			_giftMarketAttributesKey,
++			_basePath,
++			_localKey)) {
++		return failed();
++	}
++
++	const auto session = &_owner->session();
++	auto result = Data::ResaleGiftsAttributes();
++	auto hash = quint64();
++	file.stream >> hash;
++
++	const auto models = ReadGiftsCount(file);
++	if (!models) {
++		return failed();
++	}
++	result.models.reserve(*models);
++	for (auto i = 0; i != *models; ++i) {
++		const auto model = ReadGiftAttribute<Data::UniqueGiftModel>(
++			session,
++			file);
++		if (!model) {
++			return failed();
++		}
++		auto crafted = qint32();
++		file.stream >> crafted;
++		if (!CheckStreamStatus(file.stream)
++			|| (crafted != 0 && crafted != 1)) {
++			return failed();
++		}
++		result.models.push_back({
++			.model = *model,
++			.crafted = (crafted == 1),
++		});
++	}
++
++	const auto backdrops = ReadGiftsCount(file);
++	if (!backdrops) {
++		return failed();
++	}
++	result.backdrops.reserve(*backdrops);
++	for (auto i = 0; i != *backdrops; ++i) {
++		const auto backdrop = ReadGiftBackdrop(file.stream);
++		if (!backdrop) {
++			return failed();
++		}
++		result.backdrops.push_back({ *backdrop });
++	}
++
++	const auto patterns = ReadGiftsCount(file);
++	if (!patterns) {
++		return failed();
++	}
++	result.patterns.reserve(*patterns);
++	for (auto i = 0; i != *patterns; ++i) {
++		const auto pattern = ReadGiftAttribute<Data::UniqueGiftPattern>(
++			session,
++			file);
++		if (!pattern || !pattern->document->sticker()) {
++			return failed();
++		}
++		pattern->document->overrideEmojiUsesTextColor(true);
++		result.patterns.push_back({ *pattern });
++	}
++	if (!CheckStreamStatus(file.stream) || !file.stream.atEnd()) {
++		return failed();
++	}
++	result.hash = hash;
++	return result;
++}
++
++} // namespace Storage

@@ -1,0 +1,32 @@
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -907,0 +908,1 @@
++	const auto foreign = (session != &this->session());
+@@ -910,0 +912,3 @@
++		if (foreign) {
++			sessionEnded();
++		}
+@@ -913,0 +918,8 @@
++void ListWidget::sessionEnded() {
++	_contextMenu = nullptr; // closing it updates the mouse state
++	_contextItem = nullptr;
++	mouseActionCancel();
++	_overState = {};
++	clearSelected();
++}
++
+@@ -1907,1 +1919,1 @@
+-	const auto controller = _controller;
++	const auto controller = _controller->parentController();
+@@ -1934,1 +1946,1 @@
+-	_controller->parentController()->show(Ui::MakeConfirmBox({
++	controller->show(Ui::MakeConfirmBox({
+@@ -2005,6 +2017,2 @@
+-		const auto deleteSure = [=] {
+-			Ui::PostponeCall(this, [=] {
+-				if (const auto box = _actionBoxWeak.get()) {
+-					box->closeBox();
+-				}
+-			});
++		const auto deleteSure = [=](Fn<void()> close) {
++			Ui::PostponeCall(std::move(close));
+

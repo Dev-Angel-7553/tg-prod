@@ -1,0 +1,151 @@
+diff --git a/Telegram/SourceFiles/settings/sections/settings_gift_market.cpp b/Telegram/SourceFiles/settings/sections/settings_gift_market.cpp
+@@ -9,0 +10,1 @@
++#include "base/event_filter.h"
+@@ -14,0 +16,1 @@
++#include "data/data_user.h"
+@@ -20,0 +23,2 @@
++#include "ui/controls/chat_service_checkbox.h"
++#include "ui/controls/ton_common.h"
+@@ -23,0 +28,1 @@
++#include "ui/widgets/checkbox.h"
+@@ -25,0 +31,1 @@
++#include "ui/widgets/scroll_area.h"
+@@ -28,0 +35,3 @@
++#include "ui/vertical_list.h"
++#include "wallet/wallet_panel.h"
++#include "wallet/wallet_session.h"
+@@ -46,0 +56,1 @@
++	[[nodiscard]] rpl::producer<QString> subtitle() override;
+@@ -50,0 +61,2 @@
++	[[nodiscard]] base::weak_qptr<Ui::RpWidget> createPinnedToBottom(
++		not_null<Ui::RpWidget*> parent) override;
+@@ -65,0 +78,1 @@
++	rpl::variable<QString> _subtitle;
+@@ -68,0 +82,1 @@
++	int _visibleTop = 0;
+@@ -71,0 +86,1 @@
++	base::unique_qptr<Ui::Checkbox> _starsOnly;
+@@ -79,0 +95,1 @@
++, _subtitle(tr::lng_contacts_loading(tr::now))
+@@ -95,0 +112,3 @@
++		}),
++		crl::guard(this, [=](int count) {
++			_subtitle = Ui::GiftResaleCountText(count);
+@@ -97,0 +117,5 @@
++	_filter.changes(
++	) | rpl::on_next([=] {
++		_subtitle = QString();
++	}, lifetime());
++
+@@ -99,4 +123,2 @@
+-	) | rpl::on_next([=](int outer) {
+-		const auto inner = std::min(outer, st::boxWideWidth);
+-		_container->resizeToWidth(inner);
+-		_container->moveToLeft((outer - inner) / 2, 0, outer);
++	) | rpl::on_next([=](int width) {
++		_container->resizeToWidth(width);
+@@ -110,0 +133,4 @@
++		setChildVisibleTopBottom(
++			_container,
++			_visibleTop,
++			_visibleTop + _visibleHeight);
+@@ -117,0 +144,4 @@
++rpl::producer<QString> GiftMarket::subtitle() {
++	return _subtitle.value();
++}
++
+@@ -271,0 +302,70 @@
++base::weak_qptr<Ui::RpWidget> GiftMarket::createPinnedToBottom(
++		not_null<Ui::RpWidget*> parent) {
++	const auto self = controller()->session().user();
++	const auto options = Ui::LookupResaleGiftsOptions(self, false);
++	if (!options.starsShown) {
++		return nullptr;
++	}
++	const auto starsOnly = [](const Data::ResaleGiftsFilter &filter) {
++		return filter.starsOnly && !filter.tonOnly;
++	};
++	_starsOnly.reset(Ui::MakeChatServiceCheckbox(
++		parent.get(),
++		tr::lng_gift_market_stars_only(tr::now),
++		st::giftMarketStarsOnly,
++		st::giftMarketStarsOnlyCheck,
++		starsOnly(_filter.current()),
++		[] { return st::toastBg->c; }).release());
++	const auto checkbox = _starsOnly.get();
++
++	_filter.changes(
++	) | rpl::map(starsOnly) | rpl::on_next([=](bool checked) {
++		checkbox->setChecked(
++			checked,
++			Ui::Checkbox::NotifyAboutChange::DontNotify);
++	}, checkbox->lifetime());
++
++	const auto tonShown = options.tonShown;
++	checkbox->checkedChanges(
++	) | rpl::on_next([=](bool checked) {
++		// The server omits some listings when neither flag is sent.
++		auto filter = _filter.current();
++		filter.starsOnly = checked || tonShown;
++		filter.tonOnly = !checked && tonShown;
++		_filter = std::move(filter);
++	}, checkbox->lifetime());
++
++	parent->sizeValue(
++	) | rpl::on_next([=](QSize size) {
++		const auto &padding = st::giftBoxPadding;
++		checkbox->resizeToNaturalWidth(
++			std::max(size.width() - padding.left() - padding.right(), 0));
++		checkbox->move(
++			(size.width() - checkbox->width()) / 2,
++			(size.height()
++				- checkbox->height()
++				- st::giftMarketStarsOnlyBottom));
++	}, checkbox->lifetime());
++
++	for (auto ancestor = parentWidget()
++		; ancestor
++		; ancestor = ancestor->parentWidget()) {
++		if (const auto scroll = dynamic_cast<Ui::ScrollArea*>(ancestor)) {
++			base::install_event_filter(checkbox, [=](not_null<QEvent*> e) {
++				if (e->type() != QEvent::Wheel) {
++					return base::EventFilterResult::Continue;
++				}
++				scroll->viewportEvent(e);
++				return base::EventFilterResult::Cancel;
++			});
++			break;
++		}
++	}
++
++	checkbox->show();
++	Ui::AddSkip(
++		_container,
++		checkbox->height() + st::giftMarketStarsOnlyBottom);
++	return nullptr; // A pinned widget would shrink the scroll area.
++}
++
+@@ -286,0 +387,1 @@
++	_visibleTop = visibleTop;
+@@ -312,1 +413,3 @@
+-	const auto credits = &navigation->session().credits();
++	const auto session = &navigation->session();
++	const auto credits = &session->credits();
++	const auto wallet = &session->wallet();
+@@ -314,1 +417,1 @@
+-	credits->tonLoad();
++	wallet->ensureLoaded();
+@@ -317,2 +420,2 @@
+-		credits->tonBalanceValue()
+-	) | rpl::on_next([=](CreditsAmount stars, CreditsAmount ton) {
++		wallet->balanceNanoValue()
++	) | rpl::on_next([=](CreditsAmount stars, int64 nano) {
+@@ -323,0 +427,4 @@
++		const auto ton = CreditsAmount(
++			nano / Ui::kNanosInOne,
++			nano % Ui::kNanosInOne,
++			CreditsType::Ton);
+@@ -382,1 +489,1 @@
+-			show(CurrencyId()),
++			[=] { Wallet::ShowWallet(session); },
+

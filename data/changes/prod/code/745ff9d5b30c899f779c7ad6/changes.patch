@@ -1,0 +1,4049 @@
+diff --git a/Telegram/SourceFiles/api/api_agent_providers.cpp b/Telegram/SourceFiles/api/api_agent_providers.cpp
+@@ -0,0 +1,394 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "api/api_agent_providers.h"
++
++#include "apiwrap.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "main/main_app_config.h"
++#include "main/main_session.h"
++
++namespace Api {
++namespace {
++
++constexpr auto kModelsMaxLimit = 50;
++
++struct EffortId {
++	AgentEffort effort = AgentEffort::Unknown;
++	QStringView id;
++};
++
++constexpr auto kEffortIds = std::array{
++	EffortId{ AgentEffort::Fast, u"fast" },
++	EffortId{ AgentEffort::Medium, u"medium" },
++	EffortId{ AgentEffort::Expert, u"expert" },
++	EffortId{ AgentEffort::Ultra, u"ultra" },
++};
++
++[[nodiscard]] AgentEffort ParseEffort(
++		const tl::conditional<MTPstring> &effort) {
++	if (!effort) {
++		return AgentEffort::Medium;
++	}
++	const auto value = qs(*effort);
++	for (const auto &[known, id] : kEffortIds) {
++		if (value == id) {
++			return known;
++		}
++	}
++	return AgentEffort::Unknown;
++}
++
++[[nodiscard]] QString SerializeEffort(AgentEffort effort) {
++	for (const auto &[known, id] : kEffortIds) {
++		if (known == effort) {
++			return id.toString();
++		}
++	}
++	return QString();
++}
++
++[[nodiscard]] MTP::Error NoAccessError() {
++	return MTP::Error::Local(u"AGENT_NOT_AVAILABLE"_q, {});
++}
++
++[[nodiscard]] AgentProvider ParseProvider(const MTPagent_Provider &provider) {
++	const auto &data = provider.data();
++	return {
++		.id = qs(data.vid()),
++		.title = qs(data.vtitle()),
++		.vendor = qs(data.vvendor()),
++		.keyUrl = qs(data.vkey_url()),
++		.iconEmojiId = data.vicon_emoji_id().value_or_empty(),
++		.modelsSearchable = data.is_models_searchable(),
++	};
++}
++
++[[nodiscard]] AgentProviderKey ParseProviderKey(
++		const MTPagent_ProviderKey &entry) {
++	const auto &data = entry.data();
++	return {
++		.provider = qs(data.vprovider()),
++		.keyLast4 = qs(data.vkey_last4()),
++		.dateConnected = data.vdate_connected().v,
++	};
++}
++
++[[nodiscard]] AgentModel ParseModel(const MTPagent_Model &model) {
++	const auto &data = model.data();
++	return {
++		.id = qs(data.vid()),
++		.name = qs(data.vname()),
++		.description = qs(data.vdescription().value_or_empty()),
++		.iconEmojiId = data.vicon_emoji_id().value_or_empty(),
++		.effortSupported = data.is_effort_supported(),
++	};
++}
++
++[[nodiscard]] AgentModelsPage ParseModelsPage(const MTPagent_Models &page) {
++	const auto &data = page.data();
++	return {
++		.models = ranges::views::all(
++			data.vmodels().v
++		) | ranges::views::transform(
++			ParseModel
++		) | ranges::to_vector,
++		.nextOffset = qs(data.vnext_offset().value_or_empty()),
++	};
++}
++
++[[nodiscard]] AgentError ParseError(const MTP::Error &error) {
++	const auto known = std::array{
++		std::pair(u"AGENT_KEY_INVALID"_q, AgentError::KeyInvalid),
++		std::pair(
++			u"AGENT_PROVIDER_UNAVAILABLE"_q,
++			AgentError::ProviderUnavailable),
++		std::pair(u"AGENT_KEY_MISSING"_q, AgentError::KeyMissing),
++		std::pair(u"AGENT_MODEL_INVALID"_q, AgentError::ModelInvalid),
++		std::pair(u"AGENT_EFFORT_INVALID"_q, AgentError::EffortInvalid),
++		std::pair(u"AGENT_PROVIDER_INVALID"_q, AgentError::ProviderInvalid),
++		std::pair(u"AGENT_NOT_AVAILABLE"_q, AgentError::NoAccess),
++	};
++	for (const auto &[type, reason] : known) {
++		if (error.type() == type) {
++			return reason;
++		}
++	}
++	return AgentError::Other;
++}
++
++} // namespace
++
++AgentProviders::AgentProviders(not_null<ApiWrap*> api)
++: _session(&api->session())
++, _api(&api->instance()) {
++}
++
++bool AgentProviders::isAgentBot(not_null<PeerData*> peer) const {
++	Expects(&peer->session() == _session);
++
++	if (!peer->isBot()) {
++		return false;
++	}
++	const auto ids = _session->appConfig().get<std::vector<int64>>(
++		u"agent_bot_ids"_q,
++		{});
++	return ranges::contains(ids, int64(peerToUser(peer->id).bare));
++}
++
++rpl::producer<bool> AgentProviders::isAgentBotValue(
++		not_null<PeerData*> peer) const {
++	Expects(&peer->session() == _session);
++
++	return rpl::merge(
++		_session->appConfig().value(),
++		_session->data().userIsBotChanges(
++		) | rpl::filter([=](not_null<UserData*> user) {
++			return (user.get() == peer.get());
++		}) | rpl::to_empty
++	) | rpl::map([=] {
++		return isAgentBot(peer);
++	}) | rpl::distinct_until_changed();
++}
++
++void AgentProviders::requestSettings() {
++	if (!_settingsRequestId && !settings().loaded) {
++		reloadSettings();
++	}
++}
++
++void AgentProviders::reloadSettings() {
++	if (settings().noAccess) {
++		return;
++	}
++	_api.request(base::take(_settingsRequestId)).cancel();
++	_settingsRequestId = _api.request(MTPagent_GetSettings(
++	)).done([=](const MTPagent_Settings &result) {
++		_settingsRequestId = 0;
++		applySettings(result);
++	}).fail([=](const MTP::Error &error) {
++		_settingsRequestId = 0;
++		processFailure(error);
++	}).handleAllErrors().send();
++}
++
++const AgentSettings &AgentProviders::settings() const {
++	return _settings.current();
++}
++
++rpl::producer<AgentSettings> AgentProviders::settingsValue() const {
++	return _settings.value();
++}
++
++void AgentProviders::requestCatalog() {
++	if (_catalogRequestId || settings().noAccess) {
++		return;
++	}
++	_catalogRequestId = _api.request(MTPagent_GetProviders(
++		MTP_long(_catalogHash)
++	)).done([=](const MTPagent_Providers &result) {
++		_catalogRequestId = 0;
++		result.match([&](const MTPDagent_providers &data) {
++			_catalogHash = data.vhash().v;
++			_catalog = AgentCatalog{
++				.providers = ranges::views::all(
++					data.vproviders().v
++				) | ranges::views::transform(
++					ParseProvider
++				) | ranges::to_vector,
++				.loaded = true,
++			};
++		}, [](const MTPDagent_providersNotModified &) {
++		});
++	}).fail([=](const MTP::Error &error) {
++		_catalogRequestId = 0;
++		processFailure(error);
++	}).handleAllErrors().send();
++}
++
++const AgentCatalog &AgentProviders::catalog() const {
++	return _catalog.current();
++}
++
++rpl::producer<AgentCatalog> AgentProviders::catalogValue() const {
++	return _catalog.value();
++}
++
++rpl::producer<AgentModelsPage, AgentFailure> AgentProviders::modelsPage(
++		AgentModelsQuery query) {
++	return [=](auto consumer) {
++		if (settings().noAccess) {
++			consumer.put_error(AgentFailure{
++				.reason = AgentError::NoAccess,
++				.error = NoAccessError(),
++			});
++			return rpl::lifetime();
++		}
++		using Flag = MTPagent_GetModels::Flag;
++		const auto requestId = _api.request(MTPagent_GetModels(
++			MTP_flags((query.query.isEmpty() ? Flag() : Flag::f_query)
++				| (query.offset.isEmpty() ? Flag() : Flag::f_offset)),
++			MTP_string(query.provider),
++			MTP_string(query.query),
++			MTP_string(query.offset),
++			MTP_int(std::clamp(query.limit, 1, kModelsMaxLimit))
++		)).done([=](const MTPagent_Models &result) {
++			consumer.put_next(ParseModelsPage(result));
++			consumer.put_done();
++		}).fail([=](const MTP::Error &error) {
++			consumer.put_error(AgentFailure{
++				.reason = processFailure(error),
++				.error = error,
++			});
++		}).handleAllErrors().send();
++
++		auto lifetime = rpl::lifetime();
++		lifetime.add([weak = base::make_weak(this), requestId] {
++			if (const auto strong = weak.get()) {
++				strong->_api.request(requestId).cancel();
++			}
++		});
++		return lifetime;
++	};
++}
++
++template <typename Request>
++void AgentProviders::sendChange(
++		Request &&request,
++		Fn<void()> done,
++		Fail fail) {
++	_api.request(
++		std::forward<Request>(request)
++	).done([this, done = std::move(done)](const MTPagent_Settings &result) {
++		applySettings(result);
++		if (done) {
++			done();
++		}
++	}).fail([this, fail = std::move(fail)](const MTP::Error &error) {
++		const auto reason = processFailure(error);
++		if (fail) {
++			fail(reason, error);
++		}
++	}).handleAllErrors().send();
++}
++
++void AgentProviders::connectProvider(
++		const QString &provider,
++		const QString &key,
++		Fn<void()> done,
++		Fail fail) {
++	if (rejectWithoutAccess(fail)) {
++		return;
++	}
++	sendChange(
++		MTPagent_Connect(MTP_string(provider), MTP_string(key)),
++		std::move(done),
++		std::move(fail));
++}
++
++void AgentProviders::disconnectProvider(
++		const QString &provider,
++		Fn<void()> done,
++		Fail fail) {
++	if (rejectWithoutAccess(fail)) {
++		return;
++	}
++	sendChange(
++		MTPagent_Disconnect(MTP_string(provider)),
++		std::move(done),
++		std::move(fail));
++}
++
++void AgentProviders::setActiveProvider(
++		const QString &provider,
++		Fn<void()> done,
++		Fail fail) {
++	if (rejectWithoutAccess(fail)) {
++		return;
++	}
++	sendChange(
++		MTPagent_SetActiveProvider(MTP_string(provider)),
++		std::move(done),
++		std::move(fail));
++}
++
++void AgentProviders::setModel(
++		const QString &model,
++		Fn<void()> done,
++		Fail fail) {
++	if (rejectWithoutAccess(fail)) {
++		return;
++	}
++	sendChange(
++		MTPagent_SetModel(MTP_string(model)),
++		std::move(done),
++		std::move(fail));
++}
++
++void AgentProviders::setEffort(
++		AgentEffort effort,
++		Fn<void()> done,
++		Fail fail) {
++	Expects(ranges::contains(kAgentEfforts, effort));
++
++	if (rejectWithoutAccess(fail)) {
++		return;
++	}
++	sendChange(
++		MTPagent_SetEffort(MTP_string(SerializeEffort(effort))),
++		std::move(done),
++		std::move(fail));
++}
++
++void AgentProviders::apply(const MTPDupdateAgentSettings &update) {
++	applySettings(update.vsettings());
++}
++
++bool AgentProviders::rejectWithoutAccess(const Fail &fail) {
++	if (!settings().noAccess) {
++		return false;
++	} else if (fail) {
++		fail(AgentError::NoAccess, NoAccessError());
++	}
++	return true;
++}
++
++void AgentProviders::applySettings(const MTPagent_settings &value) {
++	const auto &data = value.data();
++	_settings = AgentSettings{
++		.keys = ranges::views::all(
++			data.vkeys().v
++		) | ranges::views::transform(
++			ParseProviderKey
++		) | ranges::to_vector,
++		.activeProvider = qs(data.vactive_provider().value_or_empty()),
++		.model = qs(data.vmodel().value_or_empty()),
++		.modelName = qs(data.vmodel_name().value_or_empty()),
++		.effort = ParseEffort(data.veffort()),
++		.effortSupported = data.is_effort_supported(),
++		.loaded = true,
++		.noAccess = settings().noAccess,
++	};
++}
++
++AgentError AgentProviders::processFailure(const MTP::Error &error) {
++	const auto reason = ParseError(error);
++	if (reason == AgentError::NoAccess) {
++		markNoAccess();
++	}
++	return reason;
++}
++
++void AgentProviders::markNoAccess() {
++	auto copy = settings();
++	copy.noAccess = true;
++	_settings = std::move(copy);
++}
++
++} // namespace Api
+diff --git a/Telegram/SourceFiles/api/api_agent_providers.h b/Telegram/SourceFiles/api/api_agent_providers.h
+@@ -0,0 +1,188 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "base/weak_ptr.h"
++#include "mtproto/sender.h"
++
++class ApiWrap;
++class PeerData;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Api {
++
++struct AgentProvider {
++	QString id;
++	QString title;
++	QString vendor;
++	QString keyUrl;
++	DocumentId iconEmojiId = 0;
++	bool modelsSearchable = false;
++
++	friend inline bool operator==(
++		const AgentProvider &,
++		const AgentProvider &) = default;
++};
++
++struct AgentProviderKey {
++	QString provider;
++	QString keyLast4;
++	TimeId dateConnected = 0;
++
++	friend inline bool operator==(
++		const AgentProviderKey &,
++		const AgentProviderKey &) = default;
++};
++
++enum class AgentEffort : uchar {
++	Fast,
++	Medium,
++	Expert,
++	Ultra,
++	Unknown,
++};
++
++inline constexpr auto kAgentEfforts = std::array{
++	AgentEffort::Fast,
++	AgentEffort::Medium,
++	AgentEffort::Expert,
++	AgentEffort::Ultra,
++};
++
++struct AgentSettings {
++	std::vector<AgentProviderKey> keys;
++	QString activeProvider;
++	QString model;
++	QString modelName;
++	AgentEffort effort = AgentEffort::Medium;
++	bool effortSupported = false;
++	bool loaded = false;
++	bool noAccess = false;
++
++	friend inline bool operator==(
++		const AgentSettings &,
++		const AgentSettings &) = default;
++};
++
++struct AgentCatalog {
++	std::vector<AgentProvider> providers;
++	bool loaded = false;
++
++	friend inline bool operator==(
++		const AgentCatalog &,
++		const AgentCatalog &) = default;
++};
++
++struct AgentModel {
++	QString id;
++	QString name;
++	QString description;
++	DocumentId iconEmojiId = 0;
++	bool effortSupported = false;
++
++	friend inline bool operator==(
++		const AgentModel &,
++		const AgentModel &) = default;
++};
++
++struct AgentModelsPage {
++	std::vector<AgentModel> models;
++	QString nextOffset;
++
++	friend inline bool operator==(
++		const AgentModelsPage &,
++		const AgentModelsPage &) = default;
++};
++
++struct AgentModelsQuery {
++	QString provider;
++	QString query;
++	QString offset;
++	int limit = 20;
++};
++
++enum class AgentError : uchar {
++	KeyInvalid,
++	ProviderUnavailable,
++	KeyMissing,
++	ModelInvalid,
++	EffortInvalid,
++	ProviderInvalid,
++	NoAccess,
++	Other,
++};
++
++struct AgentFailure {
++	AgentError reason = AgentError::Other;
++	MTP::Error error;
++};
++
++class AgentProviders final : public base::has_weak_ptr {
++public:
++	explicit AgentProviders(not_null<ApiWrap*> api);
++
++	// Without access fail(NoAccess) runs synchronously: show nothing for it.
++	using Fail = Fn<void(AgentError, const MTP::Error &)>;
++
++	[[nodiscard]] bool isAgentBot(not_null<PeerData*> peer) const;
++	[[nodiscard]] rpl::producer<bool> isAgentBotValue(
++		not_null<PeerData*> peer) const;
++
++	void requestSettings();
++	void reloadSettings();
++	[[nodiscard]] const AgentSettings &settings() const;
++	[[nodiscard]] rpl::producer<AgentSettings> settingsValue() const;
++
++	void requestCatalog();
++	[[nodiscard]] const AgentCatalog &catalog() const;
++	[[nodiscard]] rpl::producer<AgentCatalog> catalogValue() const;
++
++	[[nodiscard]] rpl::producer<AgentModelsPage, AgentFailure> modelsPage(
++		AgentModelsQuery query);
++
++	// Answers are applied after the caller is gone, so guard done / fail.
++	void connectProvider(
++		const QString &provider,
++		const QString &key,
++		Fn<void()> done,
++		Fail fail);
++	void disconnectProvider(
++		const QString &provider,
++		Fn<void()> done,
++		Fail fail);
++	void setActiveProvider(
++		const QString &provider,
++		Fn<void()> done,
++		Fail fail);
++	void setModel(const QString &model, Fn<void()> done, Fail fail);
++	void setEffort(AgentEffort effort, Fn<void()> done, Fail fail);
++
++	void apply(const MTPDupdateAgentSettings &update);
++
++private:
++	template <typename Request>
++	void sendChange(Request &&request, Fn<void()> done, Fail fail);
++	[[nodiscard]] bool rejectWithoutAccess(const Fail &fail);
++	void applySettings(const MTPagent_settings &value);
++	AgentError processFailure(const MTP::Error &error);
++	void markNoAccess();
++
++	const not_null<Main::Session*> _session;
++	MTP::Sender _api;
++	rpl::variable<AgentSettings> _settings;
++	rpl::variable<AgentCatalog> _catalog;
++	uint64 _catalogHash = 0;
++	mtpRequestId _settingsRequestId = 0;
++	mtpRequestId _catalogRequestId = 0;
++
++};
++
++} // namespace Api
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -9,0 +10,1 @@
++#include "api/api_agent_providers.h"
+@@ -3260,0 +3262,5 @@
++	case mtpc_updateAgentSettings: {
++		_session->api().agentProviders().apply(
++			update.c_updateAgentSettings());
++	} break;
++
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -9,0 +10,1 @@
++#include "api/api_agent_providers.h"
+@@ -337,1 +338,2 @@
+-	std::make_unique<Api::BotInfoLocalizations>()) {
++	std::make_unique<Api::BotInfoLocalizations>())
++, _agentProviders(std::make_unique<Api::AgentProviders>(this)) {
+@@ -6468,0 +6471,4 @@
++
++Api::AgentProviders &ApiWrap::agentProviders() {
++	return *_agentProviders;
++}
+diff --git a/Telegram/SourceFiles/apiwrap.h b/Telegram/SourceFiles/apiwrap.h
+@@ -111,0 +112,1 @@
++class AgentProviders;
+@@ -552,0 +554,1 @@
++	[[nodiscard]] Api::AgentProviders &agentProviders();
+@@ -944,0 +947,1 @@
++	const std::unique_ptr<Api::AgentProviders> _agentProviders;
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_agent_model.cpp b/Telegram/SourceFiles/history/view/controls/history_view_agent_model.cpp
+@@ -0,0 +1,102 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "history/view/controls/history_view_agent_model.h"
++
++#include "api/api_agent_providers.h"
++#include "apiwrap.h"
++#include "data/data_peer.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++
++namespace HistoryView::Controls {
++namespace {
++
++[[nodiscard]] AgentChatState BuildChatState(
++		bool recognised,
++		const Api::AgentSettings &settings) {
++	const auto active = recognised && settings.loaded && !settings.noAccess;
++	const auto connected = active
++		&& !settings.keys.empty()
++		&& !settings.activeProvider.isEmpty();
++	if (!active || settings.model.isEmpty()) {
++		return { .connected = connected, .active = active };
++	}
++	return {
++		.model = {
++			.name = (settings.modelName.isEmpty()
++				? settings.model
++				: settings.modelName),
++			.effort = (settings.effortSupported
++				? AgentEffortText(settings.effort)
++				: QString()),
++		},
++		.connected = connected,
++		.active = true,
++	};
++}
++
++} // namespace
++
++AgentChatState LookupAgentChatState(not_null<PeerData*> peer) {
++	const auto agent = &peer->session().api().agentProviders();
++	return BuildChatState(agent->isAgentBot(peer), agent->settings());
++}
++
++rpl::producer<AgentChatState> AgentChatStateValue(
++		not_null<PeerData*> peer) {
++	const auto agent = &peer->session().api().agentProviders();
++	return rpl::combine(
++		agent->isAgentBotValue(
++			peer
++		) | rpl::before_next([=](bool recognised) {
++			if (recognised) {
++				agent->requestSettings();
++			}
++		}),
++		agent->settingsValue(),
++		rpl::single(rpl::empty) | rpl::then(Lang::Updated())
++	) | rpl::map([](
++			bool recognised,
++			const Api::AgentSettings &settings,
++			rpl::empty_value) {
++		return BuildChatState(recognised, settings);
++	});
++}
++
++QString AgentModelStatusText(const AgentModelLabel &label) {
++	if (label.name.isEmpty() || label.effort.isEmpty()) {
++		return label.name;
++	}
++	return tr::lng_agent_model_status(
++		tr::now,
++		lt_model,
++		label.name,
++		lt_effort,
++		label.effort);
++}
++
++QString AgentEffortText(Api::AgentEffort effort) {
++	struct Phrase {
++		Api::AgentEffort effort = Api::AgentEffort::Unknown;
++		tr::phrase<> phrase;
++	};
++	static constexpr auto kPhrases = std::array{
++		Phrase{ Api::AgentEffort::Fast, tr::lng_agent_effort_fast },
++		Phrase{ Api::AgentEffort::Medium, tr::lng_agent_effort_medium },
++		Phrase{ Api::AgentEffort::Expert, tr::lng_agent_effort_expert },
++		Phrase{ Api::AgentEffort::Ultra, tr::lng_agent_effort_ultra },
++	};
++	for (const auto &entry : kPhrases) {
++		if (entry.effort == effort) {
++			return entry.phrase(tr::now);
++		}
++	}
++	return QString();
++}
++
++} // namespace HistoryView::Controls
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_agent_model.h b/Telegram/SourceFiles/history/view/controls/history_view_agent_model.h
+@@ -0,0 +1,43 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++class PeerData;
++
++namespace Api {
++enum class AgentEffort : uchar;
++} // namespace Api
++
++namespace HistoryView::Controls {
++
++struct AgentModelLabel {
++	QString name;
++	QString effort;
++
++	friend inline bool operator==(
++		const AgentModelLabel &,
++		const AgentModelLabel &) = default;
++};
++
++struct AgentChatState {
++	AgentModelLabel model;
++	bool connected = false;
++	bool active = false;
++
++	friend inline bool operator==(
++		const AgentChatState &,
++		const AgentChatState &) = default;
++};
++
++[[nodiscard]] AgentChatState LookupAgentChatState(not_null<PeerData*> peer);
++[[nodiscard]] rpl::producer<AgentChatState> AgentChatStateValue(
++	not_null<PeerData*> peer);
++[[nodiscard]] QString AgentModelStatusText(const AgentModelLabel &label);
++[[nodiscard]] QString AgentEffortText(Api::AgentEffort effort);
++
++} // namespace HistoryView::Controls
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_agent_model_menu.cpp b/Telegram/SourceFiles/history/view/controls/history_view_agent_model_menu.cpp
+@@ -0,0 +1,1367 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "history/view/controls/history_view_agent_model_menu.h"
++
++#include "api/api_agent_providers.h"
++#include "apiwrap.h"
++#include "base/timer.h"
++#include "base/weak_qptr.h"
++#include "chat_helpers/compose/compose_show.h"
++#include "data/stickers/data_custom_emoji.h"
++#include "data/data_session.h"
++#include "history/view/controls/history_view_agent_model.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "mtproto/mtproto_response.h"
++#include "ui/effects/animations.h"
++#include "ui/effects/radial_animation.h"
++#include "ui/platform/ui_platform_utility.h"
++#include "ui/text/text_custom_emoji.h"
++#include "ui/text/text_options.h"
++#include "ui/widgets/menu/menu_item_base.h"
++#include "ui/widgets/continuous_sliders.h"
++#include "ui/widgets/labels.h"
++#include "ui/widgets/multi_select.h"
++#include "ui/widgets/popup_menu.h"
++#include "ui/widgets/scroll_area.h"
++#include "ui/painter.h"
++#include "ui/ui_utility.h"
++
++#include "styles/style_chat_helpers.h"
++#include "styles/style_media_player.h"
++#include "styles/style_widgets.h"
++
++#include <QtGui/QAccessible>
++#include <QtGui/QCursor>
++#include <QtGui/QGuiApplication>
++#include <QtGui/QScreen>
++
++namespace HistoryView::Controls {
++namespace {
++
++constexpr auto kSearchRequestDelay = crl::time(900);
++
++struct Placement {
++	int left = 0;
++	int bottom = 0;
++	int available = 0;
++};
++
++[[nodiscard]] int SeparatorHeight() {
++	const auto &st = st::historyAgentModelMenu.menu.separator;
++	return st.padding.top() + st.width + st.padding.bottom();
++}
++
++void PaintSeparator(QPainter &p, int top, int width) {
++	const auto &st = st::historyAgentModelMenu.menu.separator;
++	p.fillRect(
++		st.padding.left(),
++		top + st.padding.top(),
++		width - st.padding.left() - st.padding.right(),
++		st.width,
++		st.fg);
++}
++
++[[nodiscard]] int RowHeight() {
++	const auto &padding = st::historyAgentModelMenuRowPadding;
++	return padding.top()
++		+ st::historyAgentModelMenu.menu.itemStyle.font->height
++		+ st::historyAgentModelMenuDescription.font->height
++		+ padding.bottom();
++}
++
++[[nodiscard]] int LabelLineHeight(const style::FlatLabel &st) {
++	return std::max(st.style.lineHeight, st.style.font->height);
++}
++
++[[nodiscard]] int EffortLineHeight() {
++	return std::max(
++		LabelLineHeight(st::defaultFlatLabel),
++		LabelLineHeight(st::historyAgentModelMenuEffortValue));
++}
++
++[[nodiscard]] int EffortIndex(Api::AgentEffort effort) {
++	const auto shown = (effort == Api::AgentEffort::Unknown)
++		? Api::AgentEffort::Medium
++		: effort;
++	return int(ranges::find(Api::kAgentEfforts, shown)
++		- begin(Api::kAgentEfforts));
++}
++
++[[nodiscard]] QString ModelName(const Api::AgentModel &model) {
++	return model.name.isEmpty() ? model.id : model.name;
++}
++
++[[nodiscard]] bool Matches(
++		const Api::AgentModel &model,
++		const QString &query) {
++	return model.name.contains(query, Qt::CaseInsensitive)
++		|| model.id.contains(query, Qt::CaseInsensitive);
++}
++
++[[nodiscard]] QString FailureText(Api::AgentError reason) {
++	using Error = Api::AgentError;
++	struct Phrase {
++		Error reason = Error::Other;
++		tr::phrase<> phrase;
++	};
++	static constexpr auto kPhrases = std::array{
++		Phrase{ Error::ModelInvalid, tr::lng_agent_model_invalid },
++		Phrase{ Error::EffortInvalid, tr::lng_agent_effort_invalid },
++		Phrase{ Error::ProviderInvalid, tr::lng_agent_provider_invalid },
++		Phrase{ Error::KeyMissing, tr::lng_agent_key_missing },
++	};
++	for (const auto &entry : kPhrases) {
++		if (entry.reason == reason) {
++			return entry.phrase(tr::now);
++		}
++	}
++	return QString();
++}
++
++[[nodiscard]] rpl::producer<QString> SearchPlaceholder(
++		rpl::producer<int> count) {
++	return std::move(count) | rpl::map([](int count) {
++		return (count > 0)
++			? tr::lng_agent_models_search_count(
++				lt_count,
++				rpl::single(count) | tr::to_count())
++			: tr::lng_agent_models_search();
++	}) | rpl::flatten_latest();
++}
++
++[[nodiscard]] std::optional<Placement> ComputePlacement(
++		not_null<QWidget*> anchor,
++		int gap,
++		int width) {
++	const auto window = anchor->window();
++	const auto rect = QRect(anchor->mapToGlobal(QPoint()), anchor->size());
++	auto bounds = QRect(window->mapToGlobal(QPoint()), window->size());
++	const auto found = QGuiApplication::screenAt(rect.center());
++	if (const auto screen = found ? found : window->screen()) {
++		bounds = bounds.intersected(screen->availableGeometry());
++	}
++	const auto left = bounds.x() + gap;
++	const auto right = bounds.x() + bounds.width() - gap;
++	if (right - left < width) {
++		return std::nullopt;
++	}
++	const auto bottom = std::min(
++		rect.y(),
++		bounds.y() + bounds.height()) - gap;
++	const auto wanted = style::RightToLeft()
++		? (rect.x() + rect.width() - width)
++		: rect.x();
++	return Placement{
++		.left = std::clamp(wanted, left, right - width),
++		.bottom = bottom,
++		.available = bottom - (bounds.y() + gap),
++	};
++}
++
++class ModelsList final : public Ui::RpWidget {
++public:
++	ModelsList(QWidget *parent, not_null<Main::Session*> session);
++
++	void setRows(const std::vector<Api::AgentModel> &models);
++	void setActive(const QString &id);
++	void setLoading(bool loading);
++	void setChosenCallback(Fn<void(QString)> callback);
++
++	QAccessible::Role accessibilityRole() override;
++	QAccessible::Role accessibilityChildRole() const override;
++	int accessibilityChildCount() const override;
++	QString accessibilityChildName(int index) const override;
++	QString accessibilityChildDescription(int index) const override;
++	QAccessible::State accessibilityChildState(int index) const override;
++	QRect accessibilityChildRect(int index) const override;
++
++protected:
++	int resizeGetHeight(int newWidth) override;
++	void visibleTopBottomUpdated(
++		int visibleTop,
++		int visibleBottom) override;
++	void paintEvent(QPaintEvent *e) override;
++	void mouseMoveEvent(QMouseEvent *e) override;
++	void mousePressEvent(QMouseEvent *e) override;
++	void mouseReleaseEvent(QMouseEvent *e) override;
++	void leaveEventHook(QEvent *e) override;
++
++private:
++	struct Entry {
++		Api::AgentModel model;
++		Ui::Text::String name;
++		Ui::Text::String description;
++		std::unique_ptr<Ui::Text::CustomEmoji> icon;
++		int index = -1;
++		bool painted = false;
++	};
++
++	void refreshEntry(not_null<Entry*> entry, const Api::AgentModel &model);
++	[[nodiscard]] bool validIndex(int index) const;
++	[[nodiscard]] bool rowVisible(int index) const;
++	[[nodiscard]] int indexOf(const QString &id) const;
++	[[nodiscard]] int rowAt(QPoint point) const;
++	void updateSelected(QPoint point);
++	void setSelected(int index);
++	void repaintRow(int index);
++	void repaintEntry(not_null<const Entry*> entry);
++	void repaintLoading();
++	void unloadNotSeenIcons();
++	void paintRow(QPainter &p, Entry &entry, int top, bool selected);
++
++	const not_null<Main::Session*> _session;
++	const int _rowHeight = 0;
++	base::flat_map<QString, std::unique_ptr<Entry>> _entries;
++	std::vector<not_null<Entry*>> _rows;
++	std::vector<not_null<Entry*>> _painted;
++	QString _activeId;
++	QString _pressedId;
++	Fn<void(QString)> _chosen;
++	Ui::InfiniteRadialAnimation _loadingAnimation;
++	int _selected = -1;
++	int _visibleTop = 0;
++	int _visibleBottom = 0;
++	bool _loading = false;
++	bool _mouseInside = false;
++
++};
++
++class EffortSection final : public Ui::RpWidget {
++public:
++	explicit EffortSection(QWidget *parent);
++
++	void setEffort(Api::AgentEffort effort);
++	void setSettledCallback(Fn<void(Api::AgentEffort)> callback);
++
++protected:
++	int resizeGetHeight(int newWidth) override;
++	void paintEvent(QPaintEvent *e) override;
++
++private:
++	void preview(Api::AgentEffort effort);
++	void settle(Api::AgentEffort effort);
++	void applyEffort();
++	void refreshLabels(int width);
++	void refreshDividers();
++
++	const not_null<Ui::FlatLabel*> _title;
++	const not_null<Ui::FlatLabel*> _value;
++	const not_null<Ui::MediaSlider*> _slider;
++	Fn<void(Api::AgentEffort)> _settled;
++	Api::AgentEffort _effort = Api::AgentEffort::Unknown;
++	std::optional<Api::AgentEffort> _preview;
++
++};
++
++class MenuContent final : public Ui::Menu::ItemBase {
++public:
++	MenuContent(
++		not_null<Ui::Menu::Menu*> parent,
++		not_null<Ui::PopupMenu*> menu,
++		std::shared_ptr<ChatHelpers::Show> show,
++		int height);
++	~MenuContent();
++
++	[[nodiscard]] bool isEnabled() const override;
++	[[nodiscard]] bool fits() const;
++	void start();
++
++private:
++	struct Paging {
++		QString offset;
++		rpl::lifetime request;
++		bool started = false;
++		bool loading = false;
++		bool failed = false;
++		bool complete = false;
++	};
++
++	int contentHeight() const override;
++	void paintEvent(QPaintEvent *e) override;
++
++	static void HandleFailure(
++		not_null<Api::AgentProviders*> agent,
++		const std::shared_ptr<ChatHelpers::Show> &show,
++		base::weak_qptr<MenuContent> weak,
++		Api::AgentError reason,
++		const MTP::Error &error,
++		bool fallback);
++
++	template <typename Callback>
++	void quietly(Callback &&callback);
++
++	void setupSearch();
++	void setupList();
++	void setupClosing();
++	void setupFocus();
++	void applySettings(const Api::AgentSettings &settings);
++	void queryChanged(const QString &query);
++	void startQuery();
++	void resetQuery();
++	[[nodiscard]] Paging *activePaging();
++	void requestPage(not_null<Paging*> paging);
++	void pageReceived(not_null<Paging*> paging, Api::AgentModelsPage &&page);
++	void pageFailed(
++		not_null<Paging*> paging,
++		const Api::AgentFailure &failure);
++	void merge(
++		std::vector<Api::AgentModel> &&models,
++		std::vector<QString> &order,
++		base::flat_set<QString> &ids);
++	void schedulePreload();
++	void checkPreload(bool gesture);
++	void choose(const QString &id);
++	void settleEffort(Api::AgentEffort effort);
++	void effortFinished(uint64 request);
++	void syncEffort();
++	[[nodiscard]] Api::AgentEffort currentEffort() const;
++	[[nodiscard]] Api::AgentProviders::Fail mutationFail(
++		Fn<void()> finished);
++	void refreshRows();
++	void refreshLoading();
++	void updateGeometries();
++	[[nodiscard]] int searchBlockHeight() const;
++	void focusSearch();
++	void stop();
++	void close();
++
++	const not_null<Ui::PopupMenu*> _menu;
++	const std::shared_ptr<ChatHelpers::Show> _show;
++	const not_null<Api::AgentProviders*> _agent;
++	const QString _provider;
++	const int _height = 0;
++	rpl::variable<int> _knownCount;
++	base::flat_map<QString, Api::AgentModel> _known;
++	std::vector<QString> _order;
++	std::vector<QString> _catalog;
++	base::flat_set<QString> _catalogIds;
++	std::vector<QString> _hits;
++	base::flat_set<QString> _hitIds;
++	QString _query;
++	Paging _catalogPaging;
++	Paging _queryPaging;
++	base::Timer _queryTimer;
++	std::optional<Api::AgentEffort> _pendingEffort;
++	uint64 _effortRequest = 0;
++	int _catalogScrollTop = 0;
++	bool _quiet = false;
++	bool _closed = false;
++	rpl::lifetime _settingsLifetime;
++	const not_null<Ui::MultiSelect*> _search;
++	const not_null<Ui::ScrollArea*> _scroll;
++	const not_null<ModelsList*> _list;
++	const not_null<EffortSection*> _effort;
++
++};
++
++ModelsList::ModelsList(QWidget *parent, not_null<Main::Session*> session)
++: RpWidget(parent)
++, _session(session)
++, _rowHeight(RowHeight())
++, _loadingAnimation(
++	[=] { repaintLoading(); },
++	st::historyAgentModelMenuLoading) {
++	setMouseTracking(true);
++	setAttribute(Qt::WA_OpaquePaintEvent);
++}
++
++void ModelsList::setRows(const std::vector<Api::AgentModel> &models) {
++	auto changed = (models.size() != _rows.size());
++	auto rows = std::vector<not_null<Entry*>>();
++	rows.reserve(models.size());
++	for (const auto &model : models) {
++		auto &entry = _entries[model.id];
++		if (!entry) {
++			entry = std::make_unique<Entry>();
++			refreshEntry(entry.get(), model);
++		} else if (entry->model != model) {
++			refreshEntry(entry.get(), model);
++			changed = true;
++		}
++		const auto raw = not_null<Entry*>(entry.get());
++		if (!changed && _rows[rows.size()] != raw) {
++			changed = true;
++		}
++		rows.push_back(raw);
++	}
++	if (!changed) {
++		return;
++	}
++	for (const auto &entry : _rows) {
++		entry->index = -1;
++	}
++	_rows = std::move(rows);
++	for (auto index = 0, count = int(_rows.size()); index != count; ++index) {
++		_rows[index]->index = index;
++	}
++	unloadNotSeenIcons();
++	_pressedId = QString();
++	_selected = -1;
++	resizeToWidth(width());
++	if (_mouseInside) {
++		updateSelected(mapFromGlobal(QCursor::pos()));
++	}
++	update();
++	auto event = QAccessibleEvent(this, QAccessible::ObjectReorder);
++	QAccessible::updateAccessibility(&event);
++}
++
++void ModelsList::setActive(const QString &id) {
++	if (_activeId == id) {
++		return;
++	}
++	const auto was = indexOf(_activeId);
++	_activeId = id;
++	const auto now = indexOf(_activeId);
++	for (const auto index : { was, now }) {
++		if (index >= 0) {
++			repaintRow(index);
++			accessibilityChildSelectionChanged(index);
++		}
++	}
++}
++
++void ModelsList::setLoading(bool loading) {
++	if (_loading == loading) {
++		return;
++	}
++	_loading = loading;
++	if (_loading) {
++		_loadingAnimation.start();
++	} else {
++		_loadingAnimation.stop(anim::type::instant);
++	}
++	resizeToWidth(width());
++	repaintLoading();
++}
++
++void ModelsList::setChosenCallback(Fn<void(QString)> callback) {
++	_chosen = std::move(callback);
++}
++
++QAccessible::Role ModelsList::accessibilityRole() {
++	return QAccessible::Role::List;
++}
++
++QAccessible::Role ModelsList::accessibilityChildRole() const {
++	return QAccessible::Role::ListItem;
++}
++
++int ModelsList::accessibilityChildCount() const {
++	return int(_rows.size());
++}
++
++QString ModelsList::accessibilityChildName(int index) const {
++	return validIndex(index) ? _rows[index]->name.toString() : QString();
++}
++
++QString ModelsList::accessibilityChildDescription(int index) const {
++	return validIndex(index)
++		? _rows[index]->model.description
++		: QString();
++}
++
++QAccessible::State ModelsList::accessibilityChildState(int index) const {
++	auto result = QAccessible::State();
++	if (validIndex(index)) {
++		result.selectable = true;
++		result.selected = (_rows[index]->model.id == _activeId);
++	}
++	return result;
++}
++
++QRect ModelsList::accessibilityChildRect(int index) const {
++	return validIndex(index)
++		? QRect(0, index * _rowHeight, width(), _rowHeight)
++		: QRect();
++}
++
++int ModelsList::resizeGetHeight(int newWidth) {
++	return (int(_rows.size()) + (_loading ? 1 : 0)) * _rowHeight;
++}
++
++void ModelsList::visibleTopBottomUpdated(int visibleTop, int visibleBottom) {
++	_visibleTop = visibleTop;
++	_visibleBottom = visibleBottom;
++	unloadNotSeenIcons();
++	if (_mouseInside) {
++		updateSelected(mapFromGlobal(QCursor::pos()));
++	}
++}
++
++void ModelsList::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	const auto clip = e->rect();
++	p.fillRect(clip, st::historyAgentModelMenu.menu.itemBg);
++	const auto count = int(_rows.size());
++	const auto from = std::max(clip.y() / _rowHeight, 0);
++	const auto till = std::min(
++		(clip.y() + clip.height() + _rowHeight - 1) / _rowHeight,
++		count);
++	for (auto index = from; index < till; ++index) {
++		paintRow(p, *_rows[index], index * _rowHeight, index == _selected);
++	}
++	if (_loading) {
++		const auto top = count * _rowHeight;
++		const auto size = st::historyAgentModelMenuLoading.size;
++		_loadingAnimation.draw(
++			p,
++			QPoint(
++				(width() - size.width()) / 2,
++				top + (_rowHeight - size.height()) / 2),
++			width());
++	}
++}
++
++void ModelsList::paintRow(
++		QPainter &p,
++		Entry &entry,
++		int top,
++		bool selected) {
++	const auto &st = st::historyAgentModelMenu.menu;
++	const auto &padding = st::historyAgentModelMenuRowPadding;
++	const auto outer = width();
++	if (selected) {
++		p.fillRect(0, top, outer, _rowHeight, st.itemBgOver);
++	}
++	auto left = padding.left();
++	if (const auto icon = entry.icon.get()) {
++		const auto size = Ui::Text::AdjustCustomEmojiSize(st::emojiSize);
++		const auto position = style::rtlrect(
++			st::historyAgentModelMenuIconLeft,
++			top + (_rowHeight - size) / 2,
++			size,
++			size,
++			outer).topLeft();
++		if (!entry.painted) {
++			entry.painted = true;
++			_painted.push_back(&entry);
++		}
++		icon->paint(p, {
++			.textColor = (selected ? st.itemFgOver : st.itemFg)->c,
++			.now = crl::now(),
++			.position = position,
++		});
++		left = st::historyAgentModelMenuIconTextLeft;
++	}
++	const auto available = outer - left - padding.right();
++	const auto nameHeight = st.itemStyle.font->height;
++	const auto nameTop = entry.description.isEmpty()
++		? (top + (_rowHeight - nameHeight) / 2)
++		: (top + padding.top());
++	p.setPen(selected ? st.itemFgOver : st.itemFg);
++	entry.name.draw(p, {
++		.position = QPoint(left, nameTop),
++		.outerWidth = outer,
++		.availableWidth = available,
++		.elisionLines = 1,
++	});
++	if (!entry.description.isEmpty()) {
++		p.setPen(selected ? st.itemFgShortcutOver : st.itemFgShortcut);
++		entry.description.draw(p, {
++			.position = QPoint(left, nameTop + nameHeight),
++			.outerWidth = outer,
++			.availableWidth = available,
++			.elisionLines = 1,
++		});
++	}
++	if (entry.model.id == _activeId) {
++		const auto &check = st::mediaPlayerMenuCheck;
++		check.paint(
++			p,
++			outer - st::historyAgentModelMenuCheckSkip - check.width(),
++			top + (_rowHeight - check.height()) / 2,
++			outer);
++	}
++}
++
++void ModelsList::mouseMoveEvent(QMouseEvent *e) {
++	_mouseInside = true;
++	updateSelected(e->pos());
++}
++
++void ModelsList::mousePressEvent(QMouseEvent *e) {
++	if (e->button() != Qt::LeftButton) {
++		return;
++	}
++	_mouseInside = true;
++	updateSelected(e->pos());
++	_pressedId = (_selected >= 0) ? _rows[_selected]->model.id : QString();
++}
++
++void ModelsList::mouseReleaseEvent(QMouseEvent *e) {
++	if (e->button() != Qt::LeftButton) {
++		return;
++	}
++	const auto pressed = base::take(_pressedId);
++	updateSelected(e->pos());
++	if (pressed.isEmpty()
++		|| _selected < 0
++		|| _rows[_selected]->model.id != pressed
++		|| !_chosen) {
++		return;
++	}
++	_chosen(pressed);
++}
++
++void ModelsList::leaveEventHook(QEvent *e) {
++	_mouseInside = false;
++	setSelected(-1);
++}
++
++void ModelsList::refreshEntry(
++		not_null<Entry*> entry,
++		const Api::AgentModel &model) {
++	const auto iconId = model.iconEmojiId;
++	if (entry->model.iconEmojiId != iconId || (iconId && !entry->icon)) {
++		entry->painted = false;
++		entry->icon = iconId
++			? _session->data().customEmojiManager().create(
++				iconId,
++				[=] { repaintEntry(entry); },
++				Data::CustomEmojiSizeTag::Normal)
++			: nullptr;
++	}
++	entry->model = model;
++	entry->name.setText(
++		st::historyAgentModelMenu.menu.itemStyle,
++		ModelName(model),
++		Ui::NameTextOptions());
++	entry->description.setText(
++		st::historyAgentModelMenuDescription,
++		model.description,
++		Ui::NameTextOptions());
++}
++
++bool ModelsList::validIndex(int index) const {
++	return (index >= 0) && (index < int(_rows.size()));
++}
++
++bool ModelsList::rowVisible(int index) const {
++	if (!validIndex(index)) {
++		return false;
++	}
++	const auto top = index * _rowHeight;
++	return (top < _visibleBottom) && (top + _rowHeight > _visibleTop);
++}
++
++int ModelsList::indexOf(const QString &id) const {
++	if (id.isEmpty()) {
++		return -1;
++	}
++	const auto i = ranges::find(_rows, id, [](not_null<Entry*> entry) {
++		return entry->model.id;
++	});
++	return (i != end(_rows)) ? int(i - begin(_rows)) : -1;
++}
++
++int ModelsList::rowAt(QPoint point) const {
++	if (!rect().contains(point)
++		|| point.y() < _visibleTop
++		|| point.y() >= _visibleBottom) {
++		return -1;
++	}
++	const auto index = point.y() / _rowHeight;
++	return validIndex(index) ? index : -1;
++}
++
++void ModelsList::updateSelected(QPoint point) {
++	setSelected(rowAt(point));
++}
++
++void ModelsList::setSelected(int index) {
++	if (_selected == index) {
++		return;
++	}
++	repaintRow(_selected);
++	_selected = index;
++	repaintRow(_selected);
++	setCursor((_selected >= 0) ? style::cur_pointer : style::cur_default);
++}
++
++void ModelsList::repaintRow(int index) {
++	if (index >= 0) {
++		update(0, index * _rowHeight, width(), _rowHeight);
++	}
++}
++
++void ModelsList::repaintEntry(not_null<const Entry*> entry) {
++	if (rowVisible(entry->index)) {
++		repaintRow(entry->index);
++	}
++}
++
++void ModelsList::repaintLoading() {
++	if (!anim::Disabled()) {
++		update(0, int(_rows.size()) * _rowHeight, width(), _rowHeight);
++	}
++}
++
++void ModelsList::unloadNotSeenIcons() {
++	for (auto i = begin(_painted); i != end(_painted);) {
++		const auto entry = *i;
++		if (entry->painted && rowVisible(entry->index)) {
++			++i;
++			continue;
++		}
++		entry->painted = false;
++		if (const auto icon = entry->icon.get()) {
++			icon->unload();
++		}
++		i = _painted.erase(i);
++	}
++}
++
++EffortSection::EffortSection(QWidget *parent)
++: RpWidget(parent)
++, _title(Ui::CreateChild<Ui::FlatLabel>(this, st::defaultFlatLabel))
++, _value(Ui::CreateChild<Ui::FlatLabel>(
++	this,
++	st::historyAgentModelMenuEffortValue))
++, _slider(Ui::CreateChild<Ui::MediaSlider>(
++	this,
++	st::historyAgentModelMenuEffortSlider)) {
++	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
++	_value->setAttribute(Qt::WA_TransparentForMouseEvents);
++	_slider->setPseudoDiscrete(
++		int(Api::kAgentEfforts.size()),
++		[](int index) { return Api::kAgentEfforts[index]; },
++		Api::kAgentEfforts[EffortIndex(_effort)],
++		[=](Api::AgentEffort effort) { preview(effort); },
++		[=](Api::AgentEffort effort) { settle(effort); });
++	Lang::Updated() | rpl::on_next([=] {
++		refreshLabels(width());
++	}, lifetime());
++}
++
++void EffortSection::setEffort(Api::AgentEffort effort) {
++	_effort = effort;
++	if (!_slider->isChanging()) {
++		applyEffort();
++	}
++}
++
++void EffortSection::setSettledCallback(
++		Fn<void(Api::AgentEffort)> callback) {
++	_settled = std::move(callback);
++}
++
++int EffortSection::resizeGetHeight(int newWidth) {
++	const auto &padding = st::historyAgentModelMenuEffortPadding;
++	const auto seek = st::historyAgentModelMenuEffortSlider.seekSize;
++	const auto top = SeparatorHeight()
++		+ padding.top()
++		+ EffortLineHeight()
++		+ st::historyAgentModelMenuEffortSkip;
++	refreshLabels(newWidth);
++	_slider->setGeometry(
++		padding.left(),
++		top,
++		std::max(newWidth - padding.left() - padding.right(), 0),
++		seek.height());
++	refreshDividers();
++	return top + seek.height() + padding.bottom();
++}
++
++void EffortSection::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	PaintSeparator(p, 0, width());
++}
++
++void EffortSection::preview(Api::AgentEffort effort) {
++	if (_preview == effort) {
++		return;
++	}
++	_preview = effort;
++	refreshLabels(width());
++}
++
++void EffortSection::settle(Api::AgentEffort effort) {
++	_preview.reset();
++	_effort = effort;
++	refreshLabels(width());
++	if (!_settled) {
++		return;
++	}
++	const auto weak = base::make_weak(this);
++	_settled(effort);
++	if (weak && _effort != effort) {
++		Ui::PostponeCall(this, [=] {
++			applyEffort();
++		});
++	}
++}
++
++void EffortSection::applyEffort() {
++	const auto sections = int(Api::kAgentEfforts.size()) - 1;
++	_slider->setValue(EffortIndex(_effort) / float64(sections));
++	refreshLabels(width());
++}
++
++void EffortSection::refreshLabels(int width) {
++	const auto &padding = st::historyAgentModelMenuEffortPadding;
++	const auto &titleFont = st::defaultFlatLabel.style.font;
++	const auto &valueFont = st::historyAgentModelMenuEffortValue.style.font;
++	const auto available = std::max(
++		width
++			- padding.left()
++			- padding.right()
++			- st::historyAgentModelMenuEffortSkip,
++		0);
++	const auto value = AgentEffortText(_preview.value_or(_effort));
++	const auto valueWidth = std::min(valueFont->width(value), available / 2);
++	const auto titleWidth = available - valueWidth;
++	_title->setText(titleFont->elided(
++		tr::lng_agent_effort_title(tr::now),
++		titleWidth));
++	_value->setText(valueFont->elided(value, valueWidth));
++	_title->resizeToWidth(_title->textMaxWidth());
++	_value->resizeToWidth(_value->textMaxWidth());
++	const auto top = SeparatorHeight() + padding.top();
++	_title->moveToLeft(padding.left(), top, width);
++	_value->moveToRight(padding.right(), top, width);
++}
++
++void EffortSection::refreshDividers() {
++	_slider->clearDividers();
++	const auto width = _slider->width();
++	const auto seek = st::historyAgentModelMenuEffortSlider.seekSize.width();
++	if (width <= seek) {
++		return;
++	}
++	const auto size = st::historyAgentModelMenuEffortStop;
++	const auto count = int(Api::kAgentEfforts.size());
++	for (auto index = 0; index != count; ++index) {
++		const auto center = base::SafeRound(
++			(seek / 2) + index * (width - seek) / float64(count - 1));
++		_slider->addDivider(center / width, QSize(size, size));
++	}
++	_slider->update();
++}
++
++template <typename Callback>
++void MenuContent::quietly(Callback &&callback) {
++	const auto was = std::exchange(_quiet, true);
++	callback();
++	_quiet = was;
++}
++
++MenuContent::MenuContent(
++	not_null<Ui::Menu::Menu*> parent,
++	not_null<Ui::PopupMenu*> menu,
++	std::shared_ptr<ChatHelpers::Show> show,
++	int height)
++: ItemBase(parent, st::historyAgentModelMenu.menu)
++, _menu(menu)
++, _show(std::move(show))
++, _agent(&_show->session().api().agentProviders())
++, _provider(_agent->settings().activeProvider)
++, _height(height)
++, _queryTimer([=] { startQuery(); })
++, _search(Ui::CreateChild<Ui::MultiSelect>(
++	this,
++	st::historyAgentModelMenuSearch,
++	SearchPlaceholder(_knownCount.value())))
++, _scroll(Ui::CreateChild<Ui::ScrollArea>(
++	this,
++	st::defaultMultiSelect.scroll))
++, _list(_scroll->setOwnedWidget(
++	object_ptr<ModelsList>(_scroll.get(), &_show->session())).data())
++, _effort(Ui::CreateChild<EffortSection>(this)) {
++	setPointerCursor(false);
++	setMinWidth(st::historyAgentModelMenu.menu.widthMin);
++	resize(minWidth(), contentHeight());
++	setupSearch();
++	setupList();
++	setupClosing();
++	_effort->setSettledCallback([=](Api::AgentEffort effort) {
++		settleEffort(effort);
++	});
++	_agent->settingsValue(
++	) | rpl::on_next([=](const Api::AgentSettings &settings) {
++		applySettings(settings);
++	}, _settingsLifetime);
++	refreshRows();
++	sizeValue() | rpl::on_next([=] {
++		updateGeometries();
++	}, lifetime());
++	fitToMenuWidth();
++	setupFocus();
++}
++
++MenuContent::~MenuContent() {
++	stop();
++}
++
++void MenuContent::start() {
++	if (!_closed && !_catalogPaging.started) {
++		requestPage(&_catalogPaging);
++	}
++}
++
++bool MenuContent::isEnabled() const {
++	return false;
++}
++
++bool MenuContent::fits() const {
++	return _height >= searchBlockHeight() + RowHeight() + _effort->height();
++}
++
++int MenuContent::contentHeight() const {
++	return _height;
++}
++
++void MenuContent::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	p.fillRect(e->rect(), st::historyAgentModelMenu.menu.itemBg);
++	PaintSeparator(p, _search->height(), width());
++}
++
++void MenuContent::HandleFailure(
++		not_null<Api::AgentProviders*> agent,
++		const std::shared_ptr<ChatHelpers::Show> &show,
++		base::weak_qptr<MenuContent> weak,
++		Api::AgentError reason,
++		const MTP::Error &error,
++		bool fallback) {
++	if (reason == Api::AgentError::NoAccess) {
++		return;
++	}
++	if (show) {
++		const auto text = FailureText(reason);
++		if (text.isEmpty()) {
++			if (fallback) {
++				MTP::ShowErrorFallback(show, error);
++			}
++		} else if (!MTP::IgnoreError(error)) {
++			show->showToast(text);
++		}
++	}
++	if (reason == Api::AgentError::KeyMissing) {
++		if (const auto strong = weak.get()) {
++			strong->close();
++		}
++		agent->reloadSettings();
++	}
++}
++
++void MenuContent::setupSearch() {
++	_search->setQueryChangedCallback([=](const QString &query) {
++		queryChanged(query);
++	});
++	_search->setSubmittedCallback([=](Qt::KeyboardModifiers) {
++		startQuery();
++	});
++	_search->setCancelledCallback([=] {
++		close();
++	});
++}
++
++void MenuContent::setupList() {
++	rpl::combine(
++		_scroll->scrollTopValue(),
++		_scroll->heightValue(),
++		_list->heightValue()
++	) | rpl::on_next([=](int top, int height, int) {
++		_list->setVisibleTopBottom(top, top + height);
++	}, _list->lifetime());
++	_list->setChosenCallback([=](QString id) {
++		choose(id);
++	});
++	_scroll->scrollTopChanges() | rpl::on_next([=] {
++		if (!_quiet) {
++			checkPreload(true);
++		}
++	}, lifetime());
++	_scroll->setCustomWheelProcess([=](not_null<QWheelEvent*>) {
++		checkPreload(true);
++		return false;
++	});
++}
++
++void MenuContent::setupClosing() {
++	using Phase = Ui::PopupMenu::AnimatePhase;
++	_menu->animatePhaseValue(
++	) | rpl::filter([](Phase phase) {
++		return (phase == Phase::StartHide);
++	}) | rpl::on_next([=] {
++		stop();
++	}, lifetime());
++	_menu->shownValue(
++	) | rpl::skip(1) | rpl::filter([](bool shown) {
++		return !shown;
++	}) | rpl::on_next([=] {
++		stop();
++	}, lifetime());
++}
++
++void MenuContent::setupFocus() {
++	using Phase = Ui::PopupMenu::AnimatePhase;
++	_menu->animatePhaseValue(
++	) | rpl::filter([](Phase phase) {
++		return (phase == Phase::Shown);
++	}) | rpl::on_next([=] {
++		focusSearch();
++	}, lifetime());
++	if (!_menu->useTransparency()) {
++		_menu->shownValue(
++		) | rpl::filter([](bool shown) {
++			return shown;
++		}) | rpl::take(1) | rpl::on_next([=] {
++			Ui::PostponeCall(this, [=] {
++				focusSearch();
++			});
++		}, lifetime());
++	}
++}
++
++void MenuContent::applySettings(const Api::AgentSettings &settings) {
++	if (settings.noAccess || settings.activeProvider != _provider) {
++		close();
++		return;
++	}
++	_list->setActive(settings.model);
++	syncEffort();
++	_effort->setVisible(settings.effortSupported);
++	updateGeometries();
++}
++
++void MenuContent::queryChanged(const QString &query) {
++	if (_closed || _query == query) {
++		return;
++	}
++	if (_query.isEmpty()) {
++		_catalogScrollTop = _scroll->scrollTop();
++	}
++	_query = query;
++	resetQuery();
++	refreshRows();
++	quietly([&] {
++		_scroll->scrollToY(_query.isEmpty() ? _catalogScrollTop : 0);
++	});
++	if (!_query.isEmpty() && !_catalogPaging.complete) {
++		_queryTimer.callOnce(kSearchRequestDelay);
++	}
++}
++
++void MenuContent::startQuery() {
++	_queryTimer.cancel();
++	if (_closed
++		|| _query.isEmpty()
++		|| _catalogPaging.complete
++		|| _queryPaging.started) {
++		return;
++	}
++	requestPage(&_queryPaging);
++}
++
++void MenuContent::resetQuery() {
++	_queryTimer.cancel();
++	_queryPaging.request.destroy();
++	_queryPaging = Paging();
++	_hits.clear();
++	_hitIds.clear();
++}
++
++MenuContent::Paging *MenuContent::activePaging() {
++	const auto paging = _query.isEmpty() ? &_catalogPaging : &_queryPaging;
++	return paging->started ? paging : nullptr;
++}
++
++void MenuContent::requestPage(not_null<Paging*> paging) {
++	const auto query = (paging.get() == &_queryPaging) ? _query : QString();
++	paging->request.destroy();
++	paging->started = true;
++	paging->loading = true;
++	paging->failed = false;
++	refreshLoading();
++	_agent->modelsPage({
++		.provider = _provider,
++		.query = query,
++		.offset = paging->offset,
++	}) | rpl::on_next_error([=](Api::AgentModelsPage &&page) {
++		pageReceived(paging, std::move(page));
++	}, [=](Api::AgentFailure &&failure) {
++		pageFailed(paging, failure);
++	}, paging->request);
++}
++
++void MenuContent::pageReceived(
++		not_null<Paging*> paging,
++		Api::AgentModelsPage &&page) {
++	paging->loading = false;
++	paging->offset = std::move(page.nextOffset);
++	paging->complete = paging->offset.isEmpty();
++	const auto catalog = (paging.get() == &_catalogPaging);
++	if (catalog) {
++		merge(std::move(page.models), _catalog, _catalogIds);
++		if (paging->complete) {
++			resetQuery();
++		}
++	} else {
++		merge(std::move(page.models), _hits, _hitIds);
++	}
++	refreshRows();
++	if (catalog && paging->complete) {
++		_knownCount = int(_catalog.size());
++	}
++}
++
++void MenuContent::pageFailed(
++		not_null<Paging*> paging,
++		const Api::AgentFailure &failure) {
++	paging->loading = false;
++	paging->failed = true;
++	refreshLoading();
++	HandleFailure(
++		_agent,
++		_show,
++		base::make_weak(this),
++		failure.reason,
++		failure.error,
++		false);
++}
++
++void MenuContent::merge(
++		std::vector<Api::AgentModel> &&models,
++		std::vector<QString> &order,
++		base::flat_set<QString> &ids) {
++	for (auto &model : models) {
++		const auto id = model.id;
++		if (id.isEmpty() || !ids.emplace(id).second) {
++			continue;
++		}
++		order.push_back(id);
++		if (_known.try_emplace(id, std::move(model)).second) {
++			_order.push_back(id);
++		}
++	}
++}
++
++void MenuContent::schedulePreload() {
++	if (!_closed) {
++		Ui::PostponeCall(this, [=] {
++			checkPreload(false);
++		});
++	}
++}
++
++void MenuContent::checkPreload(bool gesture) {
++	const auto paging = activePaging();
++	if (_closed
++		|| !paging
++		|| paging->loading
++		|| paging->complete
++		|| (paging->failed && !gesture)) {
++		return;
++	}
++	const auto visible = _scroll->height();
++	if (_scroll->scrollTop() + 2 * visible < _list->height()) {
++		return;
++	}
++	requestPage(paging);
++}
++
++void MenuContent::choose(const QString &id) {
++	if (_closed) {
++		return;
++	}
++	const auto weak = base::make_weak(this);
++	_agent->setModel(id, nullptr, mutationFail(nullptr));
++	if (weak) {
++		close();
++	}
++}
++
++void MenuContent::settleEffort(Api::AgentEffort effort) {
++	if (_closed
++		|| effort == Api::AgentEffort::Unknown
++		|| effort == currentEffort()) {
++		return;
++	}
++	_pendingEffort = effort;
++	const auto request = ++_effortRequest;
++	const auto weak = base::make_weak(this);
++	const auto finished = [=] {
++		if (const auto strong = weak.get()) {
++			strong->effortFinished(request);
++		}
++	};
++	_agent->setEffort(effort, finished, mutationFail(finished));
++}
++
++void MenuContent::effortFinished(uint64 request) {
++	if (_effortRequest == request) {
++		_pendingEffort.reset();
++		syncEffort();
++	}
++}
++
++void MenuContent::syncEffort() {
++	_effort->setEffort(currentEffort());
++}
++
++Api::AgentEffort MenuContent::currentEffort() const {
++	return _pendingEffort.value_or(_agent->settings().effort);
++}
++
++Api::AgentProviders::Fail MenuContent::mutationFail(Fn<void()> finished) {
++	const auto agent = _agent;
++	const auto show = std::weak_ptr<ChatHelpers::Show>(_show);
++	const auto weak = base::make_weak(this);
++	return [=](Api::AgentError reason, const MTP::Error &error) {
++		HandleFailure(agent, show.lock(), weak, reason, error, true);
++		if (finished) {
++			finished();
++		}
++	};
++}
++
++void MenuContent::refreshRows() {
++	const auto model = [&](const QString &id) -> const Api::AgentModel & {
++		return _known.find(id)->second;
++	};
++	const auto matches = [&](const QString &id) {
++		return Matches(model(id), _query);
++	};
++	auto rows = std::vector<Api::AgentModel>();
++	if (_query.isEmpty()) {
++		rows.reserve(_catalog.size());
++		for (const auto &id : _catalog) {
++			rows.push_back(model(id));
++		}
++	} else {
++		for (const auto &id : _catalog) {
++			if (matches(id)) {
++				rows.push_back(model(id));
++			}
++		}
++		for (const auto &id : _order) {
++			if (!_catalogIds.contains(id) && matches(id)) {
++				rows.push_back(model(id));
++			}
++		}
++		for (const auto &id : _hits) {
++			if (!matches(id)) {
++				rows.push_back(model(id));
++			}
++		}
++	}
++	quietly([&] {
++		_list->setRows(rows);
++	});
++	refreshLoading();
++	schedulePreload();
++}
++
++void MenuContent::refreshLoading() {
++	const auto paging = activePaging();
++	const auto loading = paging && paging->loading;
++	quietly([&] {
++		_list->setLoading(loading);
++	});
++}
++
++void MenuContent::updateGeometries() {
++	const auto width = this->width();
++	if (width <= 0) {
++		return;
++	}
++	quietly([&] {
++		_search->resizeToWidth(width);
++		_search->moveToLeft(0, 0, width);
++		_effort->resizeToWidth(width);
++		const auto top = searchBlockHeight();
++		const auto bottom = _effort->isHidden()
++			? height()
++			: (height() - _effort->height());
++		_effort->moveToLeft(0, bottom, width);
++		_scroll->setGeometryToLeft(
++			0,
++			top,
++			width,
++			std::max(bottom - top, 0));
++		_list->resizeToWidth(width);
++	});
++	schedulePreload();
++}
++
++int MenuContent::searchBlockHeight() const {
++	return _search->height() + SeparatorHeight();
++}
++
++void MenuContent::focusSearch() {
++	_search->setInnerFocus();
++}
++
++void MenuContent::stop() {
++	_closed = true;
++	_queryTimer.cancel();
++	_queryPaging.request.destroy();
++	_catalogPaging.request.destroy();
++	_settingsLifetime.destroy();
++}
++
++void MenuContent::close() {
++	stop();
++	_menu->hideMenu();
++}
++
++} // namespace
++
++base::unique_qptr<Ui::PopupMenu> MakeAgentModelMenu(
++		not_null<Ui::RpWidget*> pill,
++		std::shared_ptr<ChatHelpers::Show> show,
++		int skip) {
++	const auto &settings = show->session().api().agentProviders().settings();
++	if (!settings.loaded
++		|| settings.noAccess
++		|| settings.activeProvider.isEmpty()) {
++		return nullptr;
++	}
++	const auto &st = st::historyAgentModelMenu;
++	const auto placement = ComputePlacement(
++		pill,
++		std::max(skip, 0),
++		st.menu.widthMin);
++	if (!placement) {
++		return nullptr;
++	}
++	const auto height = std::min(
++		st::historyAgentModelMenuMaxHeight,
++		placement->available)
++		- st.scrollPadding.top()
++		- st.scrollPadding.bottom();
++	auto result = base::make_unique_q<Ui::PopupMenu>(pill.get(), st);
++	const auto menu = result.get();
++	auto content = base::make_unique_q<MenuContent>(
++		menu->menu(),
++		menu,
++		std::move(show),
++		std::max(height, 0));
++	if (!content->fits()) {
++		return nullptr;
++	}
++	const auto raw = content.get();
++	menu->addAction(std::move(content));
++	Ui::Platform::FixPopupMenuNativeEmojiPopup(menu);
++	menu->setForcedOrigin(Ui::PanelAnimation::Origin::BottomLeft);
++	const auto target = QPoint(placement->left, placement->bottom);
++	if (!menu->prepareGeometryFor(target)) {
++		return nullptr;
++	}
++	const auto inner = menu->inner().translated(menu->pos());
++	menu->move(menu->pos()
++		+ target
++		- QPoint(inner.x(), inner.y() + inner.height()));
++	raw->start();
++	return result;
++}
++
++} // namespace HistoryView::Controls
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_agent_model_menu.h b/Telegram/SourceFiles/history/view/controls/history_view_agent_model_menu.h
+@@ -0,0 +1,28 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "base/unique_qptr.h"
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Ui {
++class PopupMenu;
++class RpWidget;
++} // namespace Ui
++
++namespace HistoryView::Controls {
++
++[[nodiscard]] base::unique_qptr<Ui::PopupMenu> MakeAgentModelMenu(
++	not_null<Ui::RpWidget*> pill,
++	std::shared_ptr<ChatHelpers::Show> show,
++	int skip);
++
++} // namespace HistoryView::Controls
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_agent_model_pill.cpp b/Telegram/SourceFiles/history/view/controls/history_view_agent_model_pill.cpp
+@@ -0,0 +1,285 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "history/view/controls/history_view_agent_model_pill.h"
++
++#include "base/event_filter.h"
++#include "history/view/controls/history_view_agent_model_menu.h"
++#include "lang/lang_keys.h"
++#include "ui/controls/button_context_menu.h"
++#include "ui/effects/ripple_animation.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/popup_menu.h"
++#include "ui/painter.h"
++#include "ui/ui_utility.h"
++
++#include "styles/style_chat_helpers.h"
++
++namespace HistoryView::Controls {
++namespace {
++
++[[nodiscard]] int ComposeFieldMinHeight(
++		not_null<Ui::InputField*> field,
++		bool twoLines) {
++	if (!twoLines) {
++		return st::historySendSize.height() - 2 * st::historySendPadding;
++	}
++	const auto &style = field->st().style;
++	const auto line = (style.lineHeight > 0)
++		? std::max(style.lineHeight, style.font->height)
++		: style.font->height;
++	const auto margins = field->fullTextMargins();
++	return 2 * line
++		+ margins.top()
++		+ margins.bottom()
++		+ int(std::ceil(field->document()->documentMargin()));
++}
++
++void PaintCapsule(QPainter &p, QRect rect) {
++	const auto radius = rect.height() / 2.;
++	p.drawRoundedRect(rect, radius, radius);
++}
++
++[[nodiscard]] QPoint MenuAnchor(not_null<QWidget*> pill) {
++	return pill->mapToGlobal(QPoint(
++		style::RightToLeft() ? pill->width() : 0,
++		0));
++}
++
++} // namespace
++
++AgentModelPill::AgentModelPill(
++	QWidget *parent,
++	std::shared_ptr<ChatHelpers::Show> show,
++	Fn<void()> connect)
++: RippleButton(parent, st::historyAgentModelPill.ripple)
++, _show(std::move(show))
++, _connect(std::move(connect)) {
++	setClickedCallback([=] {
++		if (_connected) {
++			showMenu();
++		} else if (nameFits()) {
++			_connect();
++		}
++	});
++	hide();
++}
++
++AgentModelPill::~AgentModelPill() {
++	if (_menu) {
++		_menu->setDestroyedCallback(nullptr);
++	}
++}
++
++void AgentModelPill::setState(const AgentChatState &state) {
++	_connected = state.connected;
++	setIsMenuButton(_connected);
++	auto label = (_connected && !state.model.name.isEmpty())
++		? state.model
++		: AgentModelLabel{ .name = tr::lng_agent_choose_model(tr::now) };
++	if (_label == label) {
++		return;
++	}
++	_label = std::move(label);
++	const auto &st = st::historyAgentModelPill;
++	_name.setText(st.name, _label.name);
++	_effort.setText(st.effort, _label.effort);
++	setNaturalWidth(st.padding.left()
++		+ _name.maxWidth()
++		+ (_effort.isEmpty() ? 0 : (st.effortSkip + _effort.maxWidth()))
++		+ st.padding.right());
++	setPointerCursor(nameFits());
++	show();
++	accessibilityNameChanged();
++	update();
++}
++
++void AgentModelPill::updateMenuAnchor(int skip) {
++	_menuSkip = skip;
++	if (const auto menu = _menu.get()) {
++		Ui::PostponeCall(menu, [=] {
++			if (MenuAnchor(this) != _menuAnchor) {
++				closeMenu();
++			}
++		});
++	}
++}
++
++QString AgentModelPill::accessibilityName() {
++	return AgentModelStatusText(_label);
++}
++
++int AgentModelPill::resizeGetHeight(int newWidth) {
++	return st::historyAgentModelPill.height;
++}
++
++void AgentModelPill::paintEvent(QPaintEvent *e) {
++	if (!nameFits()) {
++		return;
++	}
++	const auto &st = st::historyAgentModelPill;
++	auto p = QPainter(this);
++	{
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(st.bg);
++		PaintCapsule(p, rect());
++	}
++	paintRipple(p, 0, 0);
++	const auto nameWidth = std::min(_name.maxWidth(), availableNameWidth());
++	const auto nameTop = (height() - st.name.font->height) / 2;
++	p.setPen(st.nameFg);
++	_name.draw(p, {
++		.position = QPoint(st.padding.left(), nameTop),
++		.outerWidth = width(),
++		.availableWidth = nameWidth,
++		.elisionLines = 1,
++	});
++	if (!_effort.isEmpty()) {
++		p.setPen(st.effortFg);
++		_effort.draw(p, {
++			.position = QPoint(
++				st.padding.left() + nameWidth + st.effortSkip,
++				nameTop + st.name.font->ascent - st.effort.font->ascent),
++			.outerWidth = width(),
++			.availableWidth = _effort.maxWidth(),
++		});
++	}
++}
++
++void AgentModelPill::resizeEvent(QResizeEvent *e) {
++	setPointerCursor(nameFits());
++	if (forceRippled()) {
++		// A forced ripple keeps the mask of the size it was created with.
++		finishAnimating();
++		setForceRippled(false, anim::type::instant);
++		setForceRippled(true, anim::type::instant);
++	}
++}
++
++void AgentModelPill::hideEvent(QHideEvent *e) {
++	closeMenu();
++}
++
++QImage AgentModelPill::prepareRippleMask() const {
++	return Ui::RippleAnimation::MaskByDrawer(size(), false, [&](QPainter &p) {
++		PaintCapsule(p, rect());
++	});
++}
++
++int AgentModelPill::availableNameWidth() const {
++	const auto &st = st::historyAgentModelPill;
++	const auto effortWidth = _effort.isEmpty()
++		? 0
++		: (st.effortSkip + _effort.maxWidth());
++	return width()
++		- st.padding.left()
++		- st.padding.right()
++		- effortWidth;
++}
++
++bool AgentModelPill::nameFits() const {
++	const auto &font = st::historyAgentModelPill.name.font;
++	return availableNameWidth() >= std::min(_name.maxWidth(), font->elidew);
++}
++
++void AgentModelPill::showMenu() {
++	if (_menu || !nameFits()) {
++		return;
++	}
++	_menu = MakeAgentModelMenu(this, _show, _menuSkip);
++	const auto menu = _menu.get();
++	if (!menu) {
++		return;
++	}
++	_menuAnchor = MenuAnchor(this);
++	setForceRippled(true);
++	Ui::KeepHoveredWhileShown(this, menu);
++	menu->setDestroyedCallback([=] {
++		setForceRippled(false);
++		Ui::SendSynteticMouseEvent(this, QEvent::MouseMove, Qt::NoButton);
++	});
++	const auto closing = std::array{
++		QEvent::Move,
++		QEvent::Resize,
++		QEvent::Hide,
++	};
++	base::install_event_filter(window(), [=](not_null<QEvent*> e) {
++		if (ranges::contains(closing, e->type())) {
++			closeMenu();
++		}
++		return base::EventFilterResult::Continue;
++	}, menu->lifetime());
++	menu->popupPrepared();
++}
++
++void AgentModelPill::closeMenu() {
++	if (_menu) {
++		_menu->hideMenu(true);
++	}
++}
++
++bool ApplyAgentChatState(
++		base::unique_qptr<AgentModelPill> &pill,
++		not_null<Ui::RpWidget*> parent,
++		not_null<Ui::InputField*> field,
++		std::shared_ptr<ChatHelpers::Show> show,
++		Fn<void()> connect,
++		const AgentChatState &state) {
++	auto created = false;
++	if (!state.active) {
++		pill = nullptr;
++	} else if (!pill) {
++		pill = base::make_unique_q<AgentModelPill>(
++			parent.get(),
++			std::move(show),
++			std::move(connect));
++		created = true;
++	}
++	if (pill) {
++		pill->setState(state);
++	}
++	field->setMinHeight(ComposeFieldMinHeight(field, state.active));
++	return created;
++}
++
++bool RestoreAgentFieldMinHeight(
++		const base::unique_qptr<AgentModelPill> &pill,
++		not_null<Ui::InputField*> field,
++		int maxHeight) {
++	if (!pill) {
++		return false;
++	}
++	field->setMinHeight(
++		std::min(maxHeight, ComposeFieldMinHeight(field, true)));
++	return true;
++}
++
++void LayoutAgentControlsRow(
++		not_null<AgentModelPill*> pill,
++		std::initializer_list<Ui::RpWidget*> tools,
++		QSize slot,
++		int left,
++		int right,
++		int top,
++		int outerWidth) {
++	for (const auto tool : tools) {
++		if (tool && !tool->isHidden()) {
++			tool->moveToRight(
++				right + (slot.width() - tool->width()) / 2,
++				top + (slot.height() - tool->height()) / 2,
++				outerWidth);
++			right += slot.width();
++		}
++	}
++	pill->resizeToNaturalWidth(std::max(outerWidth - right - left, 0));
++	const auto skip = (slot.height() - pill->height()) / 2;
++	pill->moveToLeft(left, top + skip, outerWidth);
++	pill->updateMenuAnchor(std::max(skip, 0));
++}
++
++} // namespace HistoryView::Controls
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_agent_model_pill.h b/Telegram/SourceFiles/history/view/controls/history_view_agent_model_pill.h
+@@ -0,0 +1,84 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "history/view/controls/history_view_agent_model.h"
++#include "ui/text/text.h"
++#include "ui/widgets/buttons.h"
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Ui {
++class InputField;
++class PopupMenu;
++} // namespace Ui
++
++namespace HistoryView::Controls {
++
++class AgentModelPill final : public Ui::RippleButton {
++public:
++	AgentModelPill(
++		QWidget *parent,
++		std::shared_ptr<ChatHelpers::Show> show,
++		Fn<void()> connect);
++	~AgentModelPill();
++
++	void setState(const AgentChatState &state);
++	void updateMenuAnchor(int skip);
++
++	QString accessibilityName() override;
++
++protected:
++	int resizeGetHeight(int newWidth) override;
++	void paintEvent(QPaintEvent *e) override;
++	void resizeEvent(QResizeEvent *e) override;
++	void hideEvent(QHideEvent *e) override;
++
++	QImage prepareRippleMask() const override;
++
++private:
++	[[nodiscard]] int availableNameWidth() const;
++	[[nodiscard]] bool nameFits() const;
++	void showMenu();
++	void closeMenu();
++
++	const std::shared_ptr<ChatHelpers::Show> _show;
++	const Fn<void()> _connect;
++	AgentModelLabel _label;
++	bool _connected = false;
++	Ui::Text::String _name;
++	Ui::Text::String _effort;
++	base::unique_qptr<Ui::PopupMenu> _menu;
++	QPoint _menuAnchor;
++	int _menuSkip = 0;
++
++};
++
++[[nodiscard]] bool ApplyAgentChatState(
++	base::unique_qptr<AgentModelPill> &pill,
++	not_null<Ui::RpWidget*> parent,
++	not_null<Ui::InputField*> field,
++	std::shared_ptr<ChatHelpers::Show> show,
++	Fn<void()> connect,
++	const AgentChatState &state);
++[[nodiscard]] bool RestoreAgentFieldMinHeight(
++	const base::unique_qptr<AgentModelPill> &pill,
++	not_null<Ui::InputField*> field,
++	int maxHeight);
++void LayoutAgentControlsRow(
++	not_null<AgentModelPill*> pill,
++	std::initializer_list<Ui::RpWidget*> tools,
++	QSize slot,
++	int left,
++	int right,
++	int top,
++	int outerWidth);
++
++} // namespace HistoryView::Controls
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -73,0 +74,1 @@
++#include "history/view/controls/history_view_agent_model_pill.h"
+@@ -96,0 +98,1 @@
++#include "info/profile/info_profile_agent_connect_box.h"
+@@ -124,0 +127,1 @@
++#include "ui/layers/generic_box.h"
+@@ -1483,0 +1487,27 @@
++	if (descriptor.agentChat) {
++		const auto connect = [=] {
++			const auto bot = _history ? _history->peer->asUser() : nullptr;
++			if (!bot || !_regularWindow || _agentConnectBox) {
++				return;
++			}
++			auto box = Box(Info::Profile::AgentConnectBox, _regularWindow, bot);
++			_agentConnectBox = box.data();
++			_regularWindow->show(std::move(box));
++		};
++		std::move(
++			descriptor.agentChat
++		) | rpl::on_next([=](const Controls::AgentChatState &state) {
++			if (Controls::ApplyAgentChatState(
++					_agentPill,
++					_wrap.get(),
++					_field,
++					_show,
++					connect,
++					state)) {
++				orderControls();
++			}
++			updateHeight();
++			updateControlsGeometry(_wrap->size());
++		}, _wrap->lifetime());
++	}
++
+@@ -1834,0 +1865,3 @@
++	if (Controls::RestoreAgentFieldMinHeight(_agentPill, _field, height)) {
++		updateHeight();
++	}
+@@ -5522,32 +5555,38 @@
+-	const auto fieldWidth = size.width()
+-		- (commentsShown
+-			? (_commentsShown->width() + _st.commentsSkip)
+-			: 0)
+-		- ((_attachToggle || _sendAs) ? _st.padding.left() : _st.fieldLeft)
+-		- (_botMenu
+-			? (st::historyBotMenuSkip + _botMenu->width())
+-			: 0)
+-		- (_attachToggle ? _attachToggle->width() : 0)
+-		- (_sendAs ? _sendAs->width() : 0)
+-		- _st.padding.right()
+-		- _send->width()
+-		- (_editStars ? _editStars->width() : 0)
+-		- (_tabbedSelectorToggle->isHidden()
+-			? 0
+-			: _tabbedSelectorToggle->width())
+-		- (_likeShown ? _like->width() : 0)
+-		- (_botCommandShown ? _botCommandStart->width() : 0)
+-		- ((_silent && !_silent->isHidden()) ? _silent->width() : 0)
+-		- ((_toggleSuggestPost && !_toggleSuggestPost->isHidden())
+-			? _toggleSuggestPost->width()
+-			: 0)
+-		- (giftToUser ? _giftToUser->width() : 0)
+-		- ((_scheduled && !_scheduled->isHidden())
+-			? _scheduled->width()
+-			: 0)
+-		- (_botKeyboardShow ? _botKeyboardShow->width() : 0)
+-		- (_botKeyboardHide ? _botKeyboardHide->width() : 0)
+-		- ((_ttlInfo && _ttlInfo->isVisible()) ? _ttlInfo->width() : 0)
+-		- (_starsReaction
+-			? (_st.starsSkip + _starsReaction->width())
+-			: 0);
++	const auto agentFieldSkip = st::historyAgentComposeFieldSkip;
++	const auto fieldWidth = _agentPill
++		? (size.width()
++			- _st.padding.left()
++			- _st.padding.right()
++			- 2 * agentFieldSkip)
++		: (size.width()
++			- (commentsShown
++				? (_commentsShown->width() + _st.commentsSkip)
++				: 0)
++			- ((_attachToggle || _sendAs) ? _st.padding.left() : _st.fieldLeft)
++			- (_botMenu
++				? (st::historyBotMenuSkip + _botMenu->width())
++				: 0)
++			- (_attachToggle ? _attachToggle->width() : 0)
++			- (_sendAs ? _sendAs->width() : 0)
++			- _st.padding.right()
++			- _send->width()
++			- (_editStars ? _editStars->width() : 0)
++			- (_tabbedSelectorToggle->isHidden()
++				? 0
++				: _tabbedSelectorToggle->width())
++			- (_likeShown ? _like->width() : 0)
++			- (_botCommandShown ? _botCommandStart->width() : 0)
++			- ((_silent && !_silent->isHidden()) ? _silent->width() : 0)
++			- ((_toggleSuggestPost && !_toggleSuggestPost->isHidden())
++				? _toggleSuggestPost->width()
++				: 0)
++			- (giftToUser ? _giftToUser->width() : 0)
++			- ((_scheduled && !_scheduled->isHidden())
++				? _scheduled->width()
++				: 0)
++			- (_botKeyboardShow ? _botKeyboardShow->width() : 0)
++			- (_botKeyboardHide ? _botKeyboardHide->width() : 0)
++			- ((_ttlInfo && _ttlInfo->isVisible()) ? _ttlInfo->width() : 0)
++			- (_starsReaction
++				? (_st.starsSkip + _starsReaction->width())
++				: 0));
+@@ -5593,0 +5633,3 @@
++	const auto fieldLeft = _agentPill
++		? (_st.padding.left() + agentFieldSkip)
++		: left;
+@@ -5595,2 +5637,4 @@
+-	const auto fieldTop = size.height() - _st.padding.bottom() - fieldHeight;
+-	_field->moveToLeft(left, fieldTop);
++	const auto fieldTop = size.height()
++		- (_agentPill ? _st.attach.height : _st.padding.bottom())
++		- fieldHeight;
++	_field->moveToLeft(fieldLeft, fieldTop);
+@@ -5598,1 +5642,1 @@
+-		_richDraftPreview->moveToLeft(left, fieldTop);
++		_richDraftPreview->moveToLeft(fieldLeft, fieldTop);
+@@ -5602,1 +5646,1 @@
+-		_fieldDisabled->moveToLeft(left, fieldTop);
++		_fieldDisabled->moveToLeft(fieldLeft, fieldTop);
+@@ -5674,0 +5719,37 @@
++		if (!_ttlInfo->isHidden()) {
++			right += _ttlInfo->width();
++		}
++	}
++	if (_agentPill) {
++		Controls::LayoutAgentControlsRow(
++			_agentPill.get(),
++			{ _expand, _discardRichDraft, _sendAsFile, _aiButton },
++			QSize(_st.attach.width, _st.attach.height),
++			left,
++			right,
++			buttonsTop,
++			size.width());
++	} else {
++		const auto &position = st::historyAiComposeButtonPosition;
++		const auto toolTop = _field->y() + position.y();
++		const auto anchorLeft = _attachToggle ? _attachToggle->x() : _field->x();
++		_aiButton->move(anchorLeft - position.x(), toolTop);
++		if (_sendAsFile) {
++			_sendAsFile->move(anchorLeft - position.x(), toolTop);
++		}
++		_expand->move(
++			_send->x() + _send->width() - _expand->width() + position.x(),
++			toolTop);
++		const auto discardLeft = _attachToggle
++			? (_attachToggle->x()
++				+ (_attachToggle->width() - _discardRichDraft->width()) / 2)
++			: _richDraftPreview->x();
++		_discardRichDraft->move(
++			discardLeft,
++			_richDraftPreview->y() + position.y());
++	}
++	if (_aiTooltipManager) {
++		_aiTooltipManager->updateGeometry();
++	}
++	if (_sendAsFileTooltipManager) {
++		_sendAsFileTooltipManager->updateGeometry();
+@@ -5676,4 +5756,0 @@
+-	updateAiButtonGeometry();
+-	updateSendAsFileGeometry();
+-	updateExpandButtonGeometry();
+-	updateDiscardRichDraftGeometry();
+@@ -5750,3 +5827,1 @@
+-	if (shown) {
+-		updateAiButtonGeometry();
+-	}
++	updateControlsGeometry(_wrap->size());
+@@ -5784,0 +5860,1 @@
++		updateControlsGeometry(_wrap->size());
+@@ -5786,9 +5861,0 @@
+-	updateExpandButtonGeometry();
+-}
+-
+-void ComposeControls::updateExpandButtonGeometry() {
+-	if (_expand->isHidden()) {
+-		return;
+-	}
+-	const auto x = _send->x() + _send->width() - _expand->width();
+-	_expand->move(QPoint(x, _field->y()) + st::historyAiComposeButtonPosition);
+@@ -5806,30 +5873,1 @@
+-	}
+-	updateDiscardRichDraftGeometry();
+-}
+-
+-void ComposeControls::updateDiscardRichDraftGeometry() {
+-	if (_discardRichDraft->isHidden()) {
+-		return;
+-	}
+-	const auto width = _attachToggle
+-		? _attachToggle->width()
+-		: _discardRichDraft->width();
+-	const auto left = _attachToggle
+-		? _attachToggle->x()
+-		: _richDraftPreview->x();
+-	const auto x = left + (width - _discardRichDraft->width()) / 2;
+-	const auto y = _richDraftPreview->y()
+-		+ st::historyAiComposeButtonPosition.y();
+-	_discardRichDraft->move(x, y);
+-}
+-
+-void ComposeControls::updateAiButtonGeometry() {
+-	if (_aiButton->isHidden()) {
+-		return;
+-	}
+-	const auto anchorLeft = _attachToggle ? _attachToggle->x() : _field->x();
+-	const auto x = anchorLeft - st::historyAiComposeButtonPosition.x();
+-	const auto y = _field->y() + st::historyAiComposeButtonPosition.y();
+-	_aiButton->move(x, y);
+-	if (_aiTooltipManager) {
+-		_aiTooltipManager->updateGeometry();
++		updateControlsGeometry(_wrap->size());
+@@ -5852,3 +5890,1 @@
+-	if (!hidden) {
+-		updateSendAsFileGeometry();
+-	}
++	updateControlsGeometry(_wrap->size());
+@@ -5860,13 +5895,0 @@
+-void ComposeControls::updateSendAsFileGeometry() {
+-	if (!_sendAsFile || _sendAsFile->isHidden()) {
+-		return;
+-	}
+-	const auto anchorLeft = _attachToggle ? _attachToggle->x() : _field->x();
+-	const auto x = anchorLeft - st::historyAiComposeButtonPosition.x();
+-	const auto y = _field->y() + st::historyAiComposeButtonPosition.y();
+-	_sendAsFile->move(x, y);
+-	if (_sendAsFileTooltipManager) {
+-		_sendAsFileTooltipManager->updateGeometry();
+-	}
+-}
+-
+@@ -6365,1 +6388,1 @@
+-		+ _st.padding.bottom();
++		+ (_agentPill ? _st.attach.height : _st.padding.bottom());
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.h b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.h
+@@ -84,0 +85,1 @@
++class BoxContent;
+@@ -113,0 +115,2 @@
++struct AgentChatState;
++class AgentModelPill;
+@@ -162,0 +166,1 @@
++	rpl::producer<Controls::AgentChatState> agentChat;
+@@ -421,1 +424,0 @@
+-	void updateAiButtonGeometry();
+@@ -428,1 +430,0 @@
+-	void updateSendAsFileGeometry();
+@@ -431,1 +432,0 @@
+-	void updateExpandButtonGeometry();
+@@ -438,1 +438,0 @@
+-	void updateDiscardRichDraftGeometry();
+@@ -649,0 +650,2 @@
++	base::unique_qptr<Controls::AgentModelPill> _agentPill;
++	QPointer<Ui::BoxContent> _agentConnectBox;
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -55,0 +56,1 @@
++#include "history/view/controls/history_view_agent_model.h"
+@@ -429,0 +431,1 @@
++		.agentChat = Controls::AgentChatStateValue(_peer),
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+@@ -35,0 +36,1 @@
++#include "history/view/controls/history_view_agent_model.h"
+@@ -952,0 +954,6 @@
++			Controls::AgentChatStateValue(
++				peer
++			) | rpl::on_next([=] {
++				updateOnlineDisplay();
++			}, _activeChatLifetime);
++
+@@ -1953,0 +1961,2 @@
++		const auto agentStatus = Controls::AgentModelStatusText(
++			Controls::LookupAgentChatState(user).model);
+@@ -1957,0 +1967,2 @@
++		} else if (!agentStatus.isEmpty()) {
++			text = agentStatus;
+
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_actions.cpp b/Telegram/SourceFiles/info/profile/info_profile_actions.cpp
+@@ -67,0 +68,1 @@
++#include "info/profile/info_profile_agent_section.h"
+@@ -2826,0 +2828,3 @@
++		if (user->isBot() && !_topic && !_sublist) {
++			AddAgentBotSections(_blocks, _controller, user);
++		}
+
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_agent_connect_box.cpp b/Telegram/SourceFiles/info/profile/info_profile_agent_connect_box.cpp
+@@ -0,0 +1,612 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "info/profile/info_profile_agent_connect_box.h"
++
++#include "api/api_agent_providers.h"
++#include "apiwrap.h"
++#include "data/stickers/data_custom_emoji.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "info/channel_statistics/boosts/giveaway/boost_badge.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "mtproto/mtproto_response.h"
++#include "ui/layers/generic_box.h"
++#include "ui/text/text.h"
++#include "ui/text/text_custom_emoji.h"
++#include "ui/toast/toast.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/labels.h"
++#include "ui/wrap/padding_wrap.h"
++#include "ui/wrap/vertical_layout.h"
++#include "ui/basic_click_handlers.h"
++#include "ui/painter.h"
++#include "ui/ui_utility.h"
++#include "ui/vertical_list.h"
++#include "window/window_session_controller.h"
++#include "styles/style_boxes.h"
++#include "styles/style_chat.h"
++#include "styles/style_info.h"
++#include "styles/style_info_profile_actions.h"
++#include "styles/style_layers.h"
++#include "styles/style_settings.h"
++#include "styles/style_widgets.h"
++
++#include <QtWidgets/QTextEdit>
++
++namespace Info::Profile {
++namespace {
++
++constexpr auto kConnectedToastDuration = 5 * crl::time(1000);
++constexpr auto kIconPlaceholderOpacity = 0.3;
++
++struct State {
++	rpl::variable<bool> keyStep;
++	rpl::variable<bool> connecting;
++	rpl::variable<bool> invalid;
++	style::InputField keyField = st::infoAgentKeyField;
++	bool closed = false;
++};
++
++class ProviderRow final : public Ui::RippleButton {
++public:
++	ProviderRow(
++		QWidget *parent,
++		not_null<Main::Session*> session,
++		const Api::AgentProvider &provider,
++		AgentProviderRowColumns columns);
++
++	void setInteractive(bool interactive);
++
++private:
++	void paintEvent(QPaintEvent *e) override;
++
++	const AgentProviderRowColumns _columns;
++	std::unique_ptr<Ui::Text::CustomEmoji> _icon;
++	Ui::Text::String _title;
++	Ui::Text::String _vendor;
++	bool _interactive = true;
++
++};
++
++ProviderRow::ProviderRow(
++	QWidget *parent,
++	not_null<Main::Session*> session,
++	const Api::AgentProvider &provider,
++	AgentProviderRowColumns columns)
++: RippleButton(parent, st::defaultRippleAnimation)
++, _columns(columns)
++, _icon(provider.iconEmojiId
++	? session->data().customEmojiManager().create(
++		provider.iconEmojiId,
++		[=] { update(); },
++		Data::CustomEmojiSizeTag::Large)
++	: nullptr)
++, _title(st::peerListBoxItem.nameStyle, provider.title)
++, _vendor(st::defaultTextStyle, provider.vendor) {
++	resize(width(), st::peerListBoxItem.height);
++	setAccessibleName(provider.title);
++	setAccessibleDescription(provider.vendor);
++}
++
++void ProviderRow::setInteractive(bool interactive) {
++	_interactive = interactive;
++	setPointerCursor(interactive);
++	setAttribute(Qt::WA_TransparentForMouseEvents, !interactive);
++	update();
++}
++
++void ProviderRow::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	if (_interactive) {
++		if (isOver() || isDown()) {
++			p.fillRect(e->rect(), st::windowBgOver);
++		}
++		paintRipple(p, 0, 0);
++	}
++
++	const auto &st = st::peerListBoxItem;
++	const auto size = st::infoAgentProviderIconSize;
++	const auto icon = QRect(
++		_columns.iconLeft,
++		(height() - size) / 2,
++		size,
++		size);
++	if (_icon && _icon->ready()) {
++		// WHY: the manager shares one instance per tag and document, so a size
++		// override is lost when another view created it first; the tag's own
++		// frame is scaled into the icon rect instead.
++		const auto frame = Data::FrameSizeFromTag(
++			Data::CustomEmojiSizeTag::Large) / style::DevicePixelRatio();
++		const auto scale = size / float64(frame);
++		auto hq = PainterHighQualityEnabler(p);
++		p.save();
++		p.translate(icon.topLeft());
++		p.scale(scale, scale);
++		_icon->paint(p, {
++			.textColor = st.nameFg->c,
++			.now = crl::now(),
++		});
++		p.restore();
++	} else {
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(anim::with_alpha(
++			st::windowSubTextFg->c,
++			kIconPlaceholderOpacity));
++		p.drawRoundedRect(icon, st::roundRadiusLarge, st::roundRadiusLarge);
++	}
++
++	const auto textLeft = _columns.textLeft;
++	const auto available = width() - textLeft - _columns.textRight;
++	p.setPen(st.nameFg);
++	_title.draw(p, {
++		.position = { textLeft, st.namePosition.y() },
++		.outerWidth = width(),
++		.availableWidth = available,
++		.elisionLines = 1,
++	});
++	p.setPen(st.statusFg);
++	_vendor.draw(p, {
++		.position = { textLeft, st.statusPosition.y() },
++		.outerWidth = width(),
++		.availableWidth = available,
++		.elisionLines = 1,
++	});
++}
++
++[[nodiscard]] AgentProviderRowColumns BoxRowColumns() {
++	return {
++		.iconLeft = st::settingsButton.iconLeft,
++		.textLeft = st::settingsButton.padding.left(),
++		.textRight = st::settingsButton.padding.right(),
++	};
++}
++
++void ResetPage(not_null<Ui::GenericBox*> box, const style::Box &st) {
++	box->setFocusCallback(nullptr);
++	box->clearButtons();
++	box->verticalLayout()->clear();
++	box->addTopButton(st::boxTitleClose, [=] {
++		box->closeBox();
++	})->setAccessibleName(tr::lng_close(tr::now));
++	box->setStyle(st);
++	box->scrollToY(0);
++}
++
++void ShowConnectedToast(
++		not_null<Window::SessionController*> window,
++		not_null<UserData*> bot,
++		const QString &title) {
++	const auto &startSt = st::historyPremiumViewSet;
++	const auto st = std::make_shared<style::Toast>(st::historyPremiumToast);
++	st->padding.setRight(
++		startSt.style.font->width(tr::lng_bot_start(tr::now))
++		- startSt.width);
++	const auto username = bot->username();
++	const auto name = username.isEmpty()
++		? bot->name()
++		: (u"@"_q + username);
++	const auto weak = window->showToast({
++		.title = tr::lng_agent_connected_title(tr::now, lt_title, title),
++		.text = tr::lng_agent_connected_text(
++			tr::now,
++			lt_bot,
++			tr::bold(name),
++			tr::marked),
++		.icon = &st::toastCheckIcon,
++		.st = st.get(),
++		.attach = RectPart::Bottom,
++		.acceptinput = true,
++		.duration = kConnectedToastDuration,
++	});
++	const auto strong = weak.get();
++	if (!strong) {
++		return;
++	}
++	const auto widget = strong->widget();
++	widget->lifetime().add([st] {});
++	const auto start = Ui::CreateChild<Ui::RoundButton>(
++		widget.get(),
++		tr::lng_bot_start(),
++		startSt);
++	start->show();
++	start->setClickedCallback([=, origin = base::make_weak(window)] {
++		if (const auto strong = weak.get()) {
++			strong->hideAnimated();
++		}
++		if (const auto strong = origin.get()) {
++			if (&strong->session() == &bot->session()) {
++				strong->showPeerHistory(bot);
++			}
++		}
++	});
++	rpl::combine(
++		widget->sizeValue(),
++		start->sizeValue()
++	) | rpl::on_next([=](QSize outer, QSize inner) {
++		start->moveToRight(
++			0,
++			(outer.height() - inner.height()) / 2,
++			outer.width());
++	}, widget->lifetime());
++}
++
++void AddKeyLabelRow(
++		not_null<Ui::VerticalLayout*> content,
++		not_null<State*> state) {
++	const auto row = content->add(
++		object_ptr<Ui::VerticalLayout>(content),
++		style::margins(),
++		style::al_justify);
++	const auto label = Ui::AddSubsectionTitle(
++		row,
++		tr::lng_agent_key_label());
++	const auto error = Ui::CreateChild<Ui::FlatLabel>(
++		row,
++		tr::lng_agent_key_invalid(),
++		st::infoAgentKeyError);
++	const auto shift = st::defaultSubsectionTitle.style.font->ascent
++		- st::infoAgentKeyError.style.font->ascent;
++	rpl::combine(
++		row->widthValue(),
++		label->geometryValue(),
++		label->naturalWidthValue(),
++		error->naturalWidthValue()
++	) | rpl::on_next([=](int width, QRect title, int titleWidth, int) {
++		const auto right = width
++			- st::editPeerDescriptionMargins.right()
++			- state->keyField.textMargins.right();
++		const auto left = title.x() + titleWidth;
++		error->resizeToNaturalWidth(std::max(right - left, 0));
++		error->moveToLeft(right - error->width(), title.y() + shift);
++	}, error->lifetime());
++	error->showOn(state->invalid.value());
++}
++
++void AddKeyAbout(
++		not_null<Ui::VerticalLayout*> content,
++		const QString &url) {
++	auto link = url.isEmpty()
++		? tr::lng_agent_key_about_link(tr::marked)
++		: tr::lng_agent_key_about_link(tr::url(url));
++	const auto about = Ui::AddDividerText(
++		content,
++		tr::lng_agent_key_about(lt_link, std::move(link), tr::marked));
++	if (url.isEmpty()) {
++		return;
++	}
++	about->setClickHandlerFilter([=](const auto &...) {
++		UrlClickHandler::Open(url);
++		return false;
++	});
++}
++
++void AddConnectingGroup(
++		not_null<Ui::RoundButton*> button,
++		rpl::producer<bool> shown) {
++	const auto group = Ui::CreateChild<Ui::RpWidget>(button.get());
++	group->setAttribute(Qt::WA_TransparentForMouseEvents);
++	const auto spinner = Info::Statistics::InfiniteRadialAnimationWidget(
++		group,
++		st::infoAgentConnectingSpinnerSize);
++	const auto label = Ui::CreateChild<Ui::FlatLabel>(
++		group,
++		tr::lng_agent_connecting(),
++		st::infoAgentConnectingLabel);
++	label->show();
++	label->sizeValue() | rpl::on_next([=](QSize size) {
++		const auto skip = st::infoAgentConnectingSkip;
++		const auto height = std::max(spinner->height(), size.height());
++		group->resize(spinner->width() + skip + size.width(), height);
++		spinner->moveToLeft(0, (height - spinner->height()) / 2);
++		label->moveToLeft(
++			spinner->width() + skip,
++			(height - size.height()) / 2);
++	}, group->lifetime());
++	rpl::combine(
++		button->sizeValue(),
++		group->sizeValue()
++	) | rpl::on_next([=](QSize outer, QSize inner) {
++		group->moveToLeft(
++			(outer.width() - inner.width()) / 2,
++			(outer.height() - inner.height()) / 2);
++	}, group->lifetime());
++	spinner->showOn(rpl::duplicate(shown));
++	group->showOn(std::move(shown));
++}
++
++void SetConnecting(
++		not_null<State*> state,
++		const QPointer<Ui::RoundButton> &button,
++		not_null<Ui::InputField*> field,
++		bool connecting) {
++	state->connecting = connecting;
++	field->rawTextEdit()->setReadOnly(connecting);
++	if (!button) {
++		return;
++	} else if (connecting) {
++		button->clearState();
++	}
++	button->setDisabled(connecting);
++	button->setAttribute(Qt::WA_TransparentForMouseEvents, connecting);
++}
++
++void ShowConnectFailure(
++		not_null<Ui::GenericBox*> box,
++		not_null<State*> state,
++		const QString &title,
++		Api::AgentError reason,
++		const MTP::Error &error) {
++	using Reason = Api::AgentError;
++	if (reason == Reason::KeyInvalid) {
++		state->invalid = true;
++	} else if (reason == Reason::NoAccess) {
++		box->closeBox();
++	} else if (reason == Reason::ProviderUnavailable) {
++		if (!MTP::IgnoreError(error)) {
++			box->uiShow()->showToast(tr::lng_agent_provider_unavailable(
++				tr::now,
++				lt_title,
++				title));
++		}
++	} else {
++		MTP::ShowErrorFallback(box->uiShow(), error);
++	}
++}
++
++void SubmitKey(
++		not_null<Ui::GenericBox*> box,
++		not_null<State*> state,
++		not_null<Window::SessionController*> window,
++		not_null<UserData*> bot,
++		const Api::AgentProvider &provider,
++		not_null<Ui::InputField*> field,
++		const QPointer<Ui::RoundButton> &button) {
++	if (state->connecting.current() || state->closed) {
++		return;
++	}
++	const auto key = field->getLastText().trimmed();
++	if (key.isEmpty()) {
++		field->showError();
++		return;
++	}
++	state->invalid = false;
++	SetConnecting(state, button, field, true);
++
++	const auto title = provider.title;
++	const auto weak = base::make_weak(window);
++	const auto done = crl::guard(field, [=] {
++		if (state->closed) {
++			return;
++		}
++		box->closeBox();
++		if (const auto strong = weak.get()) {
++			if (&strong->session() == &bot->session()) {
++				ShowConnectedToast(strong, bot, title);
++			}
++		}
++	});
++	const auto fail = crl::guard(field, [=](
++			Api::AgentError reason,
++			const MTP::Error &error) {
++		if (state->closed) {
++			return;
++		}
++		SetConnecting(state, button, field, false);
++		ShowConnectFailure(box, state, title, reason, error);
++	});
++	bot->session().api().agentProviders().connectProvider(
++		provider.id,
++		key,
++		done,
++		fail);
++}
++
++void ShowKeyStep(
++		not_null<Ui::GenericBox*> box,
++		not_null<State*> state,
++		not_null<Window::SessionController*> window,
++		not_null<UserData*> bot,
++		const Api::AgentProvider &provider) {
++	ResetPage(box, st::infoAgentKeyBox);
++	state->connecting = false;
++	state->invalid = false;
++	state->keyStep = true;
++
++	const auto content = box->verticalLayout();
++	Ui::AddSkip(content);
++	content->add(
++		object_ptr<ProviderRow>(
++			content,
++			&bot->session(),
++			provider,
++			BoxRowColumns()),
++		style::margins(),
++		style::al_justify
++	)->setInteractive(false);
++	Ui::AddSkip(content);
++	Ui::AddDivider(content);
++	Ui::AddSkip(content);
++	AddKeyLabelRow(content, state);
++	const auto field = content->add(
++		object_ptr<Ui::InputField>(
++			content,
++			state->keyField,
++			Ui::InputField::Mode::NoNewlines,
++			tr::lng_agent_key_placeholder(
++				lt_vendor,
++				rpl::single(provider.vendor))),
++		st::editPeerDescriptionMargins,
++		style::al_justify);
++	field->setInputMethodHints(Qt::ImhLatinOnly
++		| Qt::ImhNoAutoUppercase
++		| Qt::ImhNoPredictiveText
++		| Qt::ImhSensitiveData);
++	Ui::AddSkip(content);
++	AddKeyAbout(content, provider.keyUrl);
++
++	const auto button = box->addButton(rpl::conditional(
++		state->connecting.value(),
++		rpl::single(QString()),
++		tr::lng_agent_connect_button(
++			lt_title,
++			rpl::single(provider.title))));
++	button->setFullRadius(true);
++	AddConnectingGroup(button.data(), state->connecting.value());
++
++	const auto submit = [=] {
++		SubmitKey(box, state, window, bot, provider, field, button);
++	};
++	button->setClickedCallback(submit);
++	field->submits() | rpl::on_next(submit, field->lifetime());
++	field->changes() | rpl::on_next([=] {
++		state->invalid = false;
++	}, field->lifetime());
++	box->boxClosing() | rpl::on_next([=] {
++		field->setTextWithTags({}, Ui::InputField::HistoryAction::Clear);
++	}, field->lifetime());
++
++	box->setFocusCallback([=] {
++		field->setFocusFast();
++	});
++	field->setFocusFast();
++
++	if (const auto width = content->widthNoMargins(); width > 0) {
++		content->resizeToWidth(width);
++	}
++}
++
++void ShowProviderStep(
++		not_null<Ui::GenericBox*> box,
++		not_null<State*> state,
++		not_null<Window::SessionController*> window,
++		not_null<UserData*> bot) {
++	ResetPage(box, st::infoAgentProviderBox);
++	state->keyStep = false;
++
++	const auto session = &bot->session();
++	const auto content = box->verticalLayout();
++	Ui::AddSkip(content);
++	Ui::AddSubsectionTitle(content, tr::lng_agent_provider_title());
++	const auto list = content->add(
++		object_ptr<Ui::VerticalLayout>(content),
++		style::margins(),
++		style::al_justify);
++	Ui::AddSkip(content);
++	Ui::AddDividerText(content, tr::lng_agent_provider_about());
++
++	session->api().agentProviders().catalogValue(
++	) | rpl::map([](const Api::AgentCatalog &catalog) {
++		return catalog.providers;
++	}) | rpl::distinct_until_changed(
++	) | rpl::on_next([=](const std::vector<Api::AgentProvider> &providers) {
++		list->clear();
++		for (const auto &provider : providers) {
++			const auto row = list->add(
++				object_ptr<ProviderRow>(
++					list,
++					session,
++					provider,
++					BoxRowColumns()),
++				style::margins(),
++				style::al_justify);
++			row->setClickedCallback([=] {
++				Ui::PostponeCall(box, [=] {
++					if (!state->closed && !state->keyStep.current()) {
++						ShowKeyStep(box, state, window, bot, provider);
++					}
++				});
++			});
++		}
++		list->resizeToWidth(list->widthNoMargins());
++	}, list->lifetime());
++
++	if (const auto width = content->widthNoMargins(); width > 0) {
++		content->resizeToWidth(width);
++	}
++}
++
++void SetupHeader(
++		not_null<Ui::GenericBox*> box,
++		not_null<State*> state,
++		not_null<Window::SessionController*> window,
++		not_null<UserData*> bot) {
++	const auto header = box->setPinnedToTopContent(
++		object_ptr<Ui::FixedHeightWidget>(box, st::boxTitleHeight));
++	const auto title = Ui::CreateChild<Ui::FlatLabel>(
++		header.get(),
++		rpl::conditional(
++			state->keyStep.value(),
++			tr::lng_agent_key_title(),
++			tr::lng_agent_connect_title()),
++		st::boxTitle);
++	title->setAttribute(Qt::WA_TransparentForMouseEvents);
++	const auto back = Ui::CreateChild<Ui::IconButton>(
++		header.get(),
++		st::infoAgentConnectBack);
++	back->setAccessibleName(tr::lng_go_back(tr::now));
++	back->setClickedCallback([=] {
++		Ui::PostponeCall(box, [=] {
++			if (state->keyStep.current()
++				&& !state->connecting.current()
++				&& !state->closed) {
++				ShowProviderStep(box, state, window, bot);
++			}
++		});
++	});
++	back->moveToLeft(0, 0);
++
++	rpl::combine(
++		header->widthValue(),
++		title->naturalWidthValue(),
++		state->keyStep.value()
++	) | rpl::on_next([=](int width, int, bool keyStep) {
++		const auto left = keyStep
++			? st::infoAgentConnectBack.width
++			: st::boxTitlePosition.x();
++		const auto right = st::boxTitlePosition.x() + st::boxTitleClose.width;
++		title->resizeToNaturalWidth(width - left - right);
++		title->moveToLeft(left, st::boxTitlePosition.y(), width);
++		back->setVisible(keyStep);
++	}, header->lifetime());
++
++	header->show();
++	title->show();
++}
++
++} // namespace
++
++object_ptr<Ui::RippleButton> MakeAgentProviderRow(
++		QWidget *parent,
++		not_null<Main::Session*> session,
++		const Api::AgentProvider &provider,
++		AgentProviderRowColumns columns) {
++	return object_ptr<ProviderRow>(parent, session, provider, columns);
++}
++
++void AgentConnectBox(
++		not_null<Ui::GenericBox*> box,
++		not_null<Window::SessionController*> window,
++		not_null<UserData*> bot) {
++	box->setWidth(st::boxWideWidth);
++	box->setNoContentMargin(true);
++
++	const auto state = box->lifetime().make_state<State>();
++	state->keyField.style.font = state->keyField.style.font->monospace();
++	box->boxClosing() | rpl::on_next([=] {
++		state->closed = true;
++	}, box->lifetime());
++
++	SetupHeader(box, state, window, bot);
++	bot->session().api().agentProviders().requestCatalog();
++	ShowProviderStep(box, state, window, bot);
++}
++
++} // namespace Info::Profile
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_agent_connect_box.h b/Telegram/SourceFiles/info/profile/info_profile_agent_connect_box.h
+@@ -0,0 +1,50 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "base/object_ptr.h"
++
++class UserData;
++
++namespace Api {
++struct AgentProvider;
++} // namespace Api
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui {
++class GenericBox;
++class RippleButton;
++} // namespace Ui
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Info::Profile {
++
++struct AgentProviderRowColumns {
++	int iconLeft = 0;
++	int textLeft = 0;
++	int textRight = 0;
++};
++
++[[nodiscard]] object_ptr<Ui::RippleButton> MakeAgentProviderRow(
++	QWidget *parent,
++	not_null<Main::Session*> session,
++	const Api::AgentProvider &provider,
++	AgentProviderRowColumns columns);
++
++void AgentConnectBox(
++	not_null<Ui::GenericBox*> box,
++	not_null<Window::SessionController*> window,
++	not_null<UserData*> bot);
++
++} // namespace Info::Profile
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_agent_section.cpp b/Telegram/SourceFiles/info/profile/info_profile_agent_section.cpp
+@@ -0,0 +1,397 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "info/profile/info_profile_agent_section.h"
++
++#include "api/api_agent_providers.h"
++#include "apiwrap.h"
++#include "base/unique_qptr.h"
++#include "base/weak_ptr.h"
++#include "chat_helpers/compose/compose_show.h"
++#include "data/data_user.h"
++#include "info/profile/info_profile_agent_connect_box.h"
++#include "info/profile/info_profile_icon.h"
++#include "info/info_controller.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "mtproto/mtproto_response.h"
++#include "ui/layers/generic_box.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/widgets/menu/menu_add_action_callback_factory.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/popup_menu.h"
++#include "ui/wrap/slide_wrap.h"
++#include "ui/wrap/vertical_blocks.h"
++#include "ui/wrap/vertical_layout.h"
++#include "ui/ui_utility.h"
++#include "ui/vertical_list.h"
++#include "window/window_session_controller.h"
++#include "styles/style_info.h"
++#include "styles/style_info_profile_actions.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_widgets.h"
++
++namespace Info::Profile {
++namespace {
++
++[[nodiscard]] rpl::producer<bool> AgentKeysShownValue(
++		not_null<UserData*> bot,
++		Fn<bool(int)> keys) {
++	const auto agent = &bot->session().api().agentProviders();
++	return rpl::combine(
++		agent->isAgentBotValue(bot),
++		agent->settingsValue()
++	) | rpl::map([=](bool agentBot, const Api::AgentSettings &settings) {
++		return agentBot
++			&& settings.loaded
++			&& !settings.noAccess
++			&& keys(int(settings.keys.size()));
++	}) | rpl::distinct_until_changed();
++}
++
++[[nodiscard]] not_null<Ui::SlideWrap<Ui::VerticalLayout>*> AddAgentWrap(
++		Ui::VerticalBlocks blocks,
++		rpl::producer<bool> shown) {
++	const auto parent = blocks.layout();
++	auto wrap = object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
++		parent,
++		object_ptr<Ui::VerticalLayout>(parent));
++	const auto raw = wrap.data();
++	raw->setDuration(st::infoSlideDuration)->toggleOn(std::move(shown));
++
++	// Layout insertion shows even wrappers whose initial toggle is off.
++	raw->shownValue(
++	) | rpl::filter([=](bool visible) {
++		return visible && !raw->toggled();
++	}) | rpl::on_next([=] {
++		raw->finishAnimating();
++	}, raw->lifetime());
++
++	blocks.add(Ui::VerticalBlocks::Part{
++		.widget = std::move(wrap),
++		.shown = raw->toggledValue(),
++	});
++	return raw;
++}
++
++[[nodiscard]] Fn<void()> ConnectBoxOpener(
++		not_null<Controller*> controller,
++		not_null<UserData*> bot) {
++	const auto window = controller->parentController();
++	return [=] {
++		window->show(Box(AgentConnectBox, window, bot));
++	};
++}
++
++[[nodiscard]] Api::AgentProvider LookupProvider(
++		const Api::AgentCatalog &catalog,
++		const QString &id) {
++	const auto &providers = catalog.providers;
++	const auto i = ranges::find(providers, id, &Api::AgentProvider::id);
++	return (i != end(providers))
++		? *i
++		: Api::AgentProvider{ .id = id, .title = id };
++}
++
++[[nodiscard]] AgentProviderRowColumns ProfileRowColumns() {
++	const auto &st = st::infoSharedMediaButton;
++	return {
++		.iconLeft = st::infoAgentProviderIconLeft,
++		.textLeft = st.padding.left(),
++		.textRight = (st.padding.right()
++			+ st.toggleSkip
++			+ st::infoAgentProviderCheck.width()),
++	};
++}
++
++[[nodiscard]] not_null<Ui::RpWidget*> AddProviderCheck(
++		not_null<Ui::RpWidget*> row) {
++	const auto check = Ui::CreateChild<Ui::RpWidget>(row.get());
++	check->resize(st::infoAgentProviderCheck.size());
++	check->setAttribute(Qt::WA_TransparentForMouseEvents);
++	check->paintRequest(
++	) | rpl::on_next([=] {
++		auto p = QPainter(check);
++		st::infoAgentProviderCheck.paint(p, 0, 0, check->width());
++	}, check->lifetime());
++	row->sizeValue(
++	) | rpl::on_next([=](QSize size) {
++		check->moveToRight(
++			st::infoSharedMediaButton.toggleSkip,
++			(size.height() - check->height()) / 2,
++			size.width());
++	}, check->lifetime());
++	check->hide();
++	return check;
++}
++
++class ProvidersList final : public base::has_weak_ptr {
++public:
++	ProvidersList(
++		not_null<Ui::VerticalLayout*> container,
++		not_null<UserData*> bot,
++		std::shared_ptr<ChatHelpers::Show> show);
++
++private:
++	struct Row {
++		QString id;
++		not_null<Ui::RippleButton*> button;
++		not_null<Ui::RpWidget*> check;
++	};
++
++	void rebuild(
++		const std::vector<QString> &ids,
++		const Api::AgentCatalog &catalog);
++	void refreshChecks();
++	void clicked(
++		const QString &id,
++		not_null<Ui::RippleButton*> button,
++		Qt::MouseButton mouse);
++	void showMenu(const QString &id, not_null<Ui::RippleButton*> button);
++	void switchTo(const QString &id);
++	void finishSwitch(const QString &id);
++	void disconnect(const QString &id);
++	void failed(Api::AgentError reason, const MTP::Error &error);
++	[[nodiscard]] QString displayedActive() const;
++
++	const not_null<Ui::VerticalLayout*> _container;
++	const not_null<Main::Session*> _session;
++	const not_null<Api::AgentProviders*> _agent;
++	const std::shared_ptr<ChatHelpers::Show> _show;
++	std::vector<Row> _rows;
++	QString _switching;
++	base::unique_qptr<Ui::PopupMenu> _menu;
++	rpl::lifetime _lifetime;
++
++};
++
++ProvidersList::ProvidersList(
++	not_null<Ui::VerticalLayout*> container,
++	not_null<UserData*> bot,
++	std::shared_ptr<ChatHelpers::Show> show)
++: _container(container)
++, _session(&bot->session())
++, _agent(&bot->session().api().agentProviders())
++, _show(std::move(show)) {
++	auto idsValue = _agent->settingsValue(
++	) | rpl::map([](const Api::AgentSettings &settings) {
++		return ranges::views::all(
++			settings.keys
++		) | ranges::views::transform(
++			&Api::AgentProviderKey::provider
++		) | ranges::to_vector;
++	}) | rpl::filter([](const std::vector<QString> &ids) {
++		return !ids.empty();
++	}) | rpl::distinct_until_changed();
++
++	rpl::combine(
++		std::move(idsValue),
++		_agent->catalogValue()
++	) | rpl::on_next([=](
++			const std::vector<QString> &ids,
++			const Api::AgentCatalog &catalog) {
++		rebuild(ids, catalog);
++	}, _lifetime);
++
++	_agent->settingsValue(
++	) | rpl::on_next([=] {
++		refreshChecks();
++	}, _lifetime);
++}
++
++void ProvidersList::rebuild(
++		const std::vector<QString> &ids,
++		const Api::AgentCatalog &catalog) {
++	_rows.clear();
++	_container->clear();
++	for (const auto &id : ids) {
++		const auto button = _container->add(
++			MakeAgentProviderRow(
++				_container,
++				_session,
++				LookupProvider(catalog, id),
++				ProfileRowColumns()),
++			style::margins(),
++			style::al_justify);
++		button->setAcceptBoth();
++		button->addClickHandler([=](Qt::MouseButton mouse) {
++			clicked(id, button, mouse);
++		});
++		_rows.push_back({
++			.id = id,
++			.button = button,
++			.check = AddProviderCheck(button),
++		});
++	}
++	_container->resizeToWidth(_container->widthNoMargins());
++	refreshChecks();
++}
++
++void ProvidersList::refreshChecks() {
++	const auto several = (_agent->settings().keys.size() > 1);
++	const auto active = displayedActive();
++	for (const auto &row : _rows) {
++		row.check->setVisible(several && (row.id == active));
++	}
++}
++
++void ProvidersList::clicked(
++		const QString &id,
++		not_null<Ui::RippleButton*> button,
++		Qt::MouseButton mouse) {
++	if (mouse == Qt::LeftButton && _agent->settings().keys.size() > 1) {
++		switchTo(id);
++	} else if (mouse == Qt::LeftButton || mouse == Qt::RightButton) {
++		showMenu(id, button);
++	}
++}
++
++void ProvidersList::showMenu(
++		const QString &id,
++		not_null<Ui::RippleButton*> button) {
++	_menu = base::make_unique_q<Ui::PopupMenu>(
++		button,
++		st::popupMenuWithIcons);
++	Ui::Menu::CreateAddActionCallback(_menu)({
++		.text = tr::lng_box_delete(tr::now),
++		.handler = crl::guard(this, [=] { disconnect(id); }),
++		.icon = &st::menuIconDeleteAttention,
++		.isAttention = true,
++	});
++	_menu->popup(QCursor::pos());
++}
++
++void ProvidersList::switchTo(const QString &id) {
++	if (id == displayedActive()) {
++		return;
++	}
++	_switching = id;
++	refreshChecks();
++	const auto done = [=] {
++		finishSwitch(id);
++	};
++	const auto fail = [=](Api::AgentError reason, const MTP::Error &error) {
++		finishSwitch(id);
++		failed(reason, error);
++	};
++	_agent->setActiveProvider(
++		id,
++		crl::guard(this, done),
++		crl::guard(this, fail));
++}
++
++void ProvidersList::finishSwitch(const QString &id) {
++	if (_switching == id) {
++		_switching = QString();
++		refreshChecks();
++	}
++}
++
++void ProvidersList::disconnect(const QString &id) {
++	const auto fail = [=](Api::AgentError reason, const MTP::Error &error) {
++		failed(reason, error);
++	};
++	_agent->disconnectProvider(id, nullptr, crl::guard(this, fail));
++}
++
++void ProvidersList::failed(Api::AgentError reason, const MTP::Error &error) {
++	if (reason == Api::AgentError::KeyMissing) {
++		_agent->reloadSettings();
++	} else if (reason != Api::AgentError::NoAccess) {
++		MTP::ShowErrorFallback(_show, error);
++	}
++}
++
++QString ProvidersList::displayedActive() const {
++	return _switching.isEmpty()
++		? _agent->settings().activeProvider
++		: _switching;
++}
++
++void AddProvidersSection(
++		Ui::VerticalBlocks blocks,
++		not_null<Controller*> controller,
++		not_null<UserData*> bot) {
++	const auto raw = AddAgentWrap(
++		blocks,
++		AgentKeysShownValue(bot, [](int count) { return count > 0; }));
++	const auto inner = raw->entity();
++
++	// A blocks separator would also divide non-agent bot profiles.
++	Ui::AddSkip(inner, st::infoProfileSkip);
++	Ui::AddDivider(inner);
++	Ui::AddSkip(inner, st::infoProfileSkip);
++
++	const auto rows = inner->add(object_ptr<Ui::VerticalLayout>(inner));
++	const auto add = inner->add(object_ptr<Ui::SettingsButton>(
++		inner,
++		tr::lng_agent_add_another(),
++		st::infoSharedMediaButton));
++	object_ptr<FloatingIcon>(
++		add,
++		st::infoAgentAddProviderIcon,
++		st::infoSharedMediaButtonIconPosition);
++	add->setClickedCallback(ConnectBoxOpener(controller, bot));
++
++	const auto show = controller->uiShow();
++	raw->toggledValue(
++	) | rpl::filter(
++		rpl::mappers::_1
++	) | rpl::take(1) | rpl::on_next([=] {
++		raw->lifetime().make_state<ProvidersList>(rows, bot, show);
++	}, raw->lifetime());
++
++	blocks.addAbout({
++		.text = tr::lng_agent_delete_hint(tr::marked),
++		.shown = AgentKeysShownValue(bot, [](int count) {
++			return count > 1;
++		}),
++	});
++}
++
++} // namespace
++
++void AddAgentBotSections(
++		Ui::VerticalBlocks blocks,
++		not_null<Controller*> controller,
++		not_null<UserData*> bot) {
++	const auto raw = AddAgentWrap(
++		blocks,
++		AgentKeysShownValue(bot, [](int count) { return !count; }));
++	const auto inner = raw->entity();
++	const auto button = inner->add(
++		object_ptr<Ui::RoundButton>(
++			inner,
++			tr::lng_agent_add_key(),
++			st::infoOpenApp),
++		st::infoOpenAppMargin,
++		style::al_justify);
++	button->setFullRadius(true);
++	button->setClickedCallback(ConnectBoxOpener(controller, bot));
++
++	const auto agent = &bot->session().api().agentProviders();
++	agent->isAgentBotValue(
++		bot
++	) | rpl::filter(rpl::mappers::_1) | rpl::on_next([=] {
++		agent->requestSettings();
++	}, raw->lifetime());
++	AgentKeysShownValue(bot, [](int) {
++		return true;
++	}) | rpl::filter(rpl::mappers::_1) | rpl::take(1) | rpl::on_next([=] {
++		if (!agent->catalog().loaded) {
++			agent->requestCatalog();
++		}
++	}, raw->lifetime());
++
++	blocks.addAbout({
++		.text = tr::lng_agent_add_key_about(tr::marked),
++		.shown = raw->toggledValue(),
++	});
++	AddProvidersSection(blocks, controller, bot);
++}
++
++} // namespace Info::Profile
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_agent_section.h b/Telegram/SourceFiles/info/profile/info_profile_agent_section.h
+@@ -0,0 +1,27 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++class UserData;
++
++namespace Ui {
++class VerticalBlocks;
++} // namespace Ui
++
++namespace Info {
++class Controller;
++} // namespace Info
++
++namespace Info::Profile {
++
++void AddAgentBotSections(
++	Ui::VerticalBlocks blocks,
++	not_null<Controller*> controller,
++	not_null<UserData*> bot);
++
++} // namespace Info::Profile
+diff --git a/Telegram/SourceFiles/webauthn/webauthn_common.cpp b/Telegram/SourceFiles/webauthn/webauthn_common.cpp
+@@ -20,0 +21,1 @@
++#include "ui/widgets/buttons.h"
+@@ -294,0 +296,39 @@
++struct LoginChoice {
++	QString label;
++	LoginResult result;
++};
++
++[[nodiscard]] std::vector<LoginChoice> ReadLoginChoices(
++		const fido_assert_t *assert,
++		const QByteArray &json) {
++	auto choices = std::vector<LoginChoice>();
++	const auto count = fido_assert_count(assert);
++	choices.reserve(count);
++	for (auto i = size_t(0); i != count; ++i) {
++		auto &choice = choices.emplace_back();
++		auto &result = choice.result;
++		result.clientDataJSON = json;
++		result.credentialId = QByteArray(
++			reinterpret_cast<const char*>(fido_assert_id_ptr(assert, i)),
++			fido_assert_id_len(assert, i));
++		result.authenticatorData = QByteArray(
++			reinterpret_cast<const char*>(
++				fido_assert_authdata_raw_ptr(assert, i)),
++			fido_assert_authdata_raw_len(assert, i));
++		result.signature = QByteArray(
++			reinterpret_cast<const char*>(fido_assert_sig_ptr(assert, i)),
++			fido_assert_sig_len(assert, i));
++		result.userHandle = QByteArray(
++			reinterpret_cast<const char*>(fido_assert_user_id_ptr(assert, i)),
++			fido_assert_user_id_len(assert, i));
++		const auto name = QString::fromUtf8(fido_assert_user_name(assert, i));
++		const auto display = QString::fromUtf8(
++			fido_assert_user_display_name(assert, i));
++		choice.label = name.isEmpty() ? display : name;
++		if (!display.isEmpty() && !name.isEmpty() && display != name) {
++			choice.label = display + u" ("_q + name + u")"_q;
++		}
++	}
++	return choices;
++}
++
+@@ -298,1 +338,1 @@
+-		LoginResult &out) {
++		std::vector<LoginChoice> &out) {
+@@ -348,15 +388,3 @@
+-			out.clientDataJSON = QByteArray::fromStdString(clientData);
+-			out.credentialId = QByteArray(
+-				reinterpret_cast<const char*>(fido_assert_id_ptr(assert, 0)),
+-				fido_assert_id_len(assert, 0));
+-			out.authenticatorData = QByteArray(
+-				reinterpret_cast<const char*>(
+-					fido_assert_authdata_raw_ptr(assert, 0)),
+-				fido_assert_authdata_raw_len(assert, 0));
+-			out.signature = QByteArray(
+-				reinterpret_cast<const char*>(fido_assert_sig_ptr(assert, 0)),
+-				fido_assert_sig_len(assert, 0));
+-			out.userHandle = QByteArray(
+-				reinterpret_cast<const char*>(
+-					fido_assert_user_id_ptr(assert, 0)),
+-				fido_assert_user_id_len(assert, 0));
++			out = ReadLoginChoices(
++				assert,
++				QByteArray::fromStdString(clientData));
+@@ -473,0 +502,48 @@
++void ChooseLogin(
++		const std::shared_ptr<LoginState> &state,
++		const std::vector<LoginChoice> &choices) {
++	if (choices.size() == 1) {
++		FinishLogin(state, choices.front().result);
++		return;
++	}
++	CloseBox(state);
++	const auto cancel = [state] {
++		if (!state->finished) {
++			auto result = LoginResult();
++			result.error = Error::Cancelled;
++			FinishLogin(state, result);
++		}
++	};
++	const auto show = ActiveShow();
++	if (!show) {
++		cancel();
++		return;
++	}
++	state->box = show->show(Box([=](not_null<Ui::GenericBox*> box) {
++		box->setTitle(tr::lng_passkey_cable_login_title());
++		auto counts = QHash<QString, int>();
++		for (const auto &choice : choices) {
++			++counts[choice.label];
++		}
++		auto index = 0;
++		for (const auto &choice : choices) {
++			++index;
++			auto label = choice.label;
++			if (label.isEmpty() || counts.value(label) > 1) {
++				if (label.isEmpty()) {
++					label = tr::lng_settings_passkey_unknown(tr::now);
++				}
++				label += u" #"_q + QString::number(index);
++			}
++			const auto button = box->addRow(
++				object_ptr<Ui::SettingsButton>(box, rpl::single(label)),
++				style::margins());
++			button->setClickedCallback([state, result = choice.result] {
++				FinishLogin(state, result);
++			});
++		}
++		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
++		box->boxClosing() | rpl::on_next(cancel, box->lifetime());
++	}));
++}
++
+@@ -488,3 +564,3 @@
+-		auto result = LoginResult();
+-		const auto outcome = RunLoginCeremony(*state, pin, result);
+-		crl::on_main([state, outcome, result] {
++		auto choices = std::vector<LoginChoice>();
++		const auto outcome = RunLoginCeremony(*state, pin, choices);
++		crl::on_main([state, outcome, choices = std::move(choices)] {
+@@ -501,1 +577,1 @@
+-				FinishLogin(state, result);
++				ChooseLogin(state, choices);
+

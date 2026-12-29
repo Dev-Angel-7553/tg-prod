@@ -1,0 +1,90 @@
+diff --git a/Telegram/SourceFiles/inline_bots/bot_emoji_status_access.cpp b/Telegram/SourceFiles/inline_bots/bot_emoji_status_access.cpp
+@@ -14,0 +15,1 @@
++#include "window/window_session_controller.h"
+@@ -19,0 +21,29 @@
++void ToggleEmojiStatusAccess(
++		not_null<UserData*> bot,
++		bool enabled,
++		Fn<void()> done,
++		Fn<void(bool)> failed) {
++	const auto info = bot->botInfo.get();
++	info->emojiStatusAccessPending = true;
++	info->canManageEmojiStatus = false;
++	const auto finish = [=](bool success, bool notify) {
++		info->emojiStatusAccessPending = false;
++		info->canManageEmojiStatus = success ? enabled : !enabled;
++		if (success) {
++			done();
++		} else {
++			failed(notify);
++		}
++	};
++	auto request = MTPbots_ToggleUserEmojiStatusPermission(
++		bot->inputUser(),
++		MTP_bool(enabled));
++	bot->session().api().request(
++		std::move(request)
++	).done([=](const MTPBool &result) {
++		finish(mtpIsTrue(result), true);
++	}).fail([=](const MTP::Error &error) {
++		finish(false, !MTP::IgnoreError(error));
++	}).send();
++}
++
+@@ -29,2 +59,2 @@
+-		if (parent && notify) {
+-			Ui::Toast::Show(parent.data(), Lang::Hard::ServerError());
++		if (!notify) {
++			return;
+@@ -32,12 +62,5 @@
+-	};
+-	auto request = MTPbots_ToggleUserEmojiStatusPermission(
+-		bot->inputUser(),
+-		MTP_boolFalse());
+-	bot->session().api().request(
+-		std::move(request)
+-	).done([=](const MTPBool &result) {
+-		if (!mtpIsTrue(result)) {
+-			failed(true);
+-		} else if (bot->botInfo) {
+-			bot->botInfo->canManageEmojiStatus = false;
+-			report(false);
++		const auto text = Lang::Hard::ServerError();
++		if (parent && !parent->isHidden()) {
++			Ui::Toast::Show(parent.data(), text);
++		} else if (!bot->session().windows().empty()) {
++			bot->session().tryResolveWindow()->showToast(text);
+@@ -45,3 +68,2 @@
+-	}).fail([=](const MTP::Error &error) {
+-		failed(!MTP::IgnoreError(error));
+-	}).send();
++	};
++	ToggleEmojiStatusAccess(bot, false, [=] { report(false); }, failed);
+@@ -55,0 +78,8 @@
++	const auto info = bot->botInfo.get();
++	if (!info || info->emojiStatusAccessPending) {
++		report(false);
++		return;
++	} else if (info->canManageEmojiStatus) {
++		report(true);
++		return;
++	}
+@@ -57,11 +87,1 @@
+-	auto request = MTPbots_ToggleUserEmojiStatusPermission(
+-		bot->inputUser(),
+-		MTP_boolTrue());
+-	bot->session().api().request(
+-		std::move(request)
+-	).done([=](const MTPBool &result) {
+-		if (!mtpIsTrue(result) || !bot->botInfo) {
+-			report(false);
+-			return;
+-		}
+-		bot->botInfo->canManageEmojiStatus = true;
++	const auto granted = [=] {
+@@ -81,1 +101,3 @@
+-	}).fail([=] { report(false); }).send();
++	};
++	const auto failed = [=](bool) { report(false); };
++	ToggleEmojiStatusAccess(bot, true, granted, failed);
+

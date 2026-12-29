@@ -1,0 +1,1864 @@
+diff --git a/Telegram/SourceFiles/api/api_editing.cpp b/Telegram/SourceFiles/api/api_editing.cpp
+@@ -199,0 +200,1 @@
++		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -339,0 +341,1 @@
++		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -811,0 +814,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/api/api_polls.cpp b/Telegram/SourceFiles/api/api_polls.cpp
+@@ -255,0 +256,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -445,0 +447,1 @@
++		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -177,0 +178,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -338,0 +340,1 @@
++				MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -637,0 +640,1 @@
++					MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -974,0 +978,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/api/api_todo_lists.cpp b/Telegram/SourceFiles/api/api_todo_lists.cpp
+@@ -62,0 +63,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -1448,0 +1449,1 @@
++				MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -1493,0 +1495,1 @@
++				MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -5442,0 +5443,1 @@
++					MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -5875,0 +5877,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -5966,0 +5969,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/boxes/star_gift_cover_box.cpp b/Telegram/SourceFiles/boxes/star_gift_cover_box.cpp
+@@ -29,0 +30,1 @@
++#include "ui/wrap/padding_wrap.h"
+@@ -428,0 +430,30 @@
++RpWidget *CreateUniqueGiftCoverActions(
++		not_null<QWidget*> parent,
++		std::vector<UniqueGiftCoverAction> &&actions,
++		Fn<QColor()> bg,
++		Fn<QColor()> fg) {
++	if (actions.empty()) {
++		return nullptr;
++	}
++	const auto result = CreateChild<FixedHeightWidget>(
++		parent.get(),
++		st::uniqueAttributeTop + st::uniqueGiftActionHeight);
++	const auto buttons = result->lifetime().make_state<
++		std::vector<not_null<AttributeActionButton*>>>();
++	const auto relayout = [=] {
++		LayoutActionButtons(*buttons, result->width());
++	};
++	for (auto &action : actions) {
++		buttons->push_back(
++			CreateChild<AttributeActionButton>(
++				result,
++				std::move(action),
++				bg,
++				fg,
++				relayout));
++	}
++	result->widthValue(
++	) | rpl::on_next(relayout, result->lifetime());
++	return result;
++}
++
+@@ -480,1 +510,0 @@
+-	std::vector<not_null<AttributeActionButton*>> actionButtons;
+@@ -789,2 +819,2 @@
+-		for (const auto &button : _state->actionButtons) {
+-			button->update();
++		if (_state->actions) {
++			_state->actions->update();
+@@ -1114,26 +1144,5 @@
+-	_state->actions = args.actions.empty()
+-		? nullptr
+-		: CreateChild<RpWidget>(this);
+-	if (_state->actions) {
+-		_state->actions->resize(
+-			_state->actions->width(),
+-			st::uniqueAttributeTop + st::uniqueGiftActionHeight);
+-		const auto bg = [this] { return _state->released.bg; };
+-		const auto fg = [this] { return _state->released.fg; };
+-		const auto relayout = [this] {
+-			LayoutActionButtons(
+-				_state->actionButtons,
+-				_state->actions->width());
+-		};
+-		for (auto &action : args.actions) {
+-			_state->actionButtons.push_back(
+-				CreateChild<AttributeActionButton>(
+-					_state->actions,
+-					std::move(action),
+-					bg,
+-					fg,
+-					relayout));
+-		}
+-		_state->actions->widthValue(
+-		) | rpl::on_next(relayout, _state->actions->lifetime());
+-	}
++	_state->actions = CreateUniqueGiftCoverActions(
++		this,
++		std::move(args.actions),
++		[this] { return _state->released.bg; },
++		[this] { return _state->released.fg; });
+
+diff --git a/Telegram/SourceFiles/data/business/data_shortcut_messages.cpp b/Telegram/SourceFiles/data/business/data_shortcut_messages.cpp
+@@ -91,0 +92,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/data/components/ephemeral_messages.cpp b/Telegram/SourceFiles/data/components/ephemeral_messages.cpp
+@@ -1045,0 +1046,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/data/components/scheduled_messages.cpp b/Telegram/SourceFiles/data/components/scheduled_messages.cpp
+@@ -84,0 +85,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -269,0 +271,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/data/components/welcome_messages.cpp b/Telegram/SourceFiles/data/components/welcome_messages.cpp
+@@ -288,0 +289,1 @@
++		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -343,0 +345,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -399,0 +402,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -445,0 +449,1 @@
++		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+@@ -490,0 +495,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+@@ -6006,0 +6007,1 @@
++				MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/history/admin_log/history_admin_log_item.cpp b/Telegram/SourceFiles/history/admin_log/history_admin_log_item.cpp
+@@ -189,0 +190,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/history/history_top_message_hint.cpp b/Telegram/SourceFiles/history/history_top_message_hint.cpp
+@@ -41,0 +42,1 @@
++		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/media/stories/media_stories_share.cpp b/Telegram/SourceFiles/media/stories/media_stories_share.cpp
+@@ -197,0 +198,1 @@
++					MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/mtproto/scheme/api.tl b/Telegram/SourceFiles/mtproto/scheme/api.tl
+@@ -126,1 +126,1 @@
+-message#7600b9d3 flags:# out:flags.1?true mentioned:flags.4?true media_unread:flags.5?true silent:flags.13?true post:flags.14?true from_scheduled:flags.18?true legacy:flags.19?true edit_hide:flags.21?true pinned:flags.24?true noforwards:flags.26?true invert_media:flags.27?true flags2:# offline:flags2.1?true video_processing_pending:flags2.4?true paid_suggested_post_stars:flags2.8?true paid_suggested_post_ton:flags2.9?true id:int from_id:flags.8?Peer from_boosts_applied:flags.29?int from_rank:flags2.12?string peer_id:Peer saved_peer_id:flags.28?Peer fwd_from:flags.2?MessageFwdHeader via_bot_id:flags.11?long via_business_bot_id:flags2.0?long guestchat_via_from:flags2.19?Peer reply_to:flags.3?MessageReplyHeader date:int message:string media:flags.9?MessageMedia reply_markup:flags.6?ReplyMarkup entities:flags.7?Vector<MessageEntity> views:flags.10?int forwards:flags.10?int replies:flags.23?MessageReplies edit_date:flags.15?int post_author:flags.16?string grouped_id:flags.17?long reactions:flags.20?MessageReactions restriction_reason:flags.22?Vector<RestrictionReason> ttl_period:flags.25?int quick_reply_shortcut_id:flags.30?int effect:flags2.2?long factcheck:flags2.3?FactCheck report_delivery_until_date:flags2.5?int paid_message_stars:flags2.6?long suggested_post:flags2.7?SuggestedPost schedule_repeat_period:flags2.10?int summary_from_language:flags2.11?string rich_message:flags2.13?RichMessage = Message;
++message#f901a47e flags:# out:flags.1?true mentioned:flags.4?true media_unread:flags.5?true silent:flags.13?true post:flags.14?true from_scheduled:flags.18?true legacy:flags.19?true edit_hide:flags.21?true pinned:flags.24?true noforwards:flags.26?true invert_media:flags.27?true flags2:# offline:flags2.1?true video_processing_pending:flags2.4?true paid_suggested_post_stars:flags2.8?true paid_suggested_post_ton:flags2.9?true transcribed:flags2.14?true id:int from_id:flags.8?Peer from_boosts_applied:flags.29?int from_rank:flags2.12?string peer_id:Peer saved_peer_id:flags.28?Peer fwd_from:flags.2?MessageFwdHeader via_bot_id:flags.11?long via_business_bot_id:flags2.0?long guestchat_via_from:flags2.19?Peer reply_to:flags.3?MessageReplyHeader date:int message:string transcription_timestamps:flags2.15?Vector<TranscriptionTimestamp> media:flags.9?MessageMedia reply_markup:flags.6?ReplyMarkup entities:flags.7?Vector<MessageEntity> views:flags.10?int forwards:flags.10?int replies:flags.23?MessageReplies edit_date:flags.15?int post_author:flags.16?string grouped_id:flags.17?long reactions:flags.20?MessageReactions restriction_reason:flags.22?Vector<RestrictionReason> ttl_period:flags.25?int quick_reply_shortcut_id:flags.30?int effect:flags2.2?long factcheck:flags2.3?FactCheck report_delivery_until_date:flags2.5?int paid_message_stars:flags2.6?long suggested_post:flags2.7?SuggestedPost schedule_repeat_period:flags2.10?int summary_from_language:flags2.11?string rich_message:flags2.13?RichMessage = Message;
+@@ -247,1 +247,1 @@
+-auth.authorizationSignUpRequired#44747e9a flags:# terms_of_service:flags.0?help.TermsOfService = auth.Authorization;
++auth.authorizationSignUpRequired#44747e9a flags:# sim_check_required:flags.1?true terms_of_service:flags.0?help.TermsOfService = auth.Authorization;
+@@ -353,1 +353,1 @@
+-updateChannelTooLong#f4e4e5a flags:# channel_id:long pts:flags.0?int last_msg_id:flags.1?int last_msg_date:flags.1?int = Update;
++updateChannelTooLong#54dec275 flags:# channel_id:long pts:flags.0?int last_msg_id:flags.1?int last_msg_date:flags.1?int last_message:flags.2?Message read_inbox_max_id:flags.3?int read_outbox_max_id:flags.3?int = Update;
+@@ -429,1 +429,1 @@
+-updateTranscribedAudio#84cd5a flags:# pending:flags.0?true peer:Peer msg_id:int transcription_id:long text:string = Update;
++updateTranscribedAudio#efbae50e flags:# pending:flags.0?true peer:Peer msg_id:int transcription_id:long text:string timestamps:flags.1?Vector<TranscriptionTimestamp> = Update;
+@@ -504,1 +504,1 @@
+-updateTranscribedAudioFile#734c2e7b flags:# pending:flags.0?true transcription_id:long text:string = Update;
++updateTranscribedAudioFile#c989bb31 flags:# pending:flags.0?true transcription_id:long text:string timestamps:flags.1?Vector<TranscriptionTimestamp> = Update;
+@@ -510,0 +511,2 @@
++updateDeleteMessagesUpTo#a1e909fc flags:# peer:Peer top_msg_id:flags.0?int max_id:int pts:int pts_count:int = Update;
++updateAgentSettings#ba97db77 settings:agent.Settings = Update;
+@@ -674,1 +676,1 @@
+-documentAttributeVideo#43c57c48 flags:# round_message:flags.0?true supports_streaming:flags.1?true nosound:flags.3?true duration:double w:int h:int preload_prefix_size:flags.2?int video_start_ts:flags.4?double video_codec:flags.5?string = DocumentAttribute;
++documentAttributeVideo#34b22519 flags:# round_message:flags.0?true supports_streaming:flags.1?true nosound:flags.3?true duration:double w:int h:int preload_prefix_size:flags.2?int video_start_ts:flags.4?double video_codec:flags.5?string display_metadata:flags.6?VideoMessageDisplayMetadata = DocumentAttribute;
+@@ -829,1 +831,1 @@
+-inputBotInlineResultDocument#fff8fdc4 flags:# id:string type:string title:flags.1?string description:flags.2?string document:InputDocument send_message:InputBotInlineMessage = InputBotInlineResult;
++inputBotInlineResultDocument#61fe255a flags:# transcribed:flags.3?true id:string type:string title:flags.1?string description:flags.2?string transcription_timestamps:flags.4?Vector<TranscriptionTimestamp> document:InputDocument send_message:InputBotInlineMessage = InputBotInlineResult;
+@@ -843,1 +845,1 @@
+-botInlineMediaResult#17db940b flags:# id:string type:string photo:flags.0?Photo document:flags.1?Document title:flags.2?string description:flags.3?string send_message:BotInlineMessage = BotInlineResult;
++botInlineMediaResult#92c86cf3 flags:# transcribed:flags.4?true id:string type:string photo:flags.0?Photo document:flags.1?Document title:flags.2?string description:flags.3?string transcription_timestamps:flags.5?Vector<TranscriptionTimestamp> send_message:BotInlineMessage = BotInlineResult;
+@@ -1323,1 +1325,1 @@
+-codeSettings#ad253d78 flags:# allow_flashcall:flags.0?true current_number:flags.1?true allow_app_hash:flags.4?true allow_missed_call:flags.5?true allow_firebase:flags.7?true unknown_number:flags.9?true logout_tokens:flags.6?Vector<bytes> token:flags.8?string app_sandbox:flags.8?Bool = CodeSettings;
++codeSettings#f1313709 flags:# allow_flashcall:flags.0?true current_number:flags.1?true allow_app_hash:flags.4?true allow_missed_call:flags.5?true allow_firebase:flags.7?true unknown_number:flags.9?true logout_tokens:flags.6?Vector<bytes> token:flags.8?string app_sandbox:flags.8?Bool sim_status:flags.10?InputSimStatus = CodeSettings;
+@@ -1620,1 +1622,1 @@
+-messages.transcribedAudio#cfb9d957 flags:# pending:flags.0?true transcription_id:long text:string trial_remains_num:flags.1?int trial_remains_until_date:flags.1?int = messages.TranscribedAudio;
++messages.transcribedAudio#1f38da69 flags:# pending:flags.0?true transcription_id:long text:string trial_remains_num:flags.1?int trial_remains_until_date:flags.1?int timestamps:flags.2?Vector<TranscriptionTimestamp> = messages.TranscribedAudio;
+@@ -1915,1 +1917,1 @@
+-fragment.collectibleInfo#6ebdff91 purchase_date:int currency:string amount:long crypto_currency:string crypto_amount:long url:string = fragment.CollectibleInfo;
++fragment.collectibleInfo#6269af9f flags:# bot_allowed:flags.0?true is_assigned_to_my_wallet:flags.4?true backdrop:flags.1?ShareThemeBackdropOption assigned_to:flags.2?Peer owner_address:flags.3?string purchase_date:int currency:string amount:long crypto_currency:string crypto_amount:long url:string chats:Vector<Chat> users:Vector<User> = fragment.CollectibleInfo;
+@@ -2009,1 +2011,1 @@
+-starGiftUnique#87214192 flags:# require_premium:flags.6?true resale_ton_only:flags.7?true theme_available:flags.9?true burned:flags.14?true crafted:flags.15?true onchain_sale:flags.17?true fixed_sale:flags.19?true my_sale:flags.21?true offer_min_amount:flags.18?long fee_bps:flags.20?int id:long gift_id:long title:string slug:string num:int owner_id:flags.0?Peer owner_name:flags.1?string owner_address:flags.2?string attributes:Vector<StarGiftAttribute> availability_issued:int availability_total:int gift_address:flags.3?string resell_amount:flags.4?Vector<StarsAmount> released_by:flags.5?Peer value_amount:flags.8?long value_currency:flags.8?string value_usd_amount:flags.8?long theme_peer:flags.10?Peer peer_color:flags.11?PeerColor host_id:flags.12?Peer offer_min_stars:flags.13?int craft_chance_permille:flags.16?int = StarGift;
++starGiftUnique#c6f3afb3 flags:# require_premium:flags.6?true resale_ton_only:flags.7?true theme_available:flags.9?true burned:flags.14?true crafted:flags.15?true onchain_sale:flags.17?true fixed_sale:flags.19?true my_sale:flags.21?true offer_min_amount:flags.18?long fee_bps:flags.20?int id:long gift_id:long title:string slug:string num:int owner_id:flags.0?Peer owner_name:flags.1?string owner_address:flags.2?string attributes:Vector<StarGiftAttribute> availability_issued:int availability_total:int gift_address:flags.3?string resell_amount:flags.4?Vector<StarsAmount> released_by:flags.5?Peer value_amount:flags.8?long value_currency:flags.8?string value_usd_amount:flags.8?long theme_peer:flags.10?Peer peer_color:flags.11?PeerColor host_id:flags.12?Peer offer_min_stars:flags.13?int craft_chance_permille:flags.16?int value_week_ago_usd_amount:flags.22?long = StarGift;
+@@ -2093,1 +2095,1 @@
+-payments.resaleStarGifts#947a12df flags:# count:int gifts:Vector<StarGift> next_offset:flags.0?string attributes:flags.1?Vector<StarGiftAttribute> attributes_hash:flags.1?long chats:Vector<Chat> counters:flags.2?Vector<StarGiftAttributeCounter> users:Vector<User> = payments.ResaleStarGifts;
++payments.resaleStarGifts#4f4956e5 flags:# count:int gifts:Vector<StarGift> next_offset:flags.0?string attributes:flags.1?Vector<StarGiftAttribute> attributes_hash:flags.1?long chats:Vector<Chat> counters:flags.2?Vector<StarGiftAttributeCounter> unlisted_count:flags.3?int users:Vector<User> = payments.ResaleStarGifts;
+@@ -2263,1 +2265,1 @@
+-ephemeralMessage#dd27bee9 flags:# out:flags.0?true welcome_template:flags.5?true invert_media:flags.7?true noforwards:flags.12?true id:int from_id:Peer peer_id:flags.9?Peer receiver_id:long top_msg_id:flags.1?int date:int message:string entities:flags.2?Vector<MessageEntity> media:flags.3?MessageMedia reply_markup:flags.4?ReplyMarkup reply_to:flags.6?MessageReplyHeader rich_message:flags.8?RichMessage chat_instance:flags.10?long anchor_msg_id:flags.11?int = EphemeralMessage;
++ephemeralMessage#fb9b5858 flags:# out:flags.0?true welcome_template:flags.5?true invert_media:flags.7?true noforwards:flags.12?true transcribed:flags.13?true id:int from_id:Peer peer_id:flags.9?Peer receiver_id:long top_msg_id:flags.1?int date:int message:string transcription_timestamps:flags.14?Vector<TranscriptionTimestamp> entities:flags.2?Vector<MessageEntity> media:flags.3?MessageMedia reply_markup:flags.4?ReplyMarkup reply_to:flags.6?MessageReplyHeader rich_message:flags.8?RichMessage chat_instance:flags.10?long anchor_msg_id:flags.11?int = EphemeralMessage;
+@@ -2398,1 +2400,1 @@
+-wallet.card#8ed043b1 flags:# stickers:flags.0?Vector<wallet.CardSticker> bg_nft_item:flags.1?wallet.NftItem address:string balance:long = wallet.Card;
++wallet.card#20876ce1 flags:# stickers:flags.0?Vector<wallet.CardSticker> bg_nft_item:flags.1?wallet.NftItem address:string balance:long staked_balance:flags.2?long monthly_profit:flags.3?long = wallet.Card;
+@@ -2457,1 +2459,1 @@
+-walletStakingInfo#77f36bf3 flags:# halted:flags.0?true deposits_closed:flags.1?true apr:double staked:long available:long pending_ton:long round_closes_at:int = wallet.StakingInfo;
++walletStakingInfo#d90a0d4a flags:# halted:flags.0?true deposits_closed:flags.1?true apr:double staked:long available:long pending_ton:long round_closes_at:int daily_profit:flags.2?long monthly_profit:flags.3?long earned_total:flags.4?long = wallet.StakingInfo;
+@@ -2471,3 +2473,1 @@
+-account.simBindState#ea80490 flags:# bound:flags.0?true primary:flags.1?true weak:flags.2?true required:flags.4?true restricted:flags.5?true until_date:flags.3?int = account.SimBindState;
+-
+-account.simBindChallenge#7a0a14f5 token:string expires:int numbers:Vector<string> = account.SimBindChallenge;
++account.simBindState#61636c5 flags:# bound:flags.0?true primary:flags.1?true weak:flags.2?true required:flags.4?true restricted:flags.5?true limited:flags.6?true until_date:flags.3?int prompt:flags.7?SimBindPrompt next_check:flags.8?int last_seq:flags.9?long = account.SimBindState;
+@@ -2485,0 +2486,60 @@
++rect#2dc04837 x:int y:int w:int h:int = Rect;
++
++videoMessageMappedTrack#c5f46c2a rect:Rect = VideoMessageMappedTrack;
++
++videoMessageShapeCircle#eb155c78 = VideoMessageShape;
++videoMessageShapeHeart#db716a17 = VideoMessageShape;
++videoMessageShapeHexagon#3f7eac83 = VideoMessageShape;
++videoMessageShapeSquircle#e7d6141a = VideoMessageShape;
++
++videoMessageTrackEventDataTrackMap#eca706e7 flags:# primary:VideoMessageMappedTrack secondary:flags.0?VideoMessageMappedTrack = VideoMessageTrackEventData;
++videoMessageTrackEventDataLayout#5617ad8a flags:# swapped:flags.0?true pip:flags.1?true = VideoMessageTrackEventData;
++videoMessageTrackEventDataShape#1792bf72 shape:VideoMessageShape = VideoMessageTrackEventData;
++videoMessageTrackEventDataPipMove#d0f23e7c x:int y:int = VideoMessageTrackEventData;
++videoMessageTrackEventDataPipCorner#2423aeb9 flags:# left:flags.0?true bottom:flags.1?true = VideoMessageTrackEventData;
++
++videoMessageTrackEvent#bf7291fb flags:# instant:flags.0?true pts:long data:VideoMessageTrackEventData = VideoMessageTrackEvent;
++
++videoMessageDisplayMetadata#d42e08eb events:Vector<VideoMessageTrackEvent> = VideoMessageDisplayMetadata;
++
++transcriptionTimestamp#c1032f2 offset:int time_ms:int = TranscriptionTimestamp;
++
++agentModel#d5d43c2a flags:# effort_supported:flags.2?true id:string name:string description:flags.0?string icon_emoji_id:flags.1?long = agent.Model;
++
++agent.models#32d50b38 flags:# models:Vector<agent.Model> next_offset:flags.0?string = agent.Models;
++
++agentProvider#47327c87 flags:# models_searchable:flags.0?true id:string title:string vendor:string key_url:string icon_emoji_id:flags.1?long = agent.Provider;
++
++agent.providersNotModified#43f756ad = agent.Providers;
++agent.providers#872297f2 hash:long providers:Vector<agent.Provider> = agent.Providers;
++
++agent.providerKey#784d7e10 provider:string key_last4:string date_connected:int = agent.ProviderKey;
++
++agent.settings#41ff3dd7 flags:# effort_supported:flags.4?true keys:Vector<agent.ProviderKey> active_provider:flags.0?string model:flags.1?string model_name:flags.2?string effort:flags.3?string = agent.Settings;
++
++fragment.assignUsernameResultAssigned#5097fa34 = fragment.AssignUsernameResult;
++fragment.assignUsernameResultWallet#f70de2b1 nft_address:string payload:bytes amount:long = fragment.AssignUsernameResult;
++
++payments.unlistedStarGifts#ff089caa flags:# count:int gifts:Vector<StarGift> next_offset:flags.0?string chats:Vector<Chat> users:Vector<User> = payments.UnlistedStarGifts;
++
++simMatchStatusMatched#52a9fe38 = SimMatchStatus;
++simMatchStatusNoNumberOnSim#2f20488 = SimMatchStatus;
++simMatchStatusNoPermission#bdca781 = SimMatchStatus;
++simMatchStatusNumberMismatch#6441a024 = SimMatchStatus;
++simMatchStatusSimMissing#82b28db6 = SimMatchStatus;
++simMatchStatusUnsupported#371baa0c = SimMatchStatus;
++
++inputSimSlot#7af0f2ff flags:# embedded:flags.1?true number_readable:flags.4?true number_matches:flags.5?true data_default:flags.6?true slot_index:int sim_state:flags.7?int subscription_id:flags.0?int home_mcc_mnc:flags.2?string carrier:flags.3?string = InputSimSlot;
++
++inputSimEnvironment#6b3c7f34 flags:# wifi:flags.0?true cellular:flags.1?true vpn:flags.2?true roaming:flags.3?true airplane:flags.4?true network_mcc_mnc:flags.5?string = InputSimEnvironment;
++
++inputSimStatus#becc02d8 flags:# fresh:flags.0?true ambiguous:flags.2?true permission_prompted:flags.8?true status:SimMatchStatus trigger:string seq:long check_date:int matched_subscription_id:flags.1?int slots:flags.3?Vector<InputSimSlot> active_subscription_count:flags.4?int env:flags.5?InputSimEnvironment ios_auth_status:flags.6?string ios_hint:flags.7?string = InputSimStatus;
++
++simBindPromptPermission#22e0aff0 = SimBindPrompt;
++simBindPromptWarning#dd3bb089 = SimBindPrompt;
++simBindPromptBind#6c329f87 = SimBindPrompt;
++
++account.simBindChallenge#7a0a14f5 token:string expires:int numbers:Vector<string> = account.SimBindChallenge;
++
++account.simBindNonce#e051a698 nonce:string expires:int = account.SimBindNonce;
++
+@@ -2501,2 +2561,2 @@
+-auth.signUp#aac7b717 flags:# no_joined_notifications:flags.0?true phone_number:string phone_code_hash:string first_name:string last_name:string = auth.Authorization;
+-auth.signIn#8d52a951 flags:# phone_number:string phone_code_hash:string phone_code:flags.0?string email_verification:flags.1?EmailVerification = auth.Authorization;
++auth.signUp#aac7b717 flags:# no_joined_notifications:flags.0?true auto_code_entry:flags.1?true phone_number:string phone_code_hash:string first_name:string last_name:string = auth.Authorization;
++auth.signIn#8d52a951 flags:# auto_code_entry:flags.2?true phone_number:string phone_code_hash:string phone_code:flags.0?string email_verification:flags.1?EmailVerification = auth.Authorization;
+@@ -2658,0 +2719,1 @@
++account.reportSimBindDiagnostics#12573e2 events:Vector<InputSimBindDiagnosticEvent> = Updates;
+@@ -2660,1 +2721,1 @@
+-account.confirmSimBind#6dbb3e3e flags:# phone_code_hash:string phone_code:string sim:flags.0?InputSimInfo = Updates;
++account.confirmSimBind#5a552844 flags:# phone_code_hash:string phone_code:string sim:flags.0?InputSimInfo status:flags.1?InputSimStatus = Updates;
+@@ -2663,0 +2725,3 @@
++account.reportSimStatus#22875ffe status:InputSimStatus = Updates;
++account.requestSimBindNative#508ffc04 = account.SimBindNonce;
++account.confirmSimBindNative#7ae5536d nonce:string status:InputSimStatus = Updates;
+@@ -2665,1 +2728,0 @@
+-account.reportSimBindDiagnostics#12573e2 events:Vector<InputSimBindDiagnosticEvent> = Updates;
+@@ -2681,1 +2744,1 @@
+-contacts.block#2e2e8734 flags:# my_stories_from:flags.0?true id:InputPeer = Bool;
++contacts.block#74cf44fe flags:# my_stories_from:flags.0?true until_date:flags.1?int id:InputPeer = Bool;
+@@ -2716,1 +2779,1 @@
+-messages.sendMedia#330e77f flags:# silent:flags.5?true background:flags.6?true clear_draft:flags.7?true noforwards:flags.14?true update_stickersets_order:flags.15?true invert_media:flags.16?true allow_paid_floodskip:flags.19?true peer:InputPeer reply_to:flags.0?InputReplyTo media:InputMedia message:string random_id:long reply_markup:flags.2?ReplyMarkup entities:flags.3?Vector<MessageEntity> schedule_date:flags.10?int schedule_repeat_period:flags.24?int send_as:flags.13?InputPeer quick_reply_shortcut:flags.17?InputQuickReplyShortcut effect:flags.18?long allow_paid_stars:flags.21?long suggested_post:flags.22?SuggestedPost = Updates;
++messages.sendMedia#57af76ca flags:# silent:flags.5?true background:flags.6?true clear_draft:flags.7?true noforwards:flags.14?true update_stickersets_order:flags.15?true invert_media:flags.16?true allow_paid_floodskip:flags.19?true transcribed:flags.25?true peer:InputPeer reply_to:flags.0?InputReplyTo media:InputMedia message:string transcription_timestamps:flags.26?Vector<TranscriptionTimestamp> random_id:long reply_markup:flags.2?ReplyMarkup entities:flags.3?Vector<MessageEntity> schedule_date:flags.10?int schedule_repeat_period:flags.24?int send_as:flags.13?InputPeer quick_reply_shortcut:flags.17?InputQuickReplyShortcut effect:flags.18?long allow_paid_stars:flags.21?long suggested_post:flags.22?SuggestedPost = Updates;
+@@ -2762,2 +2825,2 @@
+-messages.editMessage#b106e66c flags:# no_webpage:flags.1?true invert_media:flags.16?true peer:InputPeer id:int message:flags.11?string media:flags.14?InputMedia reply_markup:flags.2?ReplyMarkup entities:flags.3?Vector<MessageEntity> schedule_date:flags.15?int schedule_repeat_period:flags.18?int quick_reply_shortcut_id:flags.17?int rich_message:flags.23?InputRichMessage = Updates;
+-messages.editInlineBotMessage#a423bb51 flags:# no_webpage:flags.1?true invert_media:flags.16?true id:InputBotInlineMessageID message:flags.11?string media:flags.14?InputMedia reply_markup:flags.2?ReplyMarkup entities:flags.3?Vector<MessageEntity> rich_message:flags.23?InputRichMessage = Bool;
++messages.editMessage#56a3cbbd flags:# no_webpage:flags.1?true invert_media:flags.16?true transcribed:flags.24?true peer:InputPeer id:int message:flags.11?string transcription_timestamps:flags.25?Vector<TranscriptionTimestamp> media:flags.14?InputMedia reply_markup:flags.2?ReplyMarkup entities:flags.3?Vector<MessageEntity> schedule_date:flags.15?int schedule_repeat_period:flags.18?int quick_reply_shortcut_id:flags.17?int rich_message:flags.23?InputRichMessage = Updates;
++messages.editInlineBotMessage#33908b3e flags:# no_webpage:flags.1?true invert_media:flags.16?true transcribed:flags.24?true id:InputBotInlineMessageID message:flags.11?string transcription_timestamps:flags.25?Vector<TranscriptionTimestamp> media:flags.14?InputMedia reply_markup:flags.2?ReplyMarkup entities:flags.3?Vector<MessageEntity> rich_message:flags.23?InputRichMessage = Bool;
+@@ -2860,1 +2923,1 @@
+-messages.translateText#a5eec345 flags:# peer:flags.0?InputPeer id:flags.0?Vector<int> text:flags.1?Vector<TextWithEntities> to_lang:string tone:flags.2?string = messages.TranslatedText;
++messages.translateText#f635d2ef flags:# peer:flags.0?InputPeer id:flags.0?Vector<int> text:flags.1?Vector<TextWithEntities> to_lang:string tone:flags.2?string ref:flags.3?string = messages.TranslatedText;
+@@ -2962,1 +3025,1 @@
+-messages.translateRichMessage#1a542004 flags:# peer:flags.0?InputPeer id:flags.0?Vector<int> text:flags.1?Vector<InputRichMessage> to_lang:string tone:flags.2?string = messages.TranslatedRichMessage;
++messages.translateRichMessage#fa72139 flags:# peer:flags.0?InputPeer id:flags.0?Vector<int> text:flags.1?Vector<InputRichMessage> to_lang:string tone:flags.2?string ref:flags.3?string = messages.TranslatedRichMessage;
+@@ -3095,1 +3158,1 @@
+-bots.setBotInfo#10cf3123 flags:# bot:flags.2?InputUser lang_code:string name:flags.3?string about:flags.0?string description:flags.1?string = Bool;
++bots.setBotInfo#b8dc973e flags:# bot:flags.2?InputUser lang_code:string name:flags.3?string about:flags.0?string description:flags.1?string description_photo:flags.4?InputPhoto description_document:flags.5?InputDocument = Bool;
+@@ -3216,0 +3280,1 @@
++payments.getUnlistedStarGifts#fb9efc85 flags:# offerable:flags.0?true gift_ids:Vector<long> attributes:flags.1?Vector<StarGiftAttributeId> gift_num:flags.2?int offset:string limit:int = payments.UnlistedStarGifts;
+@@ -3351,0 +3416,1 @@
++fragment.assignUsername#62c97de4 flags:# peer:flags.0?InputPeer username:string = fragment.AssignUsernameResult;
+@@ -3372,1 +3437,1 @@
+-ephemeral.sendMessage#ba8d5f35 flags:# invert_media:flags.6?true welcome:flags.7?true anchor:flags.9?true noforwards:flags.10?true peer:flags.8?InputPeer receiver_id:InputUser query_id:flags.0?long message:string entities:flags.1?Vector<MessageEntity> media:flags.2?InputMedia reply_markup:flags.3?ReplyMarkup rich_message:flags.4?InputRichMessage random_id:long reply_to:flags.5?InputReplyTo = Updates;
++ephemeral.sendMessage#f3d2c453 flags:# invert_media:flags.6?true welcome:flags.7?true anchor:flags.9?true noforwards:flags.10?true transcribed:flags.11?true peer:flags.8?InputPeer receiver_id:InputUser query_id:flags.0?long message:string transcription_timestamps:flags.12?Vector<TranscriptionTimestamp> entities:flags.1?Vector<MessageEntity> media:flags.2?InputMedia reply_markup:flags.3?ReplyMarkup rich_message:flags.4?InputRichMessage random_id:long reply_to:flags.5?InputReplyTo = Updates;
+@@ -3376,1 +3441,1 @@
+-ephemeral.editMessage#cf9c725b flags:# invert_media:flags.5?true welcome:flags.6?true peer:flags.7?InputPeer receiver_id:InputUser id:int message:flags.0?string media:flags.3?InputMedia entities:flags.1?Vector<MessageEntity> reply_markup:flags.2?ReplyMarkup rich_message:flags.4?InputRichMessage = Updates;
++ephemeral.editMessage#22bae135 flags:# invert_media:flags.5?true welcome:flags.6?true transcribed:flags.8?true peer:flags.7?InputPeer receiver_id:InputUser id:int message:flags.0?string transcription_timestamps:flags.9?Vector<TranscriptionTimestamp> media:flags.3?InputMedia entities:flags.1?Vector<MessageEntity> reply_markup:flags.2?ReplyMarkup rich_message:flags.4?InputRichMessage = Updates;
+@@ -3430,1 +3495,10 @@
+-// LAYER 237
++agent.getProviders#ce0e7413 hash:long = agent.Providers;
++agent.getSettings#fb0f9757 = agent.Settings;
++agent.getModels#e8d52912 flags:# provider:string query:flags.0?string offset:flags.1?string limit:int = agent.Models;
++agent.setModel#217e5447 model:string = agent.Settings;
++agent.setEffort#78f1d2c7 effort:string = agent.Settings;
++agent.connect#ff2471ec provider:string key:string = agent.Settings;
++agent.disconnect#9abcf719 provider:string = agent.Settings;
++agent.setActiveProvider#bcb25188 provider:string = agent.Settings;
++
++// LAYER 239
+diff --git a/Telegram/SourceFiles/settings/settings_privacy_controllers.cpp b/Telegram/SourceFiles/settings/settings_privacy_controllers.cpp
+@@ -187,0 +188,1 @@
++		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_address_label.cpp b/Telegram/SourceFiles/wallet/wallet_address_label.cpp
+@@ -12,0 +13,2 @@
++#include "styles/style_wallet.h"
++
+@@ -85,0 +88,19 @@
++void AddAlternatingTones(TextWithEntities &value, const QStringList &lines) {
++	auto lineStart = 0;
++	for (auto row = 0; row != int(lines.size()); ++row) {
++		const auto size = int(lines[row].size());
++		for (auto from = 0, column = 0; from < size; ++column) {
++			const auto length = std::min(kAddressGroup, size - from);
++			if ((row + column) % 2) {
++				value.entities.push_back({
++					EntityType::Colorized,
++					lineStart + from,
++					length,
++				});
++			}
++			from += length + 1;
++		}
++		lineStart += size + 1;
++	}
++}
++
+@@ -101,1 +122,5 @@
+-	setMarkedText(DetailsAddressValue(lines));
++	auto value = DetailsAddressValue(lines);
++	if (&st() == &st::walletAlternatingAddressLabel) {
++		AddAlternatingTones(value, lines);
++	}
++	setMarkedText(value);
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_collectible_username.cpp b/Telegram/SourceFiles/wallet/wallet_collectible_username.cpp
+@@ -0,0 +1,494 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "wallet/wallet_collectible_username.h"
++
++#include "api/api_share_themes.h"
++#include "base/unique_qptr.h"
++#include "base/unixtime.h"
++#include "boxes/share_box.h"
++#include "boxes/star_gift_cover_box.h"
++#include "data/data_star_gift.h"
++#include "gram/api/gram_api_nft.h"
++#include "info/profile/info_profile_values.h"
++#include "lang/lang_keys.h"
++#include "main/session/session_show.h"
++#include "main/main_session.h"
++#include "settings/settings_credits_graphics.h"
++#include "ui/boxes/collectible_info_box.h"
++#include "ui/controls/table_rows.h"
++#include "ui/controls/userpic_button.h"
++#include "ui/effects/animations.h"
++#include "ui/layers/generic_box.h"
++#include "ui/painter.h"
++#include "ui/toast/toast.h"
++#include "ui/widgets/labels.h"
++#include "ui/widgets/popup_menu.h"
++#include "ui/wrap/padding_wrap.h"
++#include "ui/wrap/table_layout.h"
++#include "ui/wrap/vertical_layout.h"
++#include "ui/basic_click_handlers.h"
++#include "ui/top_background_gradient.h"
++#include "ui/vertical_list.h"
++#include "wallet/wallet_address.h"
++#include "wallet/wallet_collectible_username_assign.h"
++#include "wallet/wallet_content.h"
++#include "wallet/wallet_session.h"
++
++#include "styles/style_chat_helpers.h"
++#include "styles/style_credits.h"
++#include "styles/style_giveaway.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_wallet.h"
++
++#include <QtGui/QClipboard>
++#include <QtGui/QGuiApplication>
++
++namespace Wallet {
++namespace {
++
++constexpr auto kSparklePeriod = crl::time(3000);
++constexpr auto kSparkleIdleLimit = 5;
++constexpr auto kSparkleShrink = 0.5;
++constexpr auto kSparkleDim = 0.7;
++constexpr auto kSparkleCount = 6;
++
++struct Sparkle {
++	QPoint center;
++	float64 size = 0.;
++	float64 opacity = 0.;
++};
++
++struct PreparedCover {
++	QImage image;
++	std::array<Sparkle, kSparkleCount> sparkles;
++	QRect sparklesRect;
++};
++
++[[nodiscard]] Data::UniqueGiftBackdrop DefaultBackdrop() {
++	auto result = Data::UniqueGiftBackdrop();
++	result.centerColor = QColor(0x58, 0xB4, 0xC8);
++	result.edgeColor = QColor(0x53, 0x8B, 0xC2);
++	result.patternColor = QColor(0x07, 0x60, 0x9B);
++	result.textColor = QColor(0xCD, 0xE8, 0xFD);
++	return result;
++}
++
++[[nodiscard]] bool OwnedByWallet(
++		not_null<Main::Session*> session,
++		const Gram::NftItem &item) {
++	if (item.realOwner.isEmpty()) {
++		return false;
++	}
++	const auto mine = session->wallet().address();
++	return mine
++		&& (item.realOwner.compare(*mine, Qt::CaseInsensitive) == 0);
++}
++
++[[nodiscard]] QString UsernameLink(const Gram::NftItem &item) {
++	return u"https://t.me/"_q + item.key;
++}
++
++void CopyUsernameLink(
++		const std::shared_ptr<Main::SessionShow> &show,
++		const QString &link) {
++	QGuiApplication::clipboard()->setText(link);
++	show->showToast({
++		.text = { tr::lng_username_copied(tr::now) },
++		.iconLottie = u"toast/voip_invite"_q,
++		.iconLottieSize = st::toastLottieIconSize,
++	});
++}
++
++[[nodiscard]] int CoverFullHeight() {
++	return st::walletUsernameCoverHeight
++		+ st::uniqueGiftActionHeight
++		+ st::uniqueGiftBottom / 2;
++}
++
++[[nodiscard]] PreparedCover PrepareCover(
++		const QString &name,
++		const Data::UniqueGiftBackdrop &backdrop,
++		int shift) {
++	const auto width = st::boxWideWidth;
++	const auto height = CoverFullHeight();
++	const auto center = st::walletUsernameNameCenter;
++	const auto nameCenter = center - shift;
++	auto result = Ui::CreateTopBgGradient(
++		QSize(width, height),
++		backdrop.centerColor,
++		backdrop.edgeColor,
++		true,
++		QPoint(0, center - height / 2));
++	auto p = QPainter(&result);
++
++	const auto &pattern = st::walletUsernamePattern;
++	pattern.fill(
++		p,
++		QRect(QPoint((width - pattern.width()) / 2, 0), pattern.size()),
++		backdrop.patternColor);
++
++	const auto available = width - 2 * st::walletUsernameNameSkip;
++	const auto min = st::walletUsernameNameMinFontSize;
++	auto font = st::walletUsernameNameFont;
++	auto textWidth = font->width(name);
++	while (textWidth > available && font->size() > min) {
++		font = style::font(font->size() - 1, font->flags(), font->family());
++		textWidth = font->width(name);
++	}
++	const auto left = (width - textWidth) / 2;
++	const auto top = nameCenter - font->height / 2;
++	const auto white = QColor(255, 255, 255);
++	p.setFont(font);
++	p.setPen(white);
++	p.drawText(left, top + font->ascent, name);
++	p.end();
++
++	const auto start = QPoint(left, nameCenter);
++	const auto end = QPoint(left + textWidth, nameCenter);
++	const auto size = float64(st::walletUsernameSparkleSize);
++	const auto sparkles = std::array<Sparkle, kSparkleCount>{ {
++		{ start + st::walletUsernameSparkleLeftBottom, size * 0.75, 0.45 },
++		{ end + st::walletUsernameSparkleRightTop, size, 0.45 },
++		{ start + st::walletUsernameSparkleLeftMiddle, size, 0.85 },
++		{ end + st::walletUsernameSparkleRightBottom, size * 5. / 6., 0.85 },
++		{ start + st::walletUsernameSparkleLeftTop, size * 0.75, 0.85 },
++		{ end + st::walletUsernameSparkleRightMiddle, size * 0.75, 0.85 },
++	} };
++	auto bounds = QRectF();
++	for (const auto &sparkle : sparkles) {
++		const auto half = sparkle.size / 2.;
++		bounds |= QRectF(
++			sparkle.center.x() - half,
++			sparkle.center.y() - half,
++			sparkle.size,
++			sparkle.size);
++	}
++	return {
++		.image = std::move(result),
++		.sparkles = sparkles,
++		.sparklesRect = bounds.toAlignedRect(),
++	};
++}
++
++[[nodiscard]] const QPainterPath &SparklePath() {
++	static const auto result = [] {
++		auto path = QPainterPath();
++		path.moveTo(0., -1.);
++		path.cubicTo(0.1, -2. / 3., 2. / 3., -0.1, 1., 0.);
++		path.cubicTo(2. / 3., 0.1, 0.1, 2. / 3., 0., 1.);
++		path.cubicTo(-0.1, 2. / 3., -2. / 3., 0.1, -1., 0.);
++		path.cubicTo(-2. / 3., -0.1, -0.1, -2. / 3., 0., -1.);
++		path.closeSubpath();
++		return path;
++	}();
++	return result;
++}
++
++void PaintSparkles(
++		QPainter &p,
++		const std::array<Sparkle, kSparkleCount> &sparkles,
++		bool animated) {
++	auto hq = PainterHighQualityEnabler(p);
++	p.setPen(Qt::NoPen);
++	p.setBrush(QColor(255, 255, 255));
++	const auto &path = SparklePath();
++	const auto fraction = animated
++		? (float64(crl::now() % kSparklePeriod) / kSparklePeriod)
++		: 0.;
++	for (auto i = 0; i != kSparkleCount; ++i) {
++		const auto &sparkle = sparkles[i];
++		const auto phase = fraction + float64(i) / kSparkleCount;
++		const auto dip = animated
++			? ((1. - std::cos(2. * M_PI * phase)) / 2.)
++			: 0.;
++		const auto scale = (sparkle.size / 2.) * (1. - kSparkleShrink * dip);
++		p.save();
++		p.translate(sparkle.center);
++		p.scale(scale, scale);
++		p.setOpacity(sparkle.opacity * (1. - kSparkleDim * dip));
++		p.drawPath(path);
++		p.restore();
++	}
++}
++
++[[nodiscard]] base::unique_qptr<Ui::RpWidget> MakeAssignedPill(
++		not_null<Ui::RpWidget*> cover,
++		not_null<PeerData*> peer,
++		QColor bg) {
++	auto result = base::make_unique_q<Ui::RpWidget>(cover.get());
++	const auto raw = result.get();
++	raw->setAttribute(Qt::WA_TransparentForMouseEvents);
++	const auto userpic = Ui::CreateChild<Ui::UserpicButton>(
++		raw,
++		peer,
++		st::walletUsernamePillUserpic,
++		Ui::PeerUserpicShape::Circle);
++	userpic->setAttribute(Qt::WA_TransparentForMouseEvents);
++	const auto label = Ui::CreateChild<Ui::FlatLabel>(
++		raw,
++		tr::lng_wallet_collectible_assigned_pill(
++			lt_name,
++			Info::Profile::NameValue(peer) | rpl::map(tr::bold),
++			tr::marked),
++		st::walletUsernamePillLabel);
++	label->setAttribute(Qt::WA_TransparentForMouseEvents);
++	label->setTextColorOverride(QColor(255, 255, 255));
++	const auto padding = st::walletUsernamePillPadding;
++	const auto left = padding.left()
++		+ userpic->width()
++		+ st::walletUsernamePillSkip;
++	const auto height = padding.top() + userpic->height() + padding.bottom();
++	label->naturalWidthValue() | rpl::on_next([=](int natural) {
++		const auto outer = st::boxWideWidth;
++		const auto width = std::min(
++			outer - 2 * st::uniqueGiftBottom,
++			left + natural + padding.right());
++		raw->setGeometry(
++			(outer - width) / 2,
++			st::walletUsernamePillTop,
++			width,
++			height);
++		userpic->moveToLeft(padding.left(), padding.top(), width);
++		label->resizeToWidth(width - left - padding.right());
++		label->moveToLeft(
++			left,
++			(height - st::walletUsernamePillLabel.style.font->height) / 2,
++			width);
++	}, raw->lifetime());
++	raw->paintRequest() | rpl::on_next([=] {
++		auto p = QPainter(raw);
++		auto hq = PainterHighQualityEnabler(p);
++		const auto radius = height / 2.;
++		p.setPen(Qt::NoPen);
++		p.setBrush(bg);
++		p.setOpacity(0.5);
++		p.drawRoundedRect(raw->rect(), radius, radius);
++	}, raw->lifetime());
++	raw->show();
++	return result;
++}
++
++} // namespace
++
++void FillCollectibleUsernameMenu(
++		not_null<Ui::PopupMenu*> menu,
++		std::shared_ptr<Main::SessionShow> show,
++		std::shared_ptr<CollectibleMedia> media,
++		const Gram::NftItem &item) {
++	const auto link = UsernameLink(item);
++	menu->addAction(tr::lng_context_copy_link(tr::now), [=] {
++		CopyUsernameLink(show, link);
++	}, &st::menuIconLink);
++	menu->addAction(tr::lng_chat_link_share(tr::now), [=] {
++		FastShareLink(show, link);
++	}, &st::menuIconShare);
++	if (OwnedByWallet(&show->session(), item)) {
++		const auto address = item.address;
++		menu->addAction(tr::lng_gift_transfer_button(tr::now), [=] {
++			ShowCollectibleTransfer(show, media, address);
++		}, &st::menuIconReplace);
++	}
++}
++
++void CollectibleUsernameBox(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<Main::SessionShow> show,
++		std::shared_ptr<CollectibleMedia> media,
++		const Gram::NftItem &item,
++		const QString &sellUrl,
++		const MTPfragment_CollectibleInfo &info) {
++	box->setStyle(st::giveawayGiftCodeBox);
++	box->setWidth(st::boxWideWidth);
++	box->setNoContentMargin(true);
++
++	const auto &data = info.data();
++	const auto backdrop = data.vbackdrop()
++		? ::Api::FromTL(data.vbackdrop()->data())
++		: DefaultBackdrop();
++	const auto owned = OwnedByWallet(&show->session(), item);
++	const auto link = UsernameLink(item);
++	const auto address = item.address;
++	const auto copy = [=] {
++		CopyUsernameLink(show, link);
++	};
++	const auto transfer = [=] {
++		ShowCollectibleTransfer(show, media, address);
++	};
++
++	const auto content = box->verticalLayout();
++	const auto width = st::boxWideWidth;
++	const auto patternHeight = st::walletUsernameCoverHeight;
++	const auto cover = content->add(object_ptr<Ui::FixedHeightWidget>(
++		content,
++		owned ? CoverFullHeight() : patternHeight));
++	struct CoverState {
++		PreparedCover prepared;
++		base::unique_qptr<Ui::RpWidget> pill;
++		Ui::Animations::Basic animation;
++		int idleTicks = 0;
++	};
++	const auto coverState = cover->lifetime().make_state<CoverState>();
++	coverState->animation.init([=] {
++		if (++coverState->idleTicks >= kSparkleIdleLimit) {
++			coverState->animation.stop();
++			return;
++		}
++		cover->update(coverState->prepared.sparklesRect);
++	});
++	cover->paintRequest() | rpl::on_next([=] {
++		auto p = QPainter(cover);
++		p.drawImage(0, 0, coverState->prepared.image);
++		const auto animated = !anim::Disabled();
++		PaintSparkles(p, coverState->prepared.sparkles, animated);
++		if (!animated) {
++			coverState->animation.stop();
++		} else {
++			coverState->idleTicks = 0;
++			if (!coverState->animation.animating()) {
++				coverState->animation.start();
++			}
++		}
++	}, cover->lifetime());
++
++	const auto name = '@' + item.key;
++	const auto title = Ui::CreateChild<Ui::FlatLabel>(cover, name);
++	title->setOpacity(0.);
++	title->setAttribute(Qt::WA_TransparentForMouseEvents);
++	const auto subtitle = Ui::CreateChild<Ui::FlatLabel>(
++		cover,
++		tr::lng_wallet_chip_username(),
++		st::uniqueGiftSubtitle);
++	subtitle->setTextColorOverride(backdrop.textColor);
++	subtitle->setAttribute(Qt::WA_TransparentForMouseEvents);
++	const auto inset = st::uniqueGiftBottom;
++	subtitle->resizeToWidth(width - 2 * inset);
++
++	const auto update = [=](PeerData *peer) {
++		const auto shift = peer ? st::walletUsernamePillShift : 0;
++		coverState->prepared = PrepareCover(name, backdrop, shift);
++		subtitle->moveToLeft(
++			inset,
++			st::walletUsernameSubtitleTop - shift,
++			width);
++		const auto nameHeight = st::walletUsernameNameFont->height;
++		title->setGeometry(
++			st::walletUsernameNameSkip,
++			st::walletUsernameNameCenter - shift - nameHeight / 2,
++			width - 2 * st::walletUsernameNameSkip,
++			nameHeight);
++		if (peer) {
++			coverState->pill = MakeAssignedPill(
++				cover,
++				peer,
++				backdrop.patternColor);
++		} else {
++			coverState->pill = nullptr;
++		}
++		cover->update();
++	};
++
++	const auto fillMenu = [=, item = item](not_null<Ui::PopupMenu*> menu) {
++		FillCollectibleUsernameMenu(menu, show, media, item);
++	};
++	::Settings::AddUniqueCloseMoreButton(box, {}, fillMenu);
++
++	Ui::AddSkip(content, st::defaultVerticalListSkip * 2);
++	const auto table = AddDetailsTableFrame(content);
++	const auto owner = qs(data.vowner_address().value_or_empty());
++	if (!owner.isEmpty()) {
++		if (ParseAddress(owner)) {
++			Ui::AddTableRow(
++				table,
++				tr::lng_gift_unique_owner(),
++				AddressValueLabel(
++					table,
++					show,
++					owner,
++					&st::walletAlternatingAddressLabel));
++		} else {
++			Ui::AddTableRow(
++				table,
++				tr::lng_gift_unique_owner(),
++				rpl::single(tr::marked(owner)));
++		}
++	}
++	Ui::AddTableRow(
++		table,
++		tr::lng_wallet_collectible_purchased(),
++		rpl::single(tr::marked(langDayOfMonthFull(
++			base::unixtime::parse(data.vpurchase_date().v).date()))));
++	Ui::AddTableRow(
++		table,
++		tr::lng_wallet_collectible_bought_for(),
++		rpl::single(Ui::FormatCollectiblePrice({
++			.cryptoAmount = data.vcrypto_amount().v,
++			.amount = data.vamount().v,
++			.cryptoCurrency = qs(data.vcrypto_currency()),
++			.currency = qs(data.vcurrency()),
++		})));
++	Ui::AddSkip(content);
++
++	auto actions = std::vector<Ui::UniqueGiftCoverAction>();
++	if (owned) {
++		auto assignment = AddUsernameAssignedLine(
++			box,
++			show,
++			item.key,
++			data,
++			backdrop);
++		std::move(assignment.peer) | rpl::on_next(update, cover->lifetime());
++		actions.push_back({
++			.text = tr::lng_gift_transfer_button(),
++			.icon = rpl::single(&st::menuIconReplace),
++			.callback = transfer,
++		});
++		actions.push_back({
++			.text = tr::lng_wallet_collectible_assign(),
++			.icon = rpl::single(&st::walletUsernameAssignIcon),
++			.callback = std::move(assignment.open),
++		});
++		actions.push_back({
++			.text = tr::lng_gift_transfer_sell(),
++			.icon = rpl::single(&st::menuIconTagSell),
++			.callback = [url = sellUrl] { UrlClickHandler::Open(url); },
++		});
++	} else {
++		update(nullptr);
++	}
++	const auto row = Ui::CreateUniqueGiftCoverActions(
++		cover,
++		std::move(actions),
++		[color = backdrop.patternColor] { return color; },
++		[color = backdrop.textColor] { return color; });
++	if (row) {
++		row->resizeToWidth(width);
++		row->moveToLeft(0, patternHeight - st::uniqueAttributeTop, width);
++	}
++
++	box->addButton(tr::lng_collectible_username_copy(), copy);
++}
++
++void CollectibleUsernameInfoBox(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<Main::SessionShow> show,
++		const QString &username,
++		const MTPfragment_CollectibleInfo &info) {
++	CollectibleUsernameBox(
++		box,
++		std::move(show),
++		nullptr,
++		Gram::NftItem{
++			.key = username,
++			.kind = Gram::NftKind::TelegramUsername,
++		},
++		QString(),
++		info);
++}
++
++} // namespace Wallet
+diff --git a/Telegram/SourceFiles/wallet/wallet_collectible_username.h b/Telegram/SourceFiles/wallet/wallet_collectible_username.h
+@@ -0,0 +1,47 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++namespace Gram {
++struct NftItem;
++} // namespace Gram
++
++namespace Main {
++class SessionShow;
++} // namespace Main
++
++namespace Ui {
++class GenericBox;
++class PopupMenu;
++} // namespace Ui
++
++namespace Wallet {
++
++class CollectibleMedia;
++
++void CollectibleUsernameBox(
++	not_null<Ui::GenericBox*> box,
++	std::shared_ptr<Main::SessionShow> show,
++	std::shared_ptr<CollectibleMedia> media,
++	const Gram::NftItem &item,
++	const QString &sellUrl,
++	const MTPfragment_CollectibleInfo &info);
++
++void CollectibleUsernameInfoBox(
++	not_null<Ui::GenericBox*> box,
++	std::shared_ptr<Main::SessionShow> show,
++	const QString &username,
++	const MTPfragment_CollectibleInfo &info);
++
++void FillCollectibleUsernameMenu(
++	not_null<Ui::PopupMenu*> menu,
++	std::shared_ptr<Main::SessionShow> show,
++	std::shared_ptr<CollectibleMedia> media,
++	const Gram::NftItem &item);
++
++} // namespace Wallet
+diff --git a/Telegram/SourceFiles/wallet/wallet_collectible_username_assign.cpp b/Telegram/SourceFiles/wallet/wallet_collectible_username_assign.cpp
+@@ -0,0 +1,709 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "wallet/wallet_collectible_username_assign.h"
++
++#include "api/api_user_names.h"
++#include "apiwrap.h"
++#include "boxes/filters/edit_filter_links.h"
++#include "boxes/peer_list_box.h"
++#include "boxes/peers/edit_peer_usernames_list.h"
++#include "boxes/transfer_gift_box.h"
++#include "data/data_channel.h"
++#include "data/data_peer_values.h"
++#include "data/data_session.h"
++#include "data/data_star_gift.h"
++#include "data/data_user.h"
++#include "info/profile/info_profile_values.h"
++#include "lang/lang_hardcoded.h"
++#include "lang/lang_keys.h"
++#include "main/session/session_show.h"
++#include "main/main_session.h"
++#include "mtproto/mtproto_response.h"
++#include "ui/boxes/confirm_box.h"
++#include "ui/controls/userpic_button.h"
++#include "ui/layers/generic_box.h"
++#include "ui/text/text_utilities.h"
++#include "ui/widgets/labels.h"
++#include "wallet/wallet_row_address_chips.h"
++#include "wallet/wallet_session.h"
++
++#include "styles/style_boxes.h"
++#include "styles/style_chat.h"
++#include "styles/style_credits.h"
++#include "styles/style_giveaway.h"
++#include "styles/style_layers.h"
++#include "styles/style_premium.h"
++#include "styles/style_wallet.h"
++
++namespace Wallet {
++namespace {
++
++struct State {
++	std::shared_ptr<Main::SessionShow> show;
++	QString username;
++	Data::UniqueGiftBackdrop backdrop;
++	bool botAllowed = false;
++	bool wallet = false;
++
++	std::vector<not_null<ChannelData*>> channels;
++	std::vector<not_null<ChannelData*>> groups;
++	std::vector<not_null<ChannelData*>> located;
++	std::vector<not_null<UserData*>> bots;
++	rpl::variable<PeerData*> holder;
++
++	std::optional<MTP::Error> error;
++	int loading = 0;
++	bool ready = false;
++	bool failed = false;
++	bool openPending = false;
++	bool submitting = false;
++};
++
++class WalletRow final : public PeerListRow {
++public:
++	explicit WalletRow(const QString &address);
++
++	void setCurrent(bool current);
++
++	QString generateName() override;
++	QString generateShortName() override;
++	PaintRoundImageCallback generatePaintUserpicCallback(
++		bool forceRound) override;
++	void paintStatusText(
++		QPainter &p,
++		const style::PeerListItem &st,
++		int x,
++		int y,
++		int availableWidth,
++		int outerWidth,
++		bool selected) override;
++
++private:
++	const std::optional<AddressChips> _chips;
++	bool _current = false;
++
++};
++
++class TargetsController final : public PeerListController {
++public:
++	TargetsController(
++		std::shared_ptr<State> state,
++		Fn<void(PeerData*)> choose);
++
++	Main::Session &session() const override;
++	void prepare() override;
++	void rowClicked(not_null<PeerListRow*> row) override;
++
++private:
++	[[nodiscard]] bool listed(not_null<PeerListRow*> row) const;
++	void refreshStatus(not_null<PeerListRow*> row, PeerData *holder);
++
++	const std::shared_ptr<State> _state;
++	const not_null<Main::Session*> _session;
++	const Fn<void(PeerData*)> _choose;
++
++};
++
++WalletRow::WalletRow(const QString &address)
++: PeerListRow(Data::FakePeerIdForJustName(u"my-wallet"_q).value)
++, _chips(AddressChips::FromAddress(address)) {
++	setCustomStatus(tr::lng_wallet_collectible_assign_current(tr::now), true);
++}
++
++void WalletRow::setCurrent(bool current) {
++	_current = current;
++}
++
++QString WalletRow::generateName() {
++	return tr::lng_wallet_collectible_assign_wallet(tr::now);
++}
++
++QString WalletRow::generateShortName() {
++	return generateName();
++}
++
++PaintRoundImageCallback WalletRow::generatePaintUserpicCallback(
++		bool forceRound) {
++	return [](QPainter &p, int x, int y, int outerWidth, int size) {
++		PaintGiftMoveUserpic(
++			p,
++			x,
++			y,
++			outerWidth,
++			size,
++			st::giftMoveToWalletUserpic);
++	};
++}
++
++void WalletRow::paintStatusText(
++		QPainter &p,
++		const style::PeerListItem &st,
++		int x,
++		int y,
++		int availableWidth,
++		int outerWidth,
++		bool selected) {
++	if (_current) {
++		PeerListRow::paintStatusText(
++			p,
++			st,
++			x,
++			y,
++			availableWidth,
++			outerWidth,
++			selected);
++	} else if (_chips) {
++		const auto height = st::walletRowTitleLabel.style.font->height;
++		const auto top = y + (st::contactsStatusFont->height - height) / 2;
++		_chips->paint(
++			p,
++			style::rtlrect(x, top, availableWidth, height, outerWidth));
++	}
++}
++
++TargetsController::TargetsController(
++	std::shared_ptr<State> state,
++	Fn<void(PeerData*)> choose)
++: _state(std::move(state))
++, _session(&_state->show->session())
++, _choose(std::move(choose)) {
++}
++
++Main::Session &TargetsController::session() const {
++	return *_session;
++}
++
++void TargetsController::prepare() {
++	delegate()->peerListAppendRow(
++		std::make_unique<PeerListRow>(_session->user()));
++	delegate()->peerListAppendRow(
++		std::make_unique<WalletRow>(_session->wallet().addressFriendly()));
++	const auto append = [&](const auto &list, const QString &section) {
++		for (const auto &peer : list) {
++			auto row = std::make_unique<PeerListRow>(peer);
++			row->setSection(section);
++			delegate()->peerListAppendRow(std::move(row));
++		}
++	};
++	append(_state->channels, tr::lng_filters_type_channels(tr::now));
++	append(_state->groups, tr::lng_filters_type_groups(tr::now));
++	append(_state->bots, tr::lng_filters_type_bots(tr::now));
++	delegate()->peerListSetShowSectionHeaders(true);
++	delegate()->peerListRefreshRows();
++
++	_state->holder.value(
++	) | rpl::on_next([=](PeerData *holder) {
++		auto removed = false;
++		for (auto i = delegate()->peerListFullRowsCount(); i != 0;) {
++			const auto row = delegate()->peerListRowAt(--i);
++			if (listed(row)) {
++				refreshStatus(row, holder);
++				delegate()->peerListUpdateRow(row);
++			} else {
++				delegate()->peerListRemoveRow(row);
++				removed = true;
++			}
++		}
++		if (removed) {
++			delegate()->peerListRefreshRows();
++		}
++	}, lifetime());
++}
++
++bool TargetsController::listed(not_null<PeerListRow*> row) const {
++	const auto channel = row->special()
++		? nullptr
++		: row->peer()->asChannel();
++	return !channel
++		|| ranges::contains(_state->channels, not_null(channel))
++		|| ranges::contains(_state->groups, not_null(channel));
++}
++
++void TargetsController::refreshStatus(
++		not_null<PeerListRow*> row,
++		PeerData *holder) {
++	if (row->special()) {
++		static_cast<WalletRow*>(row.get())->setCurrent(_state->wallet);
++		return;
++	}
++	const auto peer = row->peer();
++	const auto user = peer->asUser();
++	const auto current = (peer.get() == holder);
++	const auto status = current
++		? tr::lng_wallet_collectible_assign_current(tr::now)
++		: peer->isSelf()
++		? tr::lng_group_call_join_as_personal(tr::now)
++		: user
++		? Data::BotStatusText(user)
++		: FilterChatStatusText(peer);
++	if (status.isEmpty()) {
++		row->clearCustomStatus();
++	} else {
++		row->setCustomStatus(status, current);
++	}
++}
++
++void TargetsController::rowClicked(not_null<PeerListRow*> row) {
++	_choose(row->special() ? nullptr : row->peer().get());
++}
++
++[[nodiscard]] bool SameUsername(const QString &a, const QString &b) {
++	return (a.compare(b, Qt::CaseInsensitive) == 0);
++}
++
++[[nodiscard]] bool ContainsUsername(
++		const std::vector<QString> &list,
++		const QString &username) {
++	return ranges::any_of(list, [&](const QString &name) {
++		return SameUsername(name, username);
++	});
++}
++
++[[nodiscard]] bool CanActivate(not_null<PeerData*> peer) {
++	const auto user = peer->asUser();
++	return !user
++		|| user->isSelf()
++		|| (user->botInfo && user->botInfo->canEditInformation);
++}
++
++void RemoveUsername(not_null<PeerData*> peer, const QString &username) {
++	const auto &list = peer->usernames();
++	if (!ContainsUsername(list, username)) {
++		return;
++	}
++	auto updated = Data::Usernames();
++	updated.reserve(list.size());
++	for (const auto &name : list) {
++		if (!SameUsername(name, username)) {
++			updated.push_back({
++				.username = name,
++				.active = true,
++				.editable = peer->isUsernameEditable(name),
++			});
++		}
++	}
++	if (const auto user = peer->asUser()) {
++		user->setUsernames(updated);
++	} else if (const auto channel = peer->asChannel()) {
++		channel->setUsernames(updated);
++		if (channel->username().isEmpty()) {
++			channel->removeFlags(ChannelDataFlag::Username);
++		}
++	}
++}
++
++void Release(const std::weak_ptr<State> &weak) {
++	if (const auto strong = weak.lock()) {
++		strong->submitting = false;
++	}
++}
++
++void ShowAssignError(
++		const std::shared_ptr<Main::SessionShow> &show,
++		PeerData *to,
++		const MTP::Error &error) {
++	if (MTP::IgnoreError(error)) {
++		return;
++	}
++	using Error = ::Api::Usernames::Error;
++	if (to && error.type() == u"USERNAMES_ACTIVE_TOO_MUCH"_q) {
++		ShowUsernameToggleError(show, Error::TooMuch);
++	} else if (to && MTP::IsFloodError(error)) {
++		ShowUsernameToggleError(show, Error::Flood);
++	} else {
++		MTP::ShowErrorFallback(show, error);
++	}
++}
++
++void Submit(
++		const std::shared_ptr<State> &state,
++		PeerData *from,
++		PeerData *to) {
++	if (state->submitting || (to && !CanActivate(to))) {
++		return;
++	}
++	state->submitting = true;
++	const auto show = state->show;
++	const auto username = state->username;
++	const auto weak = std::weak_ptr<State>(state);
++	using Flag = MTPfragment_AssignUsername::Flag;
++	show->session().api().request(MTPfragment_AssignUsername(
++		MTP_flags(to ? Flag::f_peer : Flag()),
++		to ? to->input() : MTP_inputPeerEmpty(),
++		MTP_string(username)
++	)).done([=](const MTPfragment_AssignUsernameResult &result) {
++		if (result.type() != mtpc_fragment_assignUsernameResultAssigned) {
++			Release(weak);
++			show->showToast(Lang::Hard::ServerError());
++			return;
++		}
++		if (from) {
++			RemoveUsername(from, username);
++			from->session().api().reloadFullPeer(from);
++		}
++		if (const auto strong = weak.lock()) {
++			if (const auto channel = from ? from->asChannel() : nullptr) {
++				if (!channel->isPublic()
++					&& !ranges::contains(strong->located, not_null(channel))) {
++					auto &list = channel->isMegagroup()
++						? strong->groups
++						: strong->channels;
++					list.erase(
++						ranges::remove(list, not_null(channel)),
++						end(list));
++				}
++			}
++			strong->holder = to;
++		}
++		if (to && !ContainsUsername(to->usernames(), username)) {
++			to->session().api().reloadFullPeer(to);
++		}
++		Release(weak);
++	}).fail([=](const MTP::Error &error) {
++		Release(weak);
++		ShowAssignError(show, to, error);
++	}).handleAllErrors().send();
++}
++
++[[nodiscard]] rpl::producer<QString> TargetName(PeerData *peer) {
++	if (peer) {
++		return Info::Profile::NameValue(peer);
++	}
++	return tr::lng_wallet_collectible_assign_wallet();
++}
++
++[[nodiscard]] rpl::producer<TextWithEntities> ReassignText(
++		const QString &username,
++		PeerData *from,
++		bool wallet,
++		PeerData *to) {
++	const auto name = tr::bold('@' + username);
++	auto used = from
++		? (wallet
++			? tr::lng_wallet_collectible_reassign_both
++			: tr::lng_wallet_collectible_reassign_peer)(
++				lt_username,
++				rpl::single(name),
++				lt_name,
++				rpl::single(tr::bold(from->name())),
++				tr::marked)
++		: (wallet
++			? tr::lng_wallet_collectible_reassign_wallet
++			: tr::lng_wallet_collectible_reassign_none)(
++				lt_username,
++				rpl::single(name),
++				tr::marked);
++	auto question = (wallet
++		? tr::lng_wallet_collectible_reassign_keep_wallet
++		: tr::lng_wallet_collectible_reassign_move)(
++			lt_name,
++			TargetName(to) | rpl::map(tr::bold),
++			tr::marked);
++	return rpl::combine(
++		std::move(used),
++		std::move(question)
++	) | rpl::map([](TextWithEntities first, const TextWithEntities &second) {
++		return first.append(u"\n\n"_q).append(second);
++	});
++}
++
++[[nodiscard]] object_ptr<Ui::RpWidget> CreateReassignPictures(
++		not_null<Ui::RpWidget*> parent,
++		const Data::UniqueGiftBackdrop &backdrop,
++		PeerData *to) {
++	const auto &button = st::boostReplaceUserpic;
++	const auto size = button.size.width();
++	const auto skip = st::boostReplaceUserpicsSkip;
++	auto result = object_ptr<Ui::FixedHeightWidget>(
++		parent,
++		button.size.height());
++	const auto raw = result.data();
++	const auto left = [=] {
++		return (raw->width() - 2 * size - skip) / 2;
++	};
++	if (to) {
++		const auto userpic = Ui::CreateChild<Ui::UserpicButton>(
++			raw,
++			to,
++			button);
++		userpic->setAttribute(Qt::WA_TransparentForMouseEvents);
++		raw->widthValue() | rpl::on_next([=] {
++			userpic->moveToLeft(left() + size + skip, 0);
++		}, userpic->lifetime());
++	}
++	const auto top = backdrop.centerColor;
++	const auto bottom = backdrop.edgeColor;
++	raw->paintRequest() | rpl::on_next([=] {
++		auto p = QPainter(raw);
++		const auto outer = raw->width();
++		const auto x = left();
++		PaintGiftMoveUserpic(
++			p,
++			x,
++			0,
++			outer,
++			size,
++			st::walletUsernameAssignAt,
++			top,
++			bottom);
++
++		const auto arrow = st::boostReplaceArrow.size();
++		st::boostReplaceArrow.paint(
++			p,
++			x + size + (skip - arrow.width()) / 2,
++			(size - arrow.height()) / 2,
++			outer);
++		if (!to) {
++			PaintGiftMoveUserpic(
++				p,
++				x + size + skip,
++				0,
++				outer,
++				size,
++				st::giftMoveToWalletUserpic);
++		}
++	}, raw->lifetime());
++	return result;
++}
++
++void ReassignBox(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<State> state,
++		PeerData *from,
++		PeerData *to) {
++	box->addRow(
++		CreateReassignPictures(box, state->backdrop, to),
++		st::boxRowPadding + st::boostReplaceUserpicsPadding);
++	box->addRow(object_ptr<Ui::FlatLabel>(
++		box,
++		tr::lng_wallet_collectible_reassign_title(),
++		st::boxTitle));
++	box->addSkip(st::defaultVerticalListSkip);
++	const auto &padding = st::boxPadding;
++	Ui::ConfirmBox(box, {
++		.text = ReassignText(state->username, from, state->wallet, to),
++		.confirmed = [=](Fn<void()> close) {
++			Submit(state, from, to);
++			close();
++		},
++		.confirmText = tr::lng_wallet_collectible_reassign_proceed(),
++		.labelPadding = QMargins(
++			padding.left(),
++			0,
++			padding.right(),
++			padding.bottom()),
++	});
++}
++
++void ChooseTarget(const std::shared_ptr<State> &state, PeerData *target) {
++	const auto from = state->holder.current();
++	const auto current = target ? (target == from) : state->wallet;
++	if (!state->submitting && !current) {
++		state->show->showBox(Box(ReassignBox, state, from, target));
++	}
++}
++
++void TargetsBox(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<State> state) {
++	box->setStyle(st::giveawayGiftCodeBox);
++	box->setWidth(st::boxWideWidth);
++	box->setMaxHeight(st::boxMaxListHeight);
++	box->setTitle(tr::lng_wallet_collectible_assign_title());
++
++	auto &lifetime = box->lifetime();
++	const auto delegate = lifetime.make_state<
++		PeerListContentDelegateSimple
++	>();
++	const auto controller = lifetime.make_state<TargetsController>(
++		state,
++		[=](PeerData *target) { ChooseTarget(state, target); });
++	const auto content = box->addRow(
++		object_ptr<PeerListContent>(box, controller),
++		style::margins());
++	delegate->setContent(content);
++	controller->setDelegate(delegate);
++	box->addButton(tr::lng_close(), [=] {
++		box->closeBox();
++	});
++}
++
++void ShowTargetsBox(const std::shared_ptr<State> &state) {
++	state->show->showBox(Box(TargetsBox, state));
++}
++
++void ApplyChannelList(
++		const std::shared_ptr<State> &state,
++		const MTPVector<MTPChat> &chats) {
++	const auto session = &state->show->session();
++	for (const auto &chat : chats.v) {
++		if (chat.type() != mtpc_channel) {
++			continue;
++		}
++		const auto &data = chat.c_channel();
++		const auto channel = session->data().processChat(chat)->asChannel();
++		if (channel->isMegagroup()) {
++			state->groups.push_back(channel);
++		} else {
++			state->channels.push_back(channel);
++		}
++		if (data.is_has_geo()) {
++			state->located.push_back(channel);
++		}
++	}
++}
++
++void ApplyChannels(
++		const std::shared_ptr<State> &state,
++		const MTPmessages_Chats &result) {
++	result.match([&](const MTPDmessages_chats &data) {
++		ApplyChannelList(state, data.vchats());
++	}, [&](const MTPDmessages_chatsSlice &data) {
++		if (data.vcount().v > data.vchats().v.size()) {
++			state->failed = true;
++		} else {
++			ApplyChannelList(state, data.vchats());
++		}
++	});
++}
++
++void ApplyBots(
++		const std::shared_ptr<State> &state,
++		const MTPVector<MTPUser> &result) {
++	const auto session = &state->show->session();
++	for (const auto &user : result.v) {
++		if (user.type() != mtpc_user) {
++			continue;
++		}
++		const auto bot = session->data().processUser(user);
++		if (bot->botInfo && bot->botInfo->canEditInformation) {
++			state->bots.push_back(bot);
++		}
++	}
++}
++
++void FinishLoad(const std::shared_ptr<State> &state) {
++	if (--state->loading > 0) {
++		return;
++	}
++	const auto open = base::take(state->openPending);
++	if (!state->failed) {
++		state->ready = true;
++		if (open) {
++			ShowTargetsBox(state);
++		}
++	} else if (open && state->error) {
++		MTP::ShowErrorFallback(state->show, *state->error);
++	} else if (open) {
++		state->show->showToast(Lang::Hard::ServerError());
++	}
++}
++
++void Load(
++		not_null<Ui::GenericBox*> box,
++		const std::shared_ptr<State> &state) {
++	if (state->loading) {
++		return;
++	}
++	state->loading = state->botAllowed ? 2 : 1;
++	state->failed = false;
++	state->error = std::nullopt;
++	state->channels.clear();
++	state->groups.clear();
++	state->located.clear();
++	state->bots.clear();
++
++	const auto fail = crl::guard(box, [=](const MTP::Error &error) {
++		state->failed = true;
++		if (!state->error) {
++			state->error = error;
++		}
++		FinishLoad(state);
++	});
++	auto &api = state->show->session().api();
++	api.request(MTPchannels_GetAdminedPublicChannels(
++		MTP_flags(0)
++	)).done(crl::guard(box, [=](const MTPmessages_Chats &result) {
++		ApplyChannels(state, result);
++		FinishLoad(state);
++	})).fail(fail).send();
++	if (state->botAllowed) {
++		api.request(MTPbots_GetAdminedBots(
++		)).done(crl::guard(box, [=](const MTPVector<MTPUser> &result) {
++			ApplyBots(state, result);
++			FinishLoad(state);
++		})).fail(fail).send();
++	}
++}
++
++} // namespace
++
++UsernameAssignment AddUsernameAssignedLine(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<Main::SessionShow> show,
++		const QString &username,
++		const MTPDfragment_collectibleInfo &data,
++		const Data::UniqueGiftBackdrop &backdrop) {
++	const auto state = std::make_shared<State>(State{
++		.show = std::move(show),
++		.username = username,
++		.backdrop = backdrop,
++		.botAllowed = data.is_bot_allowed(),
++		.wallet = data.is_is_assigned_to_my_wallet(),
++	});
++	if (const auto assigned = data.vassigned_to()) {
++		const auto owner = &state->show->session().data();
++		owner->processUsers(data.vusers());
++		owner->processChats(data.vchats());
++		const auto peer = owner->peer(peerFromMTP(*assigned));
++		if (peer->isMinimalLoaded()) {
++			state->holder = peer.get();
++		}
++	}
++	Load(box, state);
++	const auto open = [=] {
++		if (state->ready) {
++			ShowTargetsBox(state);
++		} else {
++			state->openPending = true;
++			Load(box, state);
++		}
++	};
++
++	if (state->wallet) {
++		auto text = state->holder.value(
++		) | rpl::map([](PeerData *peer) {
++			auto holder = tr::lng_wallet_collectible_assign_wallet(
++			) | rpl::map([](const QString &name) {
++				return tr::link(tr::marked(name).append(' ').append(
++					Ui::Text::IconEmoji(&st::textMoreIconEmoji)));
++			});
++			return (peer
++				? tr::lng_wallet_collectible_also_assigned_to
++				: tr::lng_wallet_collectible_assigned_to)(
++					lt_holder,
++					std::move(holder),
++					tr::marked);
++		}) | rpl::flatten_latest();
++		const auto line = box->addRow(
++			object_ptr<Ui::FlatLabel>(
++				box,
++				std::move(text),
++				st::creditsBoxAboutDivider),
++			(st::boxRowPadding
++				+ QMargins(0, 0, 0, st::defaultVerticalListSkip)),
++			style::al_top);
++		line->setClickHandlerFilter([=](const auto &...) {
++			open();
++			return false;
++		});
++	}
++	return { .open = open, .peer = state->holder.value() };
++}
++
++} // namespace Wallet
+diff --git a/Telegram/SourceFiles/wallet/wallet_collectible_username_assign.h b/Telegram/SourceFiles/wallet/wallet_collectible_username_assign.h
+@@ -0,0 +1,38 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++class PeerData;
++
++namespace Data {
++struct UniqueGiftBackdrop;
++} // namespace Data
++
++namespace Main {
++class SessionShow;
++} // namespace Main
++
++namespace Ui {
++class GenericBox;
++} // namespace Ui
++
++namespace Wallet {
++
++struct UsernameAssignment {
++	Fn<void()> open;
++	rpl::producer<PeerData*> peer;
++};
++
++[[nodiscard]] UsernameAssignment AddUsernameAssignedLine(
++	not_null<Ui::GenericBox*> box,
++	std::shared_ptr<Main::SessionShow> show,
++	const QString &username,
++	const MTPDfragment_collectibleInfo &data,
++	const Data::UniqueGiftBackdrop &backdrop);
++
++} // namespace Wallet
+diff --git a/Telegram/SourceFiles/wallet/wallet_collectibles.cpp b/Telegram/SourceFiles/wallet/wallet_collectibles.cpp
+@@ -51,0 +52,1 @@
++#include "wallet/wallet_collectible_username.h"
+@@ -133,0 +135,1 @@
++	void contextMenuEvent(QContextMenuEvent *e) override;
+@@ -191,0 +194,1 @@
++	void showUsername(const QString &address, const QString &key);
+@@ -205,1 +208,2 @@
+-	void showCardMenu(const QString &address, QPoint point);
++	void showSquareMenu(int index, QPoint point);
++	void fillCardMenu(int index);
+@@ -291,0 +296,2 @@
++	QString _usernameKey;
++	mtpRequestId _usernameRequestId = 0;
+@@ -388,0 +395,5 @@
++[[nodiscard]] bool IsUsername(const Gram::NftItem &item) {
++	return (item.kind == Gram::NftKind::TelegramUsername)
++		&& !item.key.isEmpty();
++}
++
+@@ -408,10 +419,4 @@
+-	if (!item.key.isEmpty()) {
+-		if (item.kind == Gram::NftKind::TelegramUsername) {
+-			return tr::lng_wallet_collectible_username_about(
+-				lt_username,
+-				rpl::single('@' + item.key));
+-		} else if (item.kind == Gram::NftKind::TelegramNumber) {
+-			return tr::lng_wallet_collectible_number_about(
+-				lt_number,
+-				rpl::single(Ui::FormatPhone(item.key)));
+-		}
++	if (!item.key.isEmpty() && item.kind == Gram::NftKind::TelegramNumber) {
++		return tr::lng_wallet_collectible_number_about(
++			lt_number,
++			rpl::single(Ui::FormatPhone(item.key)));
+@@ -926,0 +932,9 @@
++void CollectiblesGrid::contextMenuEvent(QContextMenuEvent *e) {
++	if (e->reason() != QContextMenuEvent::Mouse) {
++		RpWidget::contextMenuEvent(e);
++		return;
++	}
++	const auto global = e->globalPos();
++	showSquareMenu(squareAt(mapFromGlobal(global)), global);
++}
++
+@@ -1044,1 +1058,1 @@
+-		showCardMenu(address, global);
++		showSquareMenu(indexOf(address), global);
+@@ -1603,10 +1617,13 @@
+-	if (index >= 0) {
+-		const auto record = _records[index];
+-		const auto weak = base::make_weak(this);
+-		const auto extra = [=](not_null<Ui::GenericBox*> box) {
+-			const auto strong = weak.get();
+-			return strong
+-				? strong->coverActions(box, address)
+-				: std::vector<Ui::UniqueGiftCoverAction>();
+-		};
+-		Activate(_show, _media, record, extra);
++	if (index < 0) {
++		return;
++	}
++	const auto record = _records[index];
++	const auto username = IsUsername(record);
++	if (username && _usernameKey == record.key) {
++		return;
++	}
++	_usernameKey = QString();
++	_show->session().api().request(base::take(_usernameRequestId)).cancel();
++	if (username) {
++		showUsername(address, record.key);
++		return;
+@@ -1613,0 +1631,41 @@
++	const auto weak = base::make_weak(this);
++	const auto extra = [=](not_null<Ui::GenericBox*> box) {
++		const auto strong = weak.get();
++		return strong
++			? strong->coverActions(box, address)
++			: std::vector<Ui::UniqueGiftCoverAction>();
++	};
++	Activate(_show, _media, record, extra);
++}
++
++void CollectiblesGrid::showUsername(
++		const QString &address,
++		const QString &key) {
++	_usernameKey = key;
++	_usernameRequestId = _show->session().api().request(
++		MTPfragment_GetCollectibleInfo(
++			MTP_inputCollectibleUsername(MTP_string(key)))
++	).done(crl::guard(this, [=](const MTPfragment_CollectibleInfo &result) {
++		_usernameRequestId = 0;
++		_usernameKey = QString();
++		const auto index = indexOf(address);
++		if (index < 0) {
++			return;
++		}
++		const auto &record = _records[index];
++		if (record.kind != Gram::NftKind::TelegramUsername
++			|| record.key != key) {
++			return;
++		}
++		_show->showBox(Box(
++			CollectibleUsernameBox,
++			_show,
++			_media,
++			record,
++			CollectibleFragmentUrl(record),
++			result));
++	})).fail(crl::guard(this, [=](const MTP::Error &error) {
++		_usernameRequestId = 0;
++		_usernameKey = QString();
++		MTP::ShowErrorFallback(_show, error);
++	})).handleAllErrors().send();
+@@ -1782,2 +1840,1 @@
+-void CollectiblesGrid::showCardMenu(const QString &address, QPoint point) {
+-	const auto index = indexOf(address);
++void CollectiblesGrid::showSquareMenu(int index, QPoint point) {
+@@ -1786,2 +1842,0 @@
+-		|| !_records[index].gift
+-		|| _leaving == address
+@@ -1791,0 +1847,17 @@
++	const auto &record = _records[index];
++	if (_leaving == record.address
++		|| (!record.gift && !IsUsername(record))) {
++		return;
++	}
++	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
++	if (record.gift) {
++		fillCardMenu(index);
++	} else {
++		FillCollectibleUsernameMenu(_menu.get(), _show, _media, record);
++	}
++	const auto scope = WindowPaletteScope(_menu.get());
++	_menu->popup(point);
++}
++
++void CollectiblesGrid::fillCardMenu(int index) {
++	const auto address = _records[index].address;
+@@ -1799,1 +1870,0 @@
+-	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+@@ -1814,2 +1884,0 @@
+-	const auto scope = WindowPaletteScope(_menu.get());
+-	_menu->popup(point);
+@@ -2231,1 +2300,1 @@
+-		showCardMenu(address, point);
++		showSquareMenu(indexOf(address), point);
+@@ -2242,5 +2311,1 @@
+-		const auto global = context->globalPos();
+-		const auto index = squareAt(mapFromGlobal(global));
+-		if (index >= 0) {
+-			showCardMenu(_records[index].address, global);
+-		}
++		contextMenuEvent(context);
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_session.cpp b/Telegram/SourceFiles/wallet/wallet_session.cpp
+@@ -2033,0 +2034,6 @@
++				if (mapped->kind == Gram::NftKind::TelegramUsername) {
++					const auto owner = qs(item.data().vowner_address());
++					mapped->realOwner = owner.isEmpty()
++						? session->wallet().address().value_or(QString())
++						: CanonicalAddress(owner);
++				}
+
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -181,0 +182,1 @@
++			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
+
+diff --git a/Telegram/SourceFiles/window/window_session_controller.cpp b/Telegram/SourceFiles/window/window_session_controller.cpp
+@@ -131,0 +132,1 @@
++#include "wallet/wallet_collectible_username.h"
+@@ -226,3 +226,0 @@
+-		.copyText = (entity.startsWith('+')
+-			? QString()
+-			: owner->session().createInternalLinkFull(entity)),
+@@ -1085,0 +1084,2 @@
++	const auto phone = (Ui::DetectCollectibleType(entity)
++		== Ui::CollectibleType::Phone);
+@@ -1087,1 +1087,1 @@
+-		((Ui::DetectCollectibleType(entity) == Ui::CollectibleType::Phone)
++		(phone
+@@ -1093,3 +1093,12 @@
+-		uiShow()->show(Box(
+-			Ui::CollectibleInfoBox,
+-			Parse(entity, _session->data().peer(ownerId), result)));
++		const auto show = uiShow();
++		if (phone) {
++			show->show(Box(
++				Ui::CollectibleInfoBox,
++				Parse(entity, _session->data().peer(ownerId), result)));
++		} else {
++			show->show(Box(
++				Wallet::CollectibleUsernameInfoBox,
++				show,
++				entity,
++				result));
++		}
+

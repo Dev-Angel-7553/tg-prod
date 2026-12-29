@@ -1,0 +1,1926 @@
+diff --git a/Telegram/SourceFiles/boxes/star_gift_craft_box.cpp b/Telegram/SourceFiles/boxes/star_gift_craft_box.cpp
+@@ -20,0 +21,1 @@
++#include "boxes/star_gift_onchain_sale_box.h"
+@@ -22,0 +24,2 @@
++#include "boxes/transfer_gift_box.h"
++#include "chat_helpers/compose/compose_show.h"
+@@ -29,0 +33,1 @@
++#include "info/channel_statistics/boosts/giveaway/boost_badge.h"
+@@ -37,0 +42,1 @@
++#include "ui/controls/ton_common.h"
+@@ -49,0 +55,6 @@
++#include "wallet/wallet_address.h"
++#include "wallet/wallet_collectible_media.h"
++#include "wallet/wallet_collectible_record.h"
++#include "wallet/wallet_content.h"
++#include "wallet/wallet_session.h"
++#include "window/window_controller.h"
+@@ -57,0 +69,1 @@
++#include "styles/style_settings.h"
+@@ -115,0 +128,1 @@
++	PrepareWalletCraftDeposit prepare;
+@@ -116,0 +130,1 @@
++	bool walletOrigin = false;
+@@ -123,0 +138,3 @@
++	[[nodiscard]] bool needsDeposit() const {
++		return prepare != nullptr;
++	}
+@@ -133,1 +150,3 @@
+-			&& (a.purchasing() == b.purchasing());
++			&& (a.purchasing() == b.purchasing())
++			&& ((a.prepare != nullptr) == (b.prepare != nullptr))
++			&& (a.walletOrigin == b.walletOrigin);
+@@ -140,0 +160,4 @@
++[[nodiscard]] bool HasWalletOrigin(const std::vector<GiftForCraft> &gifts) {
++	return ranges::any_of(gifts, &GiftForCraft::walletOrigin);
++}
++
+@@ -483,1 +506,1 @@
+-		const auto &second = state->entries[1].gift.unique;
++		const auto &second = state->entries[1].gift;
+@@ -485,2 +508,3 @@
+-			&& !second->giftAddress.isEmpty()
+-			&& !session->appConfig().craftMintedFirstSource();
++			&& (second.prepare
++				|| (!second.unique->giftAddress.isEmpty()
++					&& !session->appConfig().craftMintedFirstSource()));
+@@ -643,0 +668,169 @@
++struct CraftListChoices {
++	GiftsDescriptor gifts;
++	base::flat_map<QString, QString> wallet;
++};
++
++[[nodiscard]] bool OtherOwnerAddress(
++		const Data::UniqueGift &gift,
++		const QString &own) {
++	const auto owner = Wallet::CanonicalAddress(gift.ownerAddress);
++	return !owner.isEmpty()
++		&& (owner.compare(own, Qt::CaseInsensitive) != 0);
++}
++
++[[nodiscard]] bool CraftableInWallet(
++		not_null<Main::Session*> session,
++		const Wallet::CollectibleRecord &record,
++		uint64 giftId,
++		const QString &own) {
++	const auto unique = record.gift ? record.gift->unique.get() : nullptr;
++	return unique
++		&& !record.address.isEmpty()
++		&& !unique->slug.isEmpty()
++		&& (unique->initialGiftId == giftId)
++		&& !unique->burned
++		&& !Wallet::OnOwnSale(record)
++		&& !Data::UniqueGiftOnSale(*unique)
++		&& !HasPendingGiftSale(session, *unique)
++		&& !OtherOwnerAddress(*unique, own);
++}
++
++[[nodiscard]] CraftListChoices CollectCraftChoices(
++		not_null<Main::Session*> session,
++		const Data::CraftGiftsDescriptor &craft,
++		Wallet::Session *wallet) {
++	using Record = Wallet::CollectibleRecord;
++	const auto own = wallet ? wallet->address() : std::nullopt;
++	const auto ownAddress = own ? Wallet::CanonicalAddress(*own) : QString();
++	auto held = std::vector<const Record*>();
++	auto heldBySlug = base::flat_map<QString, const Record*>();
++	if (!ownAddress.isEmpty()) {
++		for (const auto &record : wallet->collectibles()) {
++			if (CraftableInWallet(session, record, craft.giftId, ownAddress)) {
++				held.push_back(&record);
++				heldBySlug.emplace(record.gift->unique->slug, &record);
++			}
++		}
++	}
++	auto result = CraftListChoices();
++	auto shown = base::flat_set<QString>();
++	const auto add = [&](Data::StarGift info, const Record *record) {
++		const auto slug = info.unique->slug;
++		if (!shown.emplace(slug).second) {
++			return;
++		} else if (record) {
++			result.wallet.emplace(slug, record->address);
++		}
++		result.gifts.list.push_back(GiftTypeStars{
++			.info = std::move(info),
++			.resale = true,
++			.mine = true,
++		});
++	};
++	const auto selfId = session->userPeerId();
++	for (const auto &gift : craft.list) {
++		const auto &unique = gift.info.unique;
++		if (unique->ownerId == selfId) {
++			add(gift.info, nullptr);
++			continue;
++		}
++		const auto i = unique->ownerId
++			? end(heldBySlug)
++			: heldBySlug.find(unique->slug);
++		if (i == end(heldBySlug)) {
++			continue;
++		}
++		const auto record = i->second;
++		if (Wallet::OtherNamedOwner(*record, *unique)
++			|| OtherOwnerAddress(*unique, ownAddress)) {
++			shown.emplace(unique->slug);
++			continue;
++		} else if (!unique->giftAddress.isEmpty()
++			&& !Wallet::UniqueGiftMatchesAddress(unique, record->address)) {
++			continue;
++		}
++		const auto chance = record->gift->unique->craftChancePermille;
++		if (unique->craftChancePermille > 0) {
++			add(gift.info, record);
++		} else if (chance > 0) {
++			auto info = gift.info;
++			info.unique = std::make_shared<Data::UniqueGift>(*unique);
++			info.unique->craftChancePermille = chance;
++			add(std::move(info), record);
++		}
++	}
++	for (const auto record : held) {
++		if (record->gift->unique->craftChancePermille > 0) {
++			add(*record->gift, record);
++		}
++	}
++	return result;
++}
++
++struct WalletCraftStart {
++	std::shared_ptr<Data::UniqueGift> unique;
++	QString address;
++};
++
++[[nodiscard]] WalletCraftStart LookupWalletCraftStart(
++		not_null<Main::Session*> session,
++		const std::shared_ptr<Data::UniqueGift> &gift) {
++	if (gift->ownerId
++		|| gift->slug.isEmpty()
++		|| gift->burned
++		|| gift->mySale
++		|| Data::UniqueGiftOnSale(*gift)
++		|| HasPendingGiftSale(session, *gift)
++		|| !session->appConfig().walletAvailable()
++		|| session->supportMode()) {
++		return {};
++	}
++	const auto wallet = &session->wallet();
++	const auto own = wallet->address();
++	const auto ownAddress = own ? Wallet::CanonicalAddress(*own) : QString();
++	if (ownAddress.isEmpty() || OtherOwnerAddress(*gift, ownAddress)) {
++		return {};
++	}
++	const auto owner = Wallet::CanonicalAddress(gift->ownerAddress);
++	const auto named = owner.isEmpty() && !gift->ownerAddress.isEmpty();
++	const auto record = Wallet::FindListedGift(wallet->collectibles(), *gift);
++	auto address = QString();
++	auto chance = gift->craftChancePermille;
++	if (record) {
++		const auto giftId = gift->initialGiftId;
++		if (!CraftableInWallet(session, *record, giftId, ownAddress)) {
++			return {};
++		}
++		const auto served = record->gift->unique.get();
++		const auto &name = served->ownerAddress;
++		const auto vouched = !named
++			|| !name.compare(gift->ownerAddress, Qt::CaseInsensitive);
++		const auto matches = gift->giftAddress.isEmpty()
++			|| Wallet::UniqueGiftMatchesAddress(gift, record->address);
++		if (served->ownerId
++			|| (served->slug != gift->slug)
++			|| !vouched
++			|| !matches) {
++			return {};
++		}
++		address = record->address;
++		if (chance <= 0) {
++			chance = served->craftChancePermille;
++		}
++	} else if (!owner.isEmpty()) {
++		address = Wallet::CanonicalAddress(gift->giftAddress);
++	}
++	if (address.isEmpty() || (chance <= 0)) {
++		return {};
++	} else if ((gift->craftChancePermille == chance)
++		&& !gift->giftAddress.isEmpty()) {
++		return { gift, address };
++	}
++	auto unique = std::make_shared<Data::UniqueGift>(*gift);
++	unique->craftChancePermille = chance;
++	if (unique->giftAddress.isEmpty()) {
++		unique->giftAddress = address;
++	}
++	return { std::move(unique), address };
++}
++
+@@ -649,1 +842,2 @@
+-		Fn<void(std::shared_ptr<Data::UniqueGift>)> chosen) {
++		bool walletChoices,
++		Fn<void(GiftForCraft)> chosen) {
+@@ -652,0 +847,1 @@
++		base::flat_map<QString, QString> wallet;
+@@ -658,0 +854,13 @@
++	const auto session = &window->session();
++	const auto wallet = (walletChoices
++		&& session->appConfig().walletAvailable()
++		&& !session->supportMode())
++		? &session->wallet()
++		: nullptr;
++	if (wallet) {
++		wallet->collectiblesUpdates() | rpl::on_next([=] {
++			state->updated.fire({});
++		}, container->lifetime());
++		wallet->refreshCollectibles();
++	}
++
+@@ -665,1 +873,12 @@
+-		chosen(unique);
++		const auto i = state->wallet.find(unique->slug);
++		if (i != end(state->wallet)) {
++			chosen(GiftForCraft{
++				.unique = unique,
++				.prepare = MakeWalletCraftDeposit(
++					window->uiShow(),
++					unique,
++					i->second),
++			});
++		} else if (unique->ownerId == session->userPeerId()) {
++			chosen(GiftForCraft{ .unique = unique });
++		}
+@@ -671,11 +890,4 @@
+-		auto result = GiftsDescriptor();
+-		const auto selfId = window->session().userPeerId();
+-		for (const auto &gift : state->data.list) {
+-			result.list.push_back(Info::PeerGifts::GiftTypeStars{
+-				.info = gift.info,
+-				.resale = true,
+-				.mine = (gift.info.unique->ownerId == selfId),
+-				});
+-		}
+-		state->empty = result.list.empty();
+-		return result;
++		auto choices = CollectCraftChoices(session, state->data, wallet);
++		state->wallet = std::move(choices.wallet);
++		state->empty = choices.gifts.list.empty();
++		return std::move(choices.gifts);
+@@ -738,0 +951,26 @@
++
++	if (wallet) {
++		const auto more = container->add(
++			object_ptr<SlideWrap<SettingsButton>>(
++				container,
++				object_ptr<SettingsButton>(
++					container,
++					tr::lng_stories_show_more(),
++					st::settingsButtonLightNoIcon)));
++		more->toggle(wallet->collectiblesHasNext(), anim::type::instant);
++		wallet->collectiblesHasNextValue(
++		) | rpl::skip(1) | rpl::on_next([=](bool hasNext) {
++			if (hasNext) {
++				more->show(anim::type::instant);
++			} else {
++				crl::on_main(more, [=] {
++					if (!wallet->collectiblesHasNext()) {
++						more->hide(anim::type::instant);
++					}
++				});
++			}
++		}, more->lifetime());
++		more->entity()->setClickedCallback([=] {
++			wallet->loadMoreCollectibles();
++		});
++	}
+@@ -794,5 +1032,7 @@
+-			return ShowCraftGiftError(
+-				box->uiShow(),
+-				session,
+-				gift,
+-				firstSlot());
++			const auto slug = gift->slug;
++			return ranges::contains(selected, slug, &GiftForCraft::slugId)
++				|| ShowCraftGiftError(
++					box->uiShow(),
++					session,
++					gift,
++					firstSlot());
+@@ -800,4 +1040,3 @@
+-		const auto choose = [=](
+-				UniqueGiftPtr gift,
+-				StartOnchainCraftDeposit start) {
+-			if (state->closed || (!start && refused(gift))) {
++		const auto choose = [=](GiftForCraft gift) {
++			if (state->closed
++				|| (!gift.purchasing() && refused(gift.unique))) {
+@@ -807,4 +1046,1 @@
+-			const auto result = chosen(GiftForCraft{
+-				.unique = gift,
+-				.start = std::move(start),
+-			});
++			const auto result = chosen(std::move(gift));
+@@ -823,1 +1059,2 @@
+-			[=](UniqueGiftPtr gift) { got(gift, nullptr); });
++			!firstSlot(),
++			got);
+@@ -838,1 +1075,6 @@
+-				got,
++				[=](UniqueGiftPtr gift, StartOnchainCraftDeposit start) {
++					return got(GiftForCraft{
++						.unique = std::move(gift),
++						.start = std::move(start),
++					});
++				},
+@@ -1233,0 +1476,83 @@
++[[nodiscard]] std::optional<CraftResult> PreparedGiftRefusal(
++		const Data::UniqueGift &chosen,
++		const Data::UniqueGift *prepared) {
++	if (!prepared
++		|| prepared->burned
++		|| (prepared->initialGiftId != chosen.initialGiftId)
++		|| (prepared->craftChancePermille <= 0)
++		|| (prepared->craftChancePermille != chosen.craftChancePermille)) {
++		return CraftResultError{
++			tr::lng_gift_craft_prepare_failed(tr::now),
++		};
++	}
++	const auto now = base::unixtime::now();
++	if (prepared->canCraftAt > now) {
++		return CraftResultWait{ .seconds = prepared->canCraftAt - now };
++	}
++	return std::nullopt;
++}
++
++void RequestCraft(
++		not_null<GenericBox*> box,
++		not_null<Main::Session*> session,
++		std::vector<GiftForCraft> gifts,
++		Wallet::KeyAuthorization authorization,
++		Fn<void(CraftResult)> done) {
++	const auto i = ranges::find_if(gifts, &GiftForCraft::needsDeposit);
++	if (i != end(gifts)) {
++		const auto index = int(i - begin(gifts));
++		const auto prepare = base::take(i->prepare);
++		const auto next = ranges::any_of(gifts, &GiftForCraft::needsDeposit)
++			? authorization
++			: Wallet::KeyAuthorization();
++		prepare(box, std::move(authorization), [=](
++				std::shared_ptr<Data::UniqueGift> unique) {
++			const auto &chosen = *gifts[index].unique;
++			if (auto refusal = PreparedGiftRefusal(chosen, unique.get())) {
++				done(std::move(*refusal));
++				return false;
++			}
++			auto copy = gifts;
++			copy[index].unique = std::move(unique);
++			copy[index].manageId = Data::SavedStarGiftId();
++			RequestCraft(box, session, std::move(copy), next, done);
++			return true;
++		});
++		return;
++	}
++	auto inputs = QVector<MTPInputSavedStarGift>();
++	for (const auto &gift : gifts) {
++		inputs.push_back(
++			Api::InputSavedStarGiftId(gift.manageId, gift.unique));
++	}
++	session->api().request(MTPpayments_CraftStarGift(
++		MTP_vector<MTPInputSavedStarGift>(inputs)
++	)).done([=](const MTPUpdates &result) {
++		session->api().applyUpdates(result);
++		session->data().nextForUpgradeGiftInvalidate(session->user());
++		const auto gift = FindUniqueGift(session, result, true);
++		const auto slug = gift ? gift->info.unique->slug : QString();
++		for (const auto &input : gifts) {
++			const auto action = (slug == input.unique->slug)
++				? Data::GiftUpdate::Action::Upgraded
++				: Data::GiftUpdate::Action::Delete;
++			session->data().notifyGiftUpdate({
++				.id = input.manageId,
++				.slug = input.unique->slug,
++				.action = action,
++			});
++		}
++		done(gift);
++	}).fail([=](const MTP::Error &error) {
++		const auto type = error.type();
++		const auto waitPrefix = u"STARGIFT_CRAFT_TOO_EARLY_"_q;
++		if (type.startsWith(waitPrefix)) {
++			done(CraftResultWait{
++				.seconds = type.mid(waitPrefix.size()).toInt(),
++			});
++		} else {
++			done(CraftResultError{ type });
++		}
++	}).send();
++}
++
+@@ -1238,1 +1563,2 @@
+-		const std::vector<GiftForCraft> &gifts) {
++		const std::vector<GiftForCraft> &gifts,
++		Wallet::KeyAuthorization authorization) {
+@@ -1271,35 +1597,6 @@
+-		auto inputs = QVector<MTPInputSavedStarGift>();
+-		for (const auto &gift : gifts) {
+-			inputs.push_back(
+-				Api::InputSavedStarGiftId(gift.manageId, gift.unique));
+-		}
+-		const auto session = &controller->session();
+-		session->api().request(MTPpayments_CraftStarGift(
+-			MTP_vector<MTPInputSavedStarGift>(inputs)
+-		)).done([=](const MTPUpdates &result) {
+-			session->api().applyUpdates(result);
+-			session->data().nextForUpgradeGiftInvalidate(session->user());
+-			const auto gift = FindUniqueGift(session, result);
+-			const auto slug = gift ? gift->info.unique->slug : QString();
+-			for (const auto &input : gifts) {
+-				const auto action = (slug == input.unique->slug)
+-					? Data::GiftUpdate::Action::Upgraded
+-					: Data::GiftUpdate::Action::Delete;
+-				session->data().notifyGiftUpdate({
+-					.id = input.manageId,
+-					.slug = input.unique->slug,
+-					.action = action,
+-				});
+-			}
+-			done(gift);
+-		}).fail([=](const MTP::Error &error) {
+-			const auto type = error.type();
+-			const auto waitPrefix = u"STARGIFT_CRAFT_TOO_EARLY_"_q;
+-			if (type.startsWith(waitPrefix)) {
+-				done(CraftResultWait{
+-					.seconds = type.mid(waitPrefix.size()).toInt(),
+-				});
+-			} else {
+-				done(CraftResultError{ type });
+-			}
+-		}).send();
++		RequestCraft(
++			box,
++			&controller->session(),
++			gifts,
++			authorization,
++			std::move(done));
+@@ -1439,0 +1737,1 @@
++		rpl::variable<bool> unlocking = false;
+@@ -1443,0 +1742,2 @@
++		// WHY: last, so the key ladder cancelled first finds the rest alive.
++		rpl::lifetime keyLifetime;
+@@ -1450,0 +1751,1 @@
++		state->keyLifetime.destroy();
+@@ -1573,1 +1874,1 @@
+-		if (index < state->chosen.current().size()) {
++		if (!state->crafting && index < state->chosen.current().size()) {
+@@ -1581,1 +1882,3 @@
+-		if (HasPurchasing(state->chosen.current())) {
++		if (state->crafting) {
++			return;
++		} else if (HasPurchasing(state->chosen.current())) {
+@@ -1634,0 +1938,36 @@
++	using WalletMove = std::pair<int, bool>;
++	auto walletMove = state->chosen.value(
++	) | rpl::map([](const std::vector<GiftForCraft> &list) {
++		return WalletMove(
++			int(ranges::count_if(list, &GiftForCraft::needsDeposit)),
++			HasWalletOrigin(list));
++	}) | rpl::distinct_until_changed(
++	) | rpl::map([](WalletMove move) -> rpl::producer<TextWithEntities> {
++		const auto [count, back] = move;
++		if (!count) {
++			return rpl::single(TextWithEntities());
++		}
++		const auto fee = FormatTonAmount(count * kCraftMoveFee).full;
++		return rpl::combine(
++			tr::lng_gift_craft_wallet_move(
++				lt_count,
++				rpl::single(count * 1.),
++				tr::marked),
++			(back
++				? tr::lng_gift_craft_wallet_return(tr::marked)
++				: rpl::single(tr::marked()) | rpl::type_erased),
++			tr::lng_gift_buy_onchain_network_fee_approx(
++				lt_amount,
++				rpl::single(tr::marked(fee)),
++				tr::marked)
++		) | rpl::map([](
++				TextWithEntities &&a,
++				TextWithEntities &&b,
++				TextWithEntities &&c) {
++			a.append('\n');
++			if (!b.empty()) {
++				a.append(b).append('\n');
++			}
++			return a.append(c);
++		});
++	}) | rpl::flatten_latest();
+@@ -1637,3 +1976,11 @@
+-		tr::lng_gift_craft_about2(tr::rich)
+-	) | rpl::map([=](TextWithEntities &&a, TextWithEntities &&b) {
+-		return a.append('\n').append('\n').append(b);
++		tr::lng_gift_craft_about2(tr::rich),
++		std::move(walletMove)
++	) | rpl::map([=](
++			TextWithEntities &&a,
++			TextWithEntities &&b,
++			TextWithEntities &&c) {
++		a.append('\n').append('\n').append(b);
++		if (!c.empty()) {
++			a.append('\n').append('\n').append(c);
++		}
++		return std::move(a);
+@@ -1698,4 +2045,1 @@
+-	const auto startCrafting = [=] {
+-		if (state->crafting) {
+-			return;
+-		}
++	const auto start = [=](Wallet::KeyAuthorization authorization) {
+@@ -1703,18 +2046,0 @@
+-		if (HasPurchasing(gifts)) {
+-			box->uiShow()->showToast({
+-				.title = tr::lng_gift_craft_confirming_title(tr::now),
+-				.text = tr::lng_gift_craft_confirming_about(
+-					tr::now,
+-					tr::marked),
+-				.icon = &st::peerQrToastTimer,
+-			});
+-			return;
+-		} else if (!gifts.empty()
+-			&& ShowCraftAddressError(
+-				box->uiShow(),
+-				&controller->session(),
+-				gifts.front().unique)) {
+-			return;
+-		}
+-		state->crafting = true;
+-
+@@ -1775,0 +2102,18 @@
++		if (HasWalletOrigin(gifts)) {
++			const auto weak = base::make_weak(controller);
++			cs->crafted = crl::guard(box, [=](
++					const Data::GiftUpgradeResult &result) {
++				const auto window = weak.get();
++				const auto unique = result.info.unique.get();
++				if (!window
++					|| state->closing
++					|| !unique
++					|| (unique->ownerId != session->userPeerId())
++					|| !result.manageId
++					|| !result.manageId.isUser()) {
++					return;
++				}
++				MoveCraftedGiftToWallet(window, box, result);
++			});
++		}
++
+@@ -1780,1 +2124,49 @@
+-			state->chosen.current());
++			state->chosen.current(),
++			std::move(authorization));
++	};
++
++	const auto startCrafting = [=] {
++		if (state->crafting || state->closing) {
++			return;
++		}
++		const auto &gifts = state->chosen.current();
++		if (HasPurchasing(gifts)) {
++			box->uiShow()->showToast({
++				.title = tr::lng_gift_craft_confirming_title(tr::now),
++				.text = tr::lng_gift_craft_confirming_about(
++					tr::now,
++					tr::marked),
++				.icon = &st::peerQrToastTimer,
++			});
++			return;
++		} else if (!gifts.empty()
++			&& ShowCraftAddressError(
++				box->uiShow(),
++				&controller->session(),
++				gifts.front().unique)) {
++			return;
++		}
++		state->crafting = true;
++		if (!ranges::any_of(gifts, &GiftForCraft::needsDeposit)) {
++			start({});
++			return;
++		}
++		state->keyLifetime.destroy();
++		state->unlocking = true;
++		const auto weak = base::make_weak(box);
++		Wallet::AcquireWalletKey(
++			controller->uiShow(),
++			[=] { return weak && !state->closing; },
++			state->keyLifetime,
++			crl::guard(box, [=](Wallet::KeyAuthorization authorization) {
++				if (state->closing) {
++					return;
++				}
++				state->unlocking = false;
++				if (!authorization.valid()) {
++					state->crafting = false;
++					return;
++				}
++				start(std::move(authorization));
++			}),
++			tr::lng_wallet_restore_text());
+@@ -1783,0 +2176,6 @@
++	const auto loading = Info::Statistics::InfiniteRadialAnimationWidget(
++		button,
++		st::giftBox.button.height / 2);
++	Info::Statistics::AddChildToWidgetCenter(button, loading);
++	loading->showOn(state->unlocking.value());
++
+@@ -1787,8 +2185,14 @@
+-		tr::lng_gift_craft_button(
+-			lt_gift,
+-			state->name.value() | rpl::map(tr::marked),
+-			tr::marked),
+-		tr::lng_gift_craft_button_chance(
+-			lt_percent,
+-			state->successPercentText.value() | rpl::map(tr::marked),
+-			tr::marked),
++		rpl::conditional(
++			state->unlocking.value(),
++			rpl::single(tr::marked()),
++			tr::lng_gift_craft_button(
++				lt_gift,
++				state->name.value() | rpl::map(tr::marked),
++				tr::marked)),
++		rpl::conditional(
++			state->unlocking.value(),
++			rpl::single(tr::marked()),
++			tr::lng_gift_craft_button_chance(
++				lt_percent,
++				state->successPercentText.value() | rpl::map(tr::marked),
++				tr::marked)),
+@@ -1850,2 +2254,10 @@
+-		Data::SavedStarGiftId savedId) {
+-	const auto initial = GiftForCraft{ gift, savedId };
++		Data::SavedStarGiftId savedId,
++		const QString &walletNftAddress) {
++	auto initial = GiftForCraft{ gift, savedId };
++	if (!walletNftAddress.isEmpty()) {
++		initial.prepare = MakeWalletCraftDeposit(
++			controller->uiShow(),
++			gift,
++			walletNftAddress);
++		initial.walletOrigin = true;
++	}
+@@ -1877,1 +2289,2 @@
+-		Data::SavedStarGiftId savedId) {
++		Data::SavedStarGiftId savedId,
++		QString walletNftAddress) {
+@@ -1923,1 +2336,1 @@
+-				StartCraftFrom(controller, gift, savedId);
++				StartCraftFrom(controller, gift, savedId, walletNftAddress);
+@@ -1936,0 +2350,30 @@
++Fn<void()> WalletGiftCraftLauncher(
++		not_null<GenericBox*> box,
++		std::shared_ptr<ChatHelpers::Show> show,
++		std::shared_ptr<Data::UniqueGift> gift) {
++	const auto start = LookupWalletCraftStart(&show->session(), gift);
++	if (!start.unique) {
++		return nullptr;
++	}
++	const auto weak = base::make_weak(box);
++	return [=] {
++		if (!show->valid() || ShowCraftLaterError(show, start.unique)) {
++			return;
++		}
++		const auto resolves = show->canResolveWindow();
++		const auto window = resolves
++			? show->resolveWindow()
++			: ChatHelpers::ResolveWindowDefault()(&show->session());
++		if (!window) {
++			return;
++		}
++		ShowGiftCraftInfoBox(window, start.unique, {}, start.address);
++		if (!resolves) {
++			window->window().activate();
++		}
++		if (const auto strong = weak.get()) {
++			strong->closeBox();
++		}
++	};
++}
++
+
+diff --git a/Telegram/SourceFiles/boxes/star_gift_craft_box.h b/Telegram/SourceFiles/boxes/star_gift_craft_box.h
+@@ -11,0 +12,4 @@
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
+@@ -25,0 +30,1 @@
++class GenericBox;
+@@ -36,1 +41,7 @@
+-	Data::SavedStarGiftId savedId);
++	Data::SavedStarGiftId savedId,
++	QString walletNftAddress = QString());
++
++[[nodiscard]] Fn<void()> WalletGiftCraftLauncher(
++	not_null<GenericBox*> box,
++	std::shared_ptr<ChatHelpers::Show> show,
++	std::shared_ptr<Data::UniqueGift> gift);
+
+diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp b/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.cpp
+@@ -69,1 +68,0 @@
+-constexpr auto kCraftMoveFee = int64(10'000'000);
+@@ -117,0 +117,1 @@
++	bool held = false;
+@@ -264,0 +265,3 @@
++	void deposit(
++		QString address,
++		Wallet::KeyAuthorization authorization = {});
+@@ -274,1 +277,1 @@
+-	void finish();
++	Fn<bool(std::shared_ptr<Data::UniqueGift>)> finish();
+@@ -279,1 +282,1 @@
+-	const Fn<bool(std::shared_ptr<Data::UniqueGift>)> _settled;
++	Fn<bool(std::shared_ptr<Data::UniqueGift>)> _settled;
+@@ -398,1 +401,4 @@
+-	if (!session || !show->valid() || (&show->session() != session)) {
++	if (!session
++		|| !show->valid()
++		|| (&show->session() != session)
++		|| (completion.held && (location == GiftLocation::Wallet))) {
+@@ -1537,0 +1544,6 @@
++	deposit(record->address);
++}
++
++void OnchainCraftDeposit::deposit(
++		QString address,
++		Wallet::KeyAuthorization authorization) {
+@@ -1547,1 +1559,1 @@
+-				.address = record->address,
++				.address = std::move(address),
+@@ -1551,0 +1564,1 @@
++		std::move(authorization),
+@@ -1659,1 +1671,0 @@
+-	const auto settled = _settled;
+@@ -1661,1 +1673,1 @@
+-	finish();
++	const auto settled = finish();
+@@ -1669,1 +1680,0 @@
+-	const auto settled = _settled;
+@@ -1671,1 +1682,1 @@
+-	finish();
++	const auto settled = finish();
+@@ -1680,1 +1691,1 @@
+-void OnchainCraftDeposit::finish() {
++Fn<bool(std::shared_ptr<Data::UniqueGift>)> OnchainCraftDeposit::finish() {
+@@ -1681,0 +1693,1 @@
++	auto settled = base::take(_settled);
+@@ -1689,0 +1702,1 @@
++	return settled;
+@@ -2213,0 +2227,32 @@
++PrepareWalletCraftDeposit MakeWalletCraftDeposit(
++		std::shared_ptr<ChatHelpers::Show> show,
++		std::shared_ptr<Data::UniqueGift> gift,
++		QString address) {
++	const auto session = &show->session();
++	const auto data = Completion{
++		.show = std::move(show),
++		.gift = std::move(gift),
++		.session = base::make_weak(session),
++		.identity = session->wallet().transferWalletIdentity(),
++		.held = true,
++	};
++	return [=](
++			not_null<GenericBox*> receiver,
++			Wallet::KeyAuthorization authorization,
++			Fn<bool(std::shared_ptr<Data::UniqueGift>)> settled) {
++		const auto strong = data.session.get();
++		if (!CraftSignerCurrent(data)
++			|| !strong->appConfig().walletAvailable()
++			|| strong->supportMode()) {
++			settled(nullptr);
++			return;
++		}
++		receiver->lifetime().make_state<OnchainCraftDeposit>(
++			receiver,
++			data,
++			std::move(settled))->deposit(
++				address,
++				std::move(authorization));
++	};
++}
++
+
+diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.h b/Telegram/SourceFiles/boxes/star_gift_onchain_buy_box.h
+@@ -23,0 +24,4 @@
++namespace Wallet {
++struct KeyAuthorization;
++} // namespace Wallet
++
+@@ -27,0 +32,2 @@
++inline constexpr auto kCraftMoveFee = int64(10'000'000);
++
+@@ -49,0 +56,4 @@
++using PrepareWalletCraftDeposit = Fn<void(
++	not_null<GenericBox*> receiver,
++	Wallet::KeyAuthorization authorization,
++	Fn<bool(std::shared_ptr<Data::UniqueGift>)> settled)>;
+@@ -73,0 +84,4 @@
++[[nodiscard]] PrepareWalletCraftDeposit MakeWalletCraftDeposit(
++	std::shared_ptr<ChatHelpers::Show> show,
++	std::shared_ptr<Data::UniqueGift> gift,
++	QString address);
+
+diff --git a/Telegram/SourceFiles/boxes/transfer_gift_box.cpp b/Telegram/SourceFiles/boxes/transfer_gift_box.cpp
+@@ -514,0 +515,113 @@
++struct MoveState {
++	rpl::variable<bool> busy;
++	MTP::Error falseError = MTP::Error::Local(
++		u"STARGIFT_WITHDRAW_FALSE"_q,
++		u"payments.withdrawStarGift returned false"_q);
++	uint64 expectId = 0;
++	bool watching = false;
++	bool withdrawn = false;
++	bool finished = false;
++};
++
++[[nodiscard]] GiftPasswordStep MoveToWalletStep(
++		not_null<Window::SessionController*> window,
++		std::shared_ptr<Data::UniqueGift> gift,
++		Data::SavedStarGiftId savedId,
++		bool keepOnProfile,
++		std::shared_ptr<MoveState> state,
++		Fn<void()> close) {
++	const auto session = &window->session();
++	const auto wallet = &session->wallet();
++	const auto show = window->uiShow();
++	const auto weakSession = base::make_weak(session);
++	const auto finish = [=] {
++		if (state->finished) {
++			return;
++		}
++		state->finished = true;
++		state->busy = false;
++		if (keepOnProfile) {
++			session->data().notifyGiftUpdate({
++				.id = savedId,
++				.slug = gift->slug,
++				.action = Data::GiftUpdate::Action::HostChange,
++			});
++		}
++		if (show->valid()) {
++			ShowGiftMovedToast(
++				show,
++				gift->model.document,
++				tr::lng_gift_transfer_to_wallet_done(tr::now, tr::marked),
++				[=] {
++					if (const auto strong = weakSession.get()) {
++						strong->wallet().setCollectiblesTab(true);
++						Wallet::ShowWallet(strong);
++					}
++				});
++		}
++		if (close) {
++			close();
++		}
++	};
++	const auto disarm = [=] {
++		if (const auto id = base::take(state->expectId)) {
++			wallet->cancelIncomingCollectible(id);
++		}
++		state->watching = false;
++	};
++	const auto arm = [=] {
++		disarm();
++		state->expectId = wallet->expectIncomingCollectible([=](
++				const Gram::NftItem &item) {
++			return ListedGift(item, gift);
++		}, [=](bool) {
++			state->expectId = 0;
++			state->watching = false;
++			if (state->withdrawn) {
++				finish();
++			}
++		});
++		state->watching = (state->expectId != 0);
++	};
++	const auto withdraw = [=](
++			const QByteArray &tmpPassword,
++			Fn<void()> done,
++			Fn<void(const MTP::Error &)> fail) {
++		state->busy = true;
++		using Flag = MTPpayments_WithdrawStarGift::Flag;
++		arm();
++		session->api().request(MTPpayments_WithdrawStarGift(
++			MTP_flags(keepOnProfile ? Flag::f_keep_on_profile : Flag()),
++			Api::InputSavedStarGiftId(savedId, gift),
++			MTP_bytes(tmpPassword)
++		)).done([=](const MTPBool &result) {
++			if (mtpIsTrue(result)) {
++				done();
++				return;
++			}
++			disarm();
++			fail(state->falseError);
++		}).fail([=](const MTP::Error &error) {
++			disarm();
++			fail(error);
++		}).send();
++	};
++	const auto withdrawn = [=] {
++		state->withdrawn = true;
++		state->busy = true;
++		if (!keepOnProfile) {
++			session->data().notifyGiftUpdate({
++				.id = savedId,
++				.action = Data::GiftUpdate::Action::Transfer,
++			});
++		}
++		if (!state->watching) {
++			finish();
++		}
++	};
++	return {
++		.send = withdraw,
++		.succeeded = withdrawn,
++	};
++}
++
+@@ -522,7 +634,0 @@
+-	struct MoveState {
+-		rpl::variable<bool> busy;
+-		uint64 expectId = 0;
+-		bool watching = false;
+-		bool withdrawn = false;
+-		bool finished = false;
+-	};
+@@ -535,3 +640,0 @@
+-	const auto falseError = MTP::Error::Local(
+-		u"STARGIFT_WITHDRAW_FALSE"_q,
+-		u"payments.withdrawStarGift returned false"_q);
+@@ -615,25 +718,1 @@
+-	const auto finish = [=](bool keepOnProfile) {
+-		if (state->finished) {
+-			return;
+-		}
+-		state->finished = true;
+-		state->busy = false;
+-		if (keepOnProfile) {
+-			session->data().notifyGiftUpdate({
+-				.id = savedId,
+-				.slug = gift->slug,
+-				.action = Data::GiftUpdate::Action::HostChange,
+-			});
+-		}
+-		if (show->valid()) {
+-			ShowGiftMovedToast(
+-				show,
+-				gift->model.document,
+-				tr::lng_gift_transfer_to_wallet_done(tr::now, tr::marked),
+-				[=] {
+-					if (const auto strong = weakSession.get()) {
+-						strong->wallet().setCollectiblesTab(true);
+-						Wallet::ShowWallet(strong);
+-					}
+-				});
+-		}
++	const auto close = [=] {
+@@ -647,57 +725,0 @@
+-	const auto disarm = [=] {
+-		if (const auto id = base::take(state->expectId)) {
+-			wallet->cancelIncomingCollectible(id);
+-		}
+-		state->watching = false;
+-	};
+-	const auto arm = [=](bool keepOnProfile) {
+-		disarm();
+-		state->expectId = wallet->expectIncomingCollectible([=](
+-				const Gram::NftItem &item) {
+-			return ListedGift(item, gift);
+-		}, [=](bool) {
+-			state->expectId = 0;
+-			state->watching = false;
+-			if (state->withdrawn) {
+-				finish(keepOnProfile);
+-			}
+-		});
+-		state->watching = (state->expectId != 0);
+-	};
+-	const auto withdraw = [=](
+-			bool keepOnProfile,
+-			const QByteArray &tmpPassword,
+-			Fn<void()> done,
+-			Fn<void(const MTP::Error &)> fail) {
+-		state->busy = true;
+-		using Flag = MTPpayments_WithdrawStarGift::Flag;
+-		arm(keepOnProfile);
+-		session->api().request(MTPpayments_WithdrawStarGift(
+-			MTP_flags(keepOnProfile ? Flag::f_keep_on_profile : Flag()),
+-			Api::InputSavedStarGiftId(savedId, gift),
+-			MTP_bytes(tmpPassword)
+-		)).done([=](const MTPBool &result) {
+-			if (mtpIsTrue(result)) {
+-				done();
+-				return;
+-			}
+-			disarm();
+-			fail(falseError);
+-		}).fail([=](const MTP::Error &error) {
+-			disarm();
+-			fail(error);
+-		}).send();
+-	};
+-	const auto withdrawn = [=](bool keepOnProfile) {
+-		state->withdrawn = true;
+-		state->busy = true;
+-		if (!keepOnProfile) {
+-			session->data().notifyGiftUpdate({
+-				.id = savedId,
+-				.action = Data::GiftUpdate::Action::Transfer,
+-			});
+-		}
+-		if (!state->watching) {
+-			finish(keepOnProfile);
+-		}
+-	};
+@@ -712,1 +734,1 @@
+-			show->showToast((error.type() == falseError.type())
++			show->showToast((error.type() == state->falseError.type())
+@@ -730,19 +752,14 @@
+-		RequestWithGiftPassword(window, box, {
+-			.send = [=](
+-					const QByteArray &tmpPassword,
+-					Fn<void()> done,
+-					Fn<void(const MTP::Error &)> fail) {
+-				withdraw(
+-					keepOnProfile,
+-					tmpPassword,
+-					std::move(done),
+-					std::move(fail));
+-			},
+-			.succeeded = [=] { withdrawn(keepOnProfile); },
+-			.failed = failed,
+-			.dismissed = [=] {
+-				if (!state->withdrawn) {
+-					state->busy = false;
+-				}
+-			},
+-		});
++		auto step = MoveToWalletStep(
++			window,
++			gift,
++			savedId,
++			keepOnProfile,
++			state,
++			close);
++		step.failed = failed;
++		step.dismissed = [=] {
++			if (!state->withdrawn) {
++				state->busy = false;
++			}
++		};
++		RequestWithGiftPassword(window, box, std::move(step));
+@@ -1561,0 +1579,31 @@
++void MoveCraftedGiftToWallet(
++		not_null<Window::SessionController*> window,
++		not_null<Ui::BoxContent*> confirmation,
++		const Data::GiftUpgradeResult &result) {
++	const auto show = window->uiShow();
++	const auto keepOnProfile = result.saved
++		&& window->session().local().readPref<bool>(
++			kGiftMoveKeepOnProfilePref,
++			true);
++	const auto refused = [=] {
++		if (show->valid()) {
++			show->showToast(tr::lng_gift_craft_return_failed(tr::now));
++		}
++	};
++	auto step = MoveToWalletStep(
++		window,
++		result.info.unique,
++		result.manageId,
++		keepOnProfile,
++		std::make_shared<MoveState>(),
++		nullptr);
++	step.failed = [=](const MTP::Error &error) {
++		if (!MTP::IgnoreError(error)) {
++			refused();
++		}
++	};
++	step.dismissed = refused;
++	step.closeOnFail = true;
++	RequestWithGiftPassword(window, confirmation, std::move(step));
++}
++
+
+diff --git a/Telegram/SourceFiles/boxes/transfer_gift_box.h b/Telegram/SourceFiles/boxes/transfer_gift_box.h
+@@ -24,0 +25,1 @@
++struct GiftUpgradeResult;
+@@ -156,0 +158,4 @@
++void MoveCraftedGiftToWallet(
++	not_null<Window::SessionController*> window,
++	not_null<Ui::BoxContent*> confirmation,
++	const Data::GiftUpgradeResult &result);
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -82,1 +81,0 @@
+-#include "history/history_inner_widget.h"
+@@ -87,1 +85,0 @@
+-#include "history/history_view_pull_to_next_channel.h"
+@@ -122,0 +121,1 @@
++#include "ui/widgets/shadow.h"
+@@ -467,4 +466,4 @@
+-	Window::ChatThemeValueFromPeer(
+-		controller,
+-		_peer
+-	) | rpl::on_next([=](std::shared_ptr<Ui::ChatTheme> &&theme) {
++	rpl::combine(
++		Window::ChatThemeValueFromPeer(controller, _peer),
++		listBubblelessIncomingValue()
++	) | rpl::on_next([=](std::shared_ptr<Ui::ChatTheme> theme, bool) {
+@@ -472,1 +471,3 @@
+-		controller->setChatStyleTheme(_theme);
++		refreshChatStyle(_theme);
++		refreshBottomShadow();
++		update();
+@@ -1165,0 +1167,3 @@
++	if (_bottomShadow) {
++		_bottomShadow->raise();
++	}
+@@ -3165,0 +3170,1 @@
++			_inner->overrideChatMode(std::nullopt);
+@@ -3190,0 +3196,1 @@
++		_inner->overrideChatMode(std::nullopt);
+@@ -4237,0 +4244,20 @@
++	refreshBottomShadow();
++}
++
++void ChatWidget::refreshBottomShadow() {
++	const auto had = (_bottomShadow != nullptr);
++	if (_subsectionTabs && _subsectionTabs->bottomSkip() > 0) {
++		_bottomShadow = nullptr; // The tabs have the same line at their top.
++	} else {
++		const auto tabsLine = (_subsectionTabs
++			&& _subsectionTabs->leftSkip() > 0)
++			? st::lineWidth
++			: 0;
++		updateBottomShadow(
++			_bottomShadow,
++			this,
++			_scroll->geometry().adjusted(tabsLine, 0, 0, 0));
++	}
++	if (_bottomShadow && !had) {
++		orderWidgets();
++	}
+@@ -4303,1 +4329,1 @@
+-	auto result = Ui::GrabWidget(this);
++	auto result = grabWithChatStyle(this, _theme);
+@@ -4950,0 +4977,1 @@
++	refreshBottomShadow();
+@@ -5025,1 +5052,1 @@
+-	SectionWidget::PaintBackground(controller(), _theme.get(), this, bg);
++	paintChatBackground(this, _theme.get(), bg);
+@@ -5162,0 +5190,1 @@
++	applyChatStyle(_theme);
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -238,1 +238,1 @@
+-	return _window->preparePaintContext(std::move(args));
++	return _window->preparePaintContext(std::move(args), listChatStyle());
+@@ -420,0 +421,7 @@
++		if (view->bubbleless()) {
++			return !view->hasPlainNameLine()
++				|| method(
++					view,
++					view->plainUserpicGeometry().translated(0, itemtop));
++		}
++
+@@ -447,1 +454,6 @@
+-			if (!method(view, userpicBottom - st::msgPhotoSize)) {
++			const auto geometry = QRect(
++				st::historyPhotoLeft,
++				userpicBottom - st::msgPhotoSize,
++				st::msgPhotoSize,
++				st::msgPhotoSize);
++			if (!method(view, geometry)) {
+@@ -809,3 +821,6 @@
+-	_delegate->listChatWideValue(
+-	) | rpl::on_next([=](bool wide) {
+-		_isChatWide = wide;
++	rpl::combine(
++		_delegate->listChatWideValue(),
++		_delegate->listBubblelessIncomingValue()
++	) | rpl::on_next([=](bool wide, bool bubbleless) {
++		_isChatWide = wide && !bubbleless;
++		const auto was = std::exchange(_bubblelessIncoming, bubbleless);
+@@ -814,0 +830,3 @@
++		if (was != bubbleless && _itemsWidth > 0) {
++			applyBubblelessIncoming();
++		}
+@@ -3014,0 +3033,4 @@
++	refreshAttachmentsFromTill(refreshFirstShown(), int(_items.size()));
++}
++
++int ListWidget::refreshFirstShown() {
+@@ -3017,11 +3039,9 @@
+-	const auto first = [&] {
+-		for (auto i = 0; i != count; ++i) {
+-			const auto view = _items[i].get();
+-			if (view->isHidden()) {
+-				view->refreshForumThreadBar(nullptr, showBars);
+-				view->setDisplayDate(false);
+-			} else {
+-				view->setDisplayDate(!HidesDates(_context));
+-				view->setAttachToPrevious(false);
+-				return i;
+-			}
++	for (auto i = 0; i != count; ++i) {
++		const auto view = _items[i].get();
++		if (view->isHidden()) {
++			view->refreshForumThreadBar(nullptr, showBars);
++			view->setDisplayDate(false);
++		} else {
++			view->setDisplayDate(!HidesDates(_context));
++			view->setAttachToPrevious(false);
++			return i;
+@@ -3029,3 +3049,2 @@
+-		return count;
+-	}();
+-	refreshAttachmentsFromTill(first, count);
++	}
++	return count;
+@@ -3776,1 +3795,1 @@
+-	enumerateUserpics([&](not_null<Element*> view, int userpicTop) {
++	enumerateUserpics([&](not_null<Element*> view, QRect geometry) {
+@@ -3778,1 +3797,1 @@
+-		if (userpicTop >= clip.top() + clip.height()) {
++		if (geometry.y() >= clip.top() + clip.height()) {
+@@ -3783,1 +3802,1 @@
+-		if (userpicTop + st::msgPhotoSize > clip.top()) {
++		if (rect::bottom(geometry) > clip.top()) {
+@@ -3789,6 +3808,1 @@
+-				update(
+-					QRect(
+-						st::historyPhotoLeft + std::min(shift, 0),
+-						userpicTop,
+-						st::msgPhotoSize + std::abs(shift),
+-						st::msgPhotoSize));
++				update(geometry.united(geometry.translated(shift, 0)));
+@@ -3802,2 +3816,2 @@
+-					st::historyPhotoLeft,
+-					userpicTop,
++					geometry.x(),
++					geometry.y(),
+@@ -3805,1 +3819,1 @@
+-					st::msgPhotoSize,
++					geometry.width(),
+@@ -3811,2 +3825,2 @@
+-						st::historyPhotoLeft,
+-						userpicTop,
++						geometry.x(),
++						geometry.y(),
+@@ -3814,1 +3828,1 @@
+-						st::msgPhotoSize);
++						geometry.width());
+@@ -3820,2 +3834,2 @@
+-						st::historyPhotoLeft,
+-						userpicTop,
++						geometry.x(),
++						geometry.y(),
+@@ -3823,1 +3837,1 @@
+-						st::msgPhotoSize);
++						geometry.width());
+@@ -3828,1 +3842,1 @@
+-			} else {
++			} else if (!view->bubbleless()) {
+@@ -3855,2 +3869,2 @@
+-		enumerateUserpics([&](not_null<Element*> view, int userpicTop) {
+-			if (userpicTop >= _visibleBottom) {
++		enumerateUserpics([&](not_null<Element*> view, QRect geometry) {
++			if (geometry.y() >= _visibleBottom) {
+@@ -3859,1 +3873,1 @@
+-			if (userpicTop + st::msgPhotoSize > _visibleTop) {
++			if (rect::bottom(geometry) > _visibleTop) {
+@@ -3862,5 +3876,1 @@
+-						rtlupdate(
+-							st::historyPhotoLeft,
+-							userpicTop,
+-							st::msgPhotoSize,
+-							st::msgPhotoSize);
++						rtlupdate(geometry);
+@@ -5540,0 +5551,11 @@
++StateRequest ListWidget::rowTextStateRequest() const {
++	auto result = StateRequest();
++	if (_mouseAction == MouseAction::Selecting) {
++		result.flags |= Ui::Text::StateRequest::Flag::LookupSymbol;
++	}
++	if (base::IsAltPressed()) {
++		result.flags &= ~Ui::Text::StateRequest::Flag::LookupLink;
++	}
++	return result;
++}
++
+@@ -5774,0 +5796,8 @@
++	auto underParameters = Reactions::ButtonParameters();
++	const auto underButton = stateUnderReactionButton(
++		point,
++		&underParameters);
++	const auto textWins = underButton.state.overMessageText
++		&& (underButton.state.link
++			|| !(underButton.request->flags
++				& Ui::Text::StateRequest::Flag::LookupLink));
+@@ -5776,1 +5805,1 @@
+-		? _reactionsManager->buttonTextState(point)
++		? _reactionsManager->buttonTextState(point, textWins)
+@@ -5796,0 +5826,2 @@
++		: underButton.view
++		? *underButton.view
+@@ -5813,1 +5844,7 @@
+-		_reactionsManager->updateButton(view
++		const auto calculated = view
++			&& (underButton.view == view)
++			&& view->bubbleless()
++			&& !reactionState.itemId;
++		auto parameters = calculated
++			? underParameters
++			: view
+@@ -5818,1 +5855,3 @@
+-			: Reactions::ButtonParameters());
++			: Reactions::ButtonParameters();
++		parameters.textWins = textWins;
++		_reactionsManager->updateButton(parameters);
+@@ -5860,4 +5899,2 @@
+-		StateRequest request;
+-		if (_mouseAction == MouseAction::Selecting) {
+-			request.flags |= Ui::Text::StateRequest::Flag::LookupSymbol;
+-		} else {
++		const auto request = rowTextStateRequest();
++		if (_mouseAction != MouseAction::Selecting) {
+@@ -5866,3 +5902,0 @@
+-		if (base::IsAltPressed()) {
+-			request.flags &= ~Ui::Text::StateRequest::Flag::LookupLink;
+-		}
+@@ -5971,1 +6005,6 @@
+-			dragState = view->textState(itemPoint, request);
++			const auto resolved = underButton.request
++				&& (underButton.view == view)
++				&& (underButton.request->flags == request.flags);
++			dragState = resolved
++				? underButton.state
++				: view->textState(itemPoint, request);
+@@ -5974,1 +6013,13 @@
+-			if (!dragState.link
++			const auto overUserpic = [&](not_null<Element*> view) {
++				dragState = TextState(nullptr, view->fromPhotoLink());
++				dragState.cursor = CursorState::FromPhoto;
++				dragStateUserpicItemId = view->data()->fullId();
++				_overItemExact = nullptr;
++				lnkhost = view;
++			};
++			if (!dragState.link && view->bubbleless()) {
++				if (view->hasPlainNameLine()
++					&& view->plainUserpicGeometry().contains(itemPoint)) {
++					overUserpic(view);
++				}
++			} else if (!dragState.link
+@@ -5976,7 +6027,7 @@
+-				&& itemPoint.x() < st::historyPhotoLeft + st::msgPhotoSize) {
+-				if (view->hasFromPhoto()) {
+-					enumerateUserpics([&](not_null<Element*> view, int userpicTop) {
+-						// stop enumeration if the userpic is below our point
+-						if (userpicTop > point.y()) {
+-							return false;
+-						}
++				&& itemPoint.x() < st::historyPhotoLeft + st::msgPhotoSize
++				&& view->hasFromPhoto()) {
++				enumerateUserpics([&](not_null<Element*> view, QRect geometry) {
++					// stop enumeration if the userpic is below our point
++					if (geometry.y() > point.y()) {
++						return false;
++					}
+@@ -5984,12 +6035,7 @@
+-						// stop enumeration if we've found a userpic under the cursor
+-						if (point.y() >= userpicTop && point.y() < userpicTop + st::msgPhotoSize) {
+-							dragState = TextState(nullptr, view->fromPhotoLink());
+-							dragState.cursor = CursorState::FromPhoto;
+-							dragStateUserpicItemId = view->data()->fullId();
+-							_overItemExact = nullptr;
+-							lnkhost = view;
+-							return false;
+-						}
+-						return true;
+-					});
+-				}
++					// stop enumeration if we've found a userpic under the cursor
++					if (geometry.contains(itemPoint.x(), point.y())) {
++						overUserpic(view);
++						return false;
++					}
++					return true;
++				});
+@@ -6396,1 +6442,3 @@
+-		if (index > 0) {
++		if (_bubblelessIncoming) {
++			return refreshPlainRunStart(index);
++		} else if (index > 0) {
+@@ -6407,1 +6455,1 @@
+-		for (auto i = index + 1; i != count; ++i) {
++		for (auto i = std::max(from, index) + 1; i < count; ++i) {
+@@ -6412,1 +6460,1 @@
+-		return index + 1;
++		return count;
+@@ -6436,0 +6485,1 @@
++	const auto count = int(_items.size());
+@@ -6439,1 +6488,3 @@
+-	for (auto i = from + 1; i != till; ++i) {
++	auto run = startPlainRun(view);
++	auto i = from + 1;
++	for (; i != count && (i < till || run.mayMove); ++i) {
+@@ -6451,1 +6502,5 @@
+-			auto attached = next->computeIsAttachToPrevious(view);
++			const auto attached = continuePlainRun(
++				run,
++				view,
++				next,
++				next->computeIsAttachToPrevious(view));
+@@ -6457,2 +6512,2 @@
+-	if (till == int(_items.size())) {
+-		_items.back()->setAttachToNext(false);
++	if (i == count) {
++		view->setAttachToNext(false);
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget_plain.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget_plain.cpp
+@@ -0,0 +1,220 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "history/view/history_view_list_widget.h"
++
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "history/view/history_view_about_view.h"
++#include "history/view/history_view_bottom_info.h"
++#include "history/view/history_view_cursor_state.h"
++#include "history/view/history_view_element.h"
++#include "history/view/history_view_reply_button.h"
++#include "history/view/reactions/history_view_reactions_button.h"
++#include "history/history_item.h"
++#include "ui/chat/chat_style.h"
++#include "ui/chat/chat_theme.h"
++#include "ui/chat/chat_theme_readability.h"
++#include "ui/widgets/shadow.h"
++#include "ui/rect.h"
++#include "ui/ui_utility.h"
++#include "window/section_widget.h"
++#include "window/window_adaptive.h"
++#include "window/window_session_controller.h"
++
++#include "styles/style_basic.h"
++#include "styles/style_chat.h"
++
++namespace HistoryView {
++namespace {
++
++constexpr auto kPlainRunBreakMinutes = 2;
++constexpr auto kPlainRunLimitMinutes = 5;
++
++} // namespace
++
++rpl::producer<bool> WindowListDelegate::listBubblelessIncomingValue() {
++	switch (listContext()) {
++	case Context::History:
++	case Context::Replies:
++	case Context::Pinned:
++	case Context::Monoforum:
++	case Context::SavedSublist:
++	case Context::ScheduledTopic:
++		return Core::App().settings().plainModeValue();
++	default:
++		return ListDelegate::listBubblelessIncomingValue();
++	}
++}
++
++void WindowListDelegate::applyChatStyle(
++		const std::shared_ptr<Ui::ChatTheme> &theme) {
++	_chatStyleApplied = true;
++	_window->setChatStyleTheme(
++		theme,
++		(Core::App().settings().plainMode()
++			? Ui::ChatSurface::Page
++			: Ui::ChatSurface::Wallpaper));
++}
++
++void WindowListDelegate::refreshChatStyle(
++		const std::shared_ptr<Ui::ChatTheme> &theme) {
++	if (_chatStyleApplied) {
++		applyChatStyle(theme);
++	}
++}
++
++QPixmap WindowListDelegate::grabWithChatStyle(
++		not_null<Window::SectionWidget*> section,
++		const std::shared_ptr<Ui::ChatTheme> &theme) {
++	const auto installedTheme = _chatStyleApplied
++		? _window->chatStyleTheme()
++		: nullptr;
++	const auto installedSurface = _window->chatStyle()->surface();
++	applyChatStyle(theme);
++	auto result = Ui::GrabWidget(section);
++	if (installedTheme) {
++		_window->setChatStyleTheme(installedTheme, installedSurface);
++	}
++	return result;
++}
++
++void WindowListDelegate::paintChatBackground(
++		not_null<Window::SectionWidget*> section,
++		not_null<Ui::ChatTheme*> theme,
++		QRect clip) const {
++	const auto st = _window->chatStyle();
++	if (st->surface() == Ui::ChatSurface::Page) {
++		QPainter(section).fillRect(clip, Ui::PageSurfaceColor(*st));
++	} else {
++		Window::SectionWidget::PaintBackground(_window, theme, section, clip);
++	}
++}
++
++void WindowListDelegate::updateBottomShadow(
++		base::unique_qptr<Ui::PlainShadow> &shadow,
++		not_null<Window::SectionWidget*> section,
++		QRect scroll) const {
++	if (!Core::App().settings().plainMode()) {
++		shadow = nullptr;
++		return;
++	} else if (!shadow) {
++		shadow = base::make_unique_q<Ui::PlainShadow>(section);
++		if (!section->animatingShow()) {
++			shadow->show();
++		}
++	}
++	const auto left = std::max(
++		scroll.x(),
++		_window->adaptive().isOneColumn() ? 0 : st::lineWidth);
++	shadow->setGeometry(
++		left,
++		rect::bottom(scroll) - st::lineWidth,
++		rect::right(scroll) - left,
++		st::lineWidth);
++}
++
++bool ListWidget::elementBubblelessIncoming() {
++	return _bubblelessIncoming;
++}
++
++void ListWidget::applyBubblelessIncoming() {
++	for (const auto views : { &_views, &_viewsCapacity }) {
++		for (const auto &[item, view] : *views) {
++			if (const auto raw = view.get()) {
++				raw->refreshBubbleless();
++				raw->setPendingResize();
++			}
++		}
++	}
++	if (const auto about = aboutView(); about && about->view()) {
++		about->view()->setPendingResize();
++	}
++	if (_reactionsManager) {
++		_reactionsManager->updateButton({});
++	}
++	if (_replyButtonManager) {
++		_replyButtonManager->updateButton({});
++	}
++	markReadMetricsStale();
++	updateItemsGeometry();
++	update();
++	mouseActionUpdate();
++}
++
++int ListWidget::refreshPlainRunStart(int index) {
++	auto result = -1;
++	for (auto i = index; i != 0;) {
++		const auto view = _items[--i].get();
++		if (!view->isHidden()) {
++			result = i;
++			if (!view->isAttachedToPrevious()) {
++				break;
++			}
++		}
++	}
++	return (result >= 0) ? result : refreshFirstShown();
++}
++
++ListWidget::PlainRun ListWidget::startPlainRun(
++		not_null<const Element*> view) const {
++	const auto minute = _bubblelessIncoming
++		? BottomInfoMinuteFromView(view)
++		: 0;
++	return { .startMinute = minute, .lastMinute = minute };
++}
++
++bool ListWidget::continuePlainRun(
++		PlainRun &run,
++		not_null<const Element*> previous,
++		not_null<const Element*> next,
++		bool attached) const {
++	if (!_bubblelessIncoming) {
++		return attached;
++	}
++	const auto out = next->hasOutLayout();
++	const auto minute = BottomInfoMinuteFromView(next);
++	const auto inTime = !next->data()->isPost()
++		&& (std::abs(minute - run.lastMinute) < kPlainRunBreakMinutes)
++		&& (std::abs(minute - run.startMinute) < kPlainRunLimitMinutes);
++	const auto result = attached
++		&& (previous->hasOutLayout() == out)
++		&& (out || inTime);
++	if (!result) {
++		run.startMinute = minute;
++	}
++	run.lastMinute = minute;
++	run.mayMove = result || next->isAttachedToPrevious();
++	return result;
++}
++
++ListWidget::RowTextState ListWidget::stateUnderReactionButton(
++		QPoint point,
++		not_null<Reactions::ButtonParameters*> parameters) const {
++	auto result = RowTextState();
++	if (!_bubblelessIncoming
++		|| !_useCornerReaction
++		|| _reactionsManager->overExpandedButton(point)) {
++		return result;
++	}
++	const auto view = strictFindItemByY(point.y());
++	result.view = view;
++	if (!view || !view->bubbleless()) {
++		return result;
++	}
++	const auto itemPoint = mapPointToItem(point, view);
++	*parameters = reactionButtonParameters(view, itemPoint, TextState());
++	auto button = QRect(QPoint(), st::reactionCornerSize);
++	button.moveCenter(parameters->center);
++	if (parameters->context && button.contains(parameters->pointer)) {
++		result.request = rowTextStateRequest();
++		result.state = view->textState(itemPoint, *result.request);
++	}
++	return result;
++}
++
++} // namespace HistoryView
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.cpp b/Telegram/SourceFiles/history/view/media/history_view_document.cpp
+@@ -639,2 +639,1 @@
+-					- st::msgPadding.left()
+-					- st::msgPadding.right();
++					- rect::m::sum::h(_parent->bubblePadding());
+@@ -669,1 +668,1 @@
+-	const auto &st = thumbed ? st::msgFileThumbLayout : st::msgFileLayout;
++	const auto &st = fileLayout(thumbed != nullptr);
+@@ -691,1 +690,1 @@
+-		accumulate_max(maxWidth, tleft + MaxStatusWidth(_data) + unread + _parent->skipBlockWidth() + st::msgPadding.right());
++		accumulate_max(maxWidth, tleft + MaxStatusWidth(_data) + unread + _parent->skipBlockWidth() + _parent->bubblePadding().right());
+@@ -725,3 +724,1 @@
+-	if (!isBubbleTop()) {
+-		minHeight -= st::msgFileTopMinus;
+-	}
++	minHeight -= countTopMinus();
+@@ -730,4 +727,4 @@
+-		auto captionw = maxWidth
+-			- st::msgPadding.left()
+-			- st::msgPadding.right();
+-		minHeight += voice->transcribeText.countHeight(captionw);
++		const auto &padding = _parent->bubblePadding();
++		auto captionw = maxWidth - rect::m::sum::h(padding);
++		minHeight += transcribeSkip()
++			+ voice->transcribeText.countHeight(captionw);
+@@ -735,1 +732,1 @@
+-			minHeight += st::msgPadding.bottom();
++			minHeight += padding.bottom();
+@@ -746,1 +743,1 @@
+-	const auto &st = thumbed ? st::msgFileThumbLayout : st::msgFileLayout;
++	const auto &st = fileLayout(thumbed != nullptr);
+@@ -782,1 +779,1 @@
+-		accumulate_min(newWidth, maxWidth());
++		accumulate_min(newWidth, std::max(maxWidth(), bubbleWidthLimit()));
+@@ -785,4 +782,3 @@
+-	if (!isBubbleTop()) {
+-		newHeight -= st::msgFileTopMinus;
+-	}
+-	auto captionw = newWidth - st::msgPadding.left() - st::msgPadding.right();
++	newHeight -= countTopMinus();
++	const auto &padding = _parent->bubblePadding();
++	auto captionw = newWidth - rect::m::sum::h(padding);
+@@ -790,1 +786,2 @@
+-		newHeight += voice->transcribeText.countHeight(captionw);
++		newHeight += transcribeSkip()
++			+ voice->transcribeText.countHeight(captionw);
+@@ -794,1 +791,1 @@
+-			newHeight += st::msgPadding.bottom();
++			newHeight += padding.bottom();
+@@ -800,1 +797,1 @@
+-			newHeight += st::msgPadding.bottom();
++			newHeight += padding.bottom();
+@@ -817,1 +814,2 @@
+-	if (width < st::msgPadding.left() + st::msgPadding.right() + 1) return;
++	const auto &padding = _parent->bubblePadding();
++	if (width < rect::m::sum::h(padding) + 1) return;
+@@ -831,1 +829,1 @@
+-	int captionw = width - st::msgPadding.left() - st::msgPadding.right();
++	int captionw = width - rect::m::sum::h(padding);
+@@ -843,1 +841,1 @@
+-	const auto topMinus = isBubbleTop() ? 0 : st::msgFileTopMinus;
++	const auto topMinus = countTopMinus();
+@@ -845,3 +843,1 @@
+-	const auto &st = (mode == LayoutMode::Full)
+-		? (thumbed ? st::msgFileThumbLayout : st::msgFileLayout)
+-		: (thumbed ? st::msgFileThumbLayoutGrouped : st::msgFileLayoutGrouped);
++	const auto &st = fileLayout(thumbed != nullptr, mode);
+@@ -1089,1 +1085,1 @@
+-	auto namewidth = width - nameleft - nameright;
++	auto namewidth = controlsWidth(width) - nameleft - nameright;
+@@ -1199,0 +1196,1 @@
++		captiontop += transcribeSkip();
+@@ -1203,1 +1200,1 @@
+-			{ st::msgPadding.left(), bottom },
++			{ padding.left(), captiontop },
+@@ -1218,1 +1215,1 @@
+-			.position = { st::msgPadding.left(), captiontop },
++			.position = { padding.left(), captiontop },
+@@ -1340,1 +1337,1 @@
+-	auto topMinus = isBubbleTop() ? 0 : st::msgFileTopMinus;
++	auto topMinus = countTopMinus();
+@@ -1343,3 +1340,1 @@
+-	const auto &st = (mode == LayoutMode::Full)
+-		? (thumbed ? st::msgFileThumbLayout : st::msgFileLayout)
+-		: (thumbed ? st::msgFileThumbLayoutGrouped : st::msgFileLayoutGrouped);
++	const auto &st = fileLayout(thumbed, mode);
+@@ -1405,1 +1400,1 @@
+-	auto topMinus = isBubbleTop() ? 0 : st::msgFileTopMinus;
++	auto topMinus = countTopMinus();
+@@ -1407,3 +1402,1 @@
+-	const auto &st = (mode == LayoutMode::Full)
+-		? (thumbed ? st::msgFileThumbLayout : st::msgFileLayout)
+-		: (thumbed ? st::msgFileThumbLayoutGrouped : st::msgFileLayoutGrouped);
++	const auto &st = fileLayout(thumbed, mode);
+@@ -1432,1 +1425,2 @@
+-	if (width < st::msgPadding.left() + st::msgPadding.right() + 1) {
++	const auto &padding = _parent->bubblePadding();
++	if (width < rect::m::sum::h(padding) + 1) {
+@@ -1441,1 +1435,1 @@
+-	const auto topMinus = isBubbleTop() ? 0 : st::msgFileTopMinus;
++	const auto topMinus = countTopMinus();
+@@ -1443,3 +1437,1 @@
+-	const auto &st = (mode == LayoutMode::Full)
+-		? (thumbed ? st::msgFileThumbLayout : st::msgFileLayout)
+-		: (thumbed ? st::msgFileThumbLayoutGrouped : st::msgFileLayoutGrouped);
++	const auto &st = fileLayout(thumbed != nullptr, mode);
+@@ -1449,1 +1441,1 @@
+-	auto namewidth = width - nameleft - nameright;
++	auto namewidth = controlsWidth(width) - nameleft - nameright;
+@@ -1525,1 +1517,1 @@
+-			auto captionw = width - st::msgPadding.left() - st::msgPadding.right();
++			auto captionw = width - rect::m::sum::h(padding);
+@@ -1527,0 +1520,1 @@
++			bottom += transcribeSkip();
+@@ -1530,2 +1523,2 @@
+-					point - QPoint(st::msgPadding.left(), bottom),
+-					width - st::msgPadding.left() - st::msgPadding.right(),
++					point - QPoint(padding.left(), bottom),
++					captionw,
+@@ -1549,2 +1542,2 @@
+-				point - QPoint(st::msgPadding.left(), bottom),
+-				width - st::msgPadding.left() - st::msgPadding.right(),
++				point - QPoint(padding.left(), bottom),
++				width - rect::m::sum::h(padding),
+@@ -1555,1 +1548,1 @@
+-		auto captionw = width - st::msgPadding.left() - st::msgPadding.right();
++		auto captionw = width - rect::m::sum::h(padding);
+@@ -1558,1 +1551,1 @@
+-			painth -= st::msgPadding.bottom();
++			painth -= padding.bottom();
+@@ -1561,1 +1554,1 @@
+-		painth -= st::msgPadding.bottom();
++		painth -= padding.bottom();
+@@ -1587,1 +1580,1 @@
+-		const auto &st = thumbed ? st::msgFileThumbLayout : st::msgFileLayout;
++		const auto &st = fileLayout(thumbed != nullptr);
+@@ -1595,1 +1588,4 @@
+-				/ float64(width() - transcribeWidth - nameleft - nameright),
++				/ float64(controlsWidth(width())
++					- transcribeWidth
++					- nameleft
++					- nameright),
+@@ -2037,0 +2034,31 @@
++const style::HistoryFileLayout &Document::fileLayout(
++		bool thumbed,
++		LayoutMode mode) const {
++	if (mode == LayoutMode::Full) {
++		return DocumentFileLayout(_parent, thumbed);
++	} else if (_parent->bubbleless()) {
++		return thumbed
++			? st::msgFileThumbLayoutGroupedBubbleless
++			: st::msgFileLayoutGroupedBubbleless;
++	}
++	return thumbed
++		? st::msgFileThumbLayoutGrouped
++		: st::msgFileLayoutGrouped;
++}
++
++int Document::countTopMinus() const {
++	return (isBubbleTop() || _parent->bubbleless())
++		? 0
++		: st::msgFileTopMinus;
++}
++
++int Document::transcribeSkip() const {
++	return _parent->bubbleless() ? st::msgFileLayout.padding.bottom() : 0;
++}
++
++int Document::controlsWidth(int width) const {
++	return (_parent->bubbleless() && Has<HistoryDocumentVoice>())
++		? std::min(width, maxWidth())
++		: width;
++}
++
+@@ -2040,1 +2067,1 @@
+-		return st::msgPadding;
++		return _parent->bubblePadding();
+@@ -2042,1 +2069,1 @@
+-	const auto padding = st::msgFileThumbLayout.padding;
++	const auto padding = fileLayout(true).padding;
+@@ -2045,0 +2073,8 @@
++int Document::bubbleWidthLimit() const {
++	const auto voice = Get<HistoryDocumentVoice>();
++	return (voice && _parent->bubbleless())
++		? (voice->transcribeText.maxWidth()
++			+ rect::m::sum::h(_parent->bubblePadding()))
++		: 0;
++}
++
+@@ -2078,1 +2113,1 @@
+-	const auto padding = st::msgPadding.left() + st::msgPadding.right();
++	const auto padding = rect::m::sum::h(_parent->bubblePadding());
+@@ -2080,1 +2115,3 @@
+-	const auto proseCapped = std::min(proseFull, int(st::msgMaxWidth));
++	const auto proseCapped = _parent->bubbleless()
++		? proseFull
++		: std::min(proseFull, int(st::msgMaxWidth));
+@@ -2087,0 +2125,5 @@
++QMargins Document::paddingForGrouping() const {
++	const auto thumbed = Has<HistoryDocumentThumbed>();
++	return fileLayout(thumbed, LayoutMode::Grouped).padding;
++}
++
+@@ -2090,1 +2132,1 @@
+-	const auto &st = (thumbed ? st::msgFileThumbLayoutGrouped : st::msgFileLayoutGrouped);
++	const auto &st = fileLayout(thumbed != nullptr, LayoutMode::Grouped);
+@@ -2094,2 +2136,1 @@
+-			- st::msgPadding.left()
+-			- st::msgPadding.right();
++			- rect::m::sum::h(_parent->bubblePadding());
+@@ -2103,1 +2144,1 @@
+-	const auto &st = (thumbed ? st::msgFileThumbLayoutGrouped : st::msgFileLayoutGrouped);
++	const auto &st = fileLayout(thumbed != nullptr, LayoutMode::Grouped);
+@@ -2107,2 +2148,1 @@
+-			- st::msgPadding.left()
+-			- st::msgPadding.right();
++			- rect::m::sum::h(_parent->bubblePadding());
+@@ -2425,0 +2466,11 @@
++const style::HistoryFileLayout &DocumentFileLayout(
++		not_null<const Element*> view,
++		bool thumbed) {
++	if (view->bubbleless()) {
++		return thumbed
++			? st::msgFileThumbLayoutBubbleless
++			: st::msgFileLayoutBubbleless;
++	}
++	return thumbed ? st::msgFileThumbLayout : st::msgFileLayout;
++}
++
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.h b/Telegram/SourceFiles/history/view/media/history_view_document.h
+@@ -14,0 +15,4 @@
++namespace style {
++struct HistoryFileLayout;
++} // namespace style
++
+@@ -76,0 +81,1 @@
++	int bubbleWidthLimit() const override;
+@@ -77,0 +83,1 @@
++	QMargins paddingForGrouping() const override;
+@@ -120,0 +127,7 @@
++	[[nodiscard]] const style::HistoryFileLayout &fileLayout(
++		bool thumbed,
++		LayoutMode mode = LayoutMode::Full) const;
++	[[nodiscard]] int countTopMinus() const;
++	[[nodiscard]] int transcribeSkip() const;
++	[[nodiscard]] int controlsWidth(int width) const;
++
+@@ -219,0 +233,4 @@
++[[nodiscard]] const style::HistoryFileLayout &DocumentFileLayout(
++	not_null<const Element*> view,
++	bool thumbed);
++
+
+diff --git a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
+@@ -1846,1 +1846,1 @@
+-		} : Fn<void()>();
++		} : Ui::WalletGiftCraftLauncher(box, show, e.uniqueGift);
+

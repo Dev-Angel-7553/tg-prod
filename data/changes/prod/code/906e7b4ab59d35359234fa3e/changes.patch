@@ -1,0 +1,39 @@
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_top_bar_suggestion_content.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_top_bar_suggestion_content.cpp
+@@ -25,1 +24,0 @@
+-#include "ui/wrap/padding_wrap.h"
+@@ -281,3 +280,3 @@
+-	const auto buttons = content->add(object_ptr<Ui::FixedHeightWidget>(
+-		content,
+-		st::dialogsUnconfirmedAuthButton.height));
++	const auto buttons = content->add(
++		object_ptr<Ui::RpWidget>(content),
++		padding);
+@@ -321,10 +320,17 @@
+-	buttons->sizeValue(
+-	) | rpl::filter_size(
+-	) | rpl::on_next([=](const QSize &s) {
+-		const auto halfWidth = (s.width() - rect::m::sum::h(padding)) / 2;
+-		yes->moveToLeft(
+-			padding.left() + (halfWidth - yes->width()) / 2,
+-			0);
+-		no->moveToLeft(
+-			padding.left() + halfWidth + (halfWidth - no->width()) / 2,
+-			0);
++	rpl::combine(
++		buttons->widthValue(),
++		yes->naturalWidthValue(),
++		no->naturalWidthValue()
++	) | rpl::on_next([=](int width, int yesWidth, int noWidth) {
++		yes->resizeToNaturalWidth(width);
++		no->resizeToNaturalWidth(width);
++		const auto space = width - yesWidth - noWidth;
++		if (space >= 0) {
++			yes->moveToLeft(space / 4, 0);
++			no->moveToRight(space / 4, 0);
++			buttons->resize(width, yes->height());
++		} else {
++			yes->moveToLeft((width - yes->width()) / 2, 0);
++			no->moveToLeft((width - no->width()) / 2, yes->height());
++			buttons->resize(width, yes->height() + no->height());
++		}
+

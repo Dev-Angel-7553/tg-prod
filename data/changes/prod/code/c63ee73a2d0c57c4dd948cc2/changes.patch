@@ -1,0 +1,21 @@
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -4252,0 +4253,4 @@
++bool ChatWidget::preventsLock(Fn<void()> &&continueCallback) const {
++	return _composeControls->preventsClose(std::move(continueCallback));
++}
++
+@@ -4254,1 +4258,1 @@
+-	if (_composeControls->preventsClose(base::duplicate(continueCallback))) {
++	if (preventsLock(base::duplicate(continueCallback))) {
+
+diff --git a/Telegram/SourceFiles/mainwidget.cpp b/Telegram/SourceFiles/mainwidget.cpp
+@@ -2495,0 +2496,8 @@
++bool MainWidget::preventsLock(Fn<void()> callback) const {
++	const auto chat = dynamic_cast<HistoryView::ChatWidget*>(
++		_mainSection.data());
++	return chat
++		? chat->preventsLock(std::move(callback))
++		: preventsCloseSection(std::move(callback));
++}
++
+

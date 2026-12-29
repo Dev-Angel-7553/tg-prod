@@ -1,0 +1,1073 @@
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_list.cpp b/Telegram/SourceFiles/dialogs/dialogs_news_list.cpp
+@@ -39,0 +40,1 @@
++#include "history/history_item_components.h"
+@@ -131,0 +133,4 @@
++[[nodiscard]] bool IsUncovered(const std::unique_ptr<Ui::NewsRow> &row) {
++	return !row->covered();
++}
++
+@@ -141,0 +147,6 @@
++[[nodiscard]] int SavePadding(bool shown) {
++	return shown
++		? (st::newsInterestsSaveHeight + 2 * st::newsInterestsSaveBottom)
++		: 0;
++}
++
+@@ -167,0 +179,4 @@
++	[[nodiscard]] bool fresh() const {
++		return list.empty() && (removedSlot < 0);
++	}
++
+@@ -168,0 +184,1 @@
++	int rows = 0;
+@@ -179,1 +195,1 @@
+-	bool checkQueued = false;
++	bool finished = false;
+@@ -187,0 +204,1 @@
++, _session(&controller->session())
+@@ -199,1 +216,1 @@
+-	_controller->session().data().sessionDataAboutToBeCleared(
++	_session->data().sessionDataAboutToBeCleared(
+@@ -211,1 +228,6 @@
+-	if (_feed) {
++	if (_parked) {
++		removeForbidden();
++	}
++	const auto parked = base::take(_parked);
++	_returned = _feed && (_type == Api::NewsFeedType::ForYou);
++	if (_feed && !parked) {
+@@ -212,0 +235,19 @@
++	} else if (worthKeeping()) {
++		_session->api().newsInterests().reload();
++		_session->api().newsSettings().reload();
++		auto retried = false;
++		for (auto &ads : _ads) {
++			if (!ads.fresh()) {
++				ads.finished = false;
++			} else if (ads.finished && !retried) {
++				ads.finished = false;
++				retried = true;
++			}
++		}
++		_autoLoad = true;
++		refreshShownPeers();
++		queueTranslate();
++		return;
++	} else if (_feed) {
++		clearData();
++		_autoLoad = true;
+@@ -215,1 +256,1 @@
+-		&_controller->session(),
++		_session,
+@@ -220,0 +262,74 @@
++void NewsList::park() {
++	if (!_anchor.row) {
++		_anchor = findAnchor(true);
++	}
++	_parked = true;
++	_returned = false;
++	_tabSelected = [] { return false; };
++	_menu = nullptr;
++	setSelected(nullptr);
++	setPressed(nullptr);
++	_swipe = Swipe();
++	setController(nullptr);
++	confirmHidden(0, 0);
++	removeBlock();
++	if (_interestsState == InterestsState::Shown
++		|| _interestsState == InterestsState::Skipped) {
++		_interestsState = InterestsState::Pending;
++	}
++	if (_interestsFailed) {
++		_interestsAnswered = false;
++	}
++	_offerClosed = false;
++	_offerChoosing = false;
++	refreshShownPeers();
++}
++
++bool NewsList::attach(not_null<Window::SessionController*> controller) {
++	removeForbidden();
++	if (!worthKeeping()) {
++		return false;
++	}
++	setController(controller);
++	mutate([&] {
++		decideInterests();
++		if (offerAllowed() && hasOfferItem(offerTarget())) {
++			showOffer();
++		} else if (_interestsState == InterestsState::None) {
++			startOffer();
++		}
++	});
++	return true;
++}
++
++void NewsList::setController(Window::SessionController *controller) {
++	_controller = controller;
++	for (const auto &ads : _ads) {
++		for (const auto &entry : ads.list) {
++			if (const auto widget = entry.widget.get()) {
++				widget->setController(controller);
++			}
++		}
++	}
++	setEnabled(controller != nullptr);
++}
++
++bool NewsList::hasPosts() const {
++	return ranges::any_of(_rows, IsUncovered);
++}
++
++bool NewsList::worthKeeping() const {
++	return _feed && (hasPosts() || (!_receivedPage && _feed->loading()));
++}
++
++void NewsList::removeForbidden() {
++	for (auto i = 0; i < int(_rows.size());) {
++		const auto channel = _rows[i]->history()->peer->asChannel();
++		if (channel && channel->isForbidden()) {
++			removePeer(channel);
++		} else {
++			++i;
++		}
++	}
++}
++
+@@ -224,1 +339,1 @@
+-		&_controller->session(),
++		_session,
+@@ -243,1 +358,1 @@
+-		auto &interests = _controller->session().api().newsInterests();
++		auto &interests = _session->api().newsInterests();
+@@ -248,1 +363,1 @@
+-		) | rpl::take(1) | rpl::on_next([=](Status status) {
++		) | rpl::on_next([=](Status status) {
+@@ -255,1 +370,3 @@
+-	requestAds();
++	if (_query.isEmpty()) {
++		requestAds(_ads.emplace_back());
++	}
+@@ -263,1 +380,1 @@
+-		&_controller->session(),
++		_session,
+@@ -304,0 +422,1 @@
++	_returned = _returned && window()->isActiveWindow();
+@@ -312,1 +430,2 @@
+-	if (_type != Api::NewsFeedType::Added || _readCheckQueued) {
++	const auto forYou = (_type == Api::NewsFeedType::ForYou);
++	if ((forYou && !_unseen.current()) || _readCheckQueued) {
+@@ -319,1 +438,4 @@
+-		if (!_feed || _mutating) {
++		if (forYou) {
++			checkUnseen();
++			return;
++		} else if (!_feed || _mutating) {
+@@ -371,1 +493,1 @@
+-	const auto session = &_controller->session();
++	const auto session = _session;
+@@ -425,0 +548,13 @@
++	} else if (_query.isEmpty()) {
++		owner->historyAccessLost(
++		) | rpl::on_next([=](not_null<History*> history) {
++			removePeer(history->peer);
++		}, _dataLifetime);
++
++		session->changes().realtimeMessageUpdates(
++			Data::MessageUpdate::Flag::Edited
++		) | rpl::on_next([=](const Data::MessageUpdate &update) {
++			if (update.item->Has<HistoryServiceClearHistory>()) {
++				removeItem(update.item);
++			}
++		}, _dataLifetime);
+@@ -430,1 +565,1 @@
+-	const auto session = &_controller->session();
++	const auto session = _session;
+@@ -492,1 +627,3 @@
+-	if (!_translator || (!_translator->enabled() && !collecting)) {
++	if (_parked
++		|| !_translator
++		|| (!_translator->enabled() && !collecting)) {
+@@ -529,1 +666,1 @@
+-	const auto owner = &_controller->session().data();
++	const auto owner = &_session->data();
+@@ -531,1 +668,2 @@
+-	const auto rowsWere = _rows.size();
++	const auto above = page.refresh && (hasPosts() || !_hidden.empty());
++	const auto rowsWere = int(_rows.size());
+@@ -534,1 +672,4 @@
+-	_autoLoad = !forYou && page.advanced;
++	_autoLoad = page.refresh || (!forYou && page.advanced);
++	if (above && !page.ids.empty() && !_anchor.row) {
++		_anchor = findAnchor(true);
++	}
+@@ -538,1 +679,1 @@
+-			if (index == page.interests) {
++			if (index == page.interests && !page.refresh) {
+@@ -565,1 +706,1 @@
+-		if (page.interests == count) {
++		if (page.interests == count && !page.refresh) {
+@@ -567,0 +709,1 @@
++		const auto added = int(_rows.size()) - rowsWere;
+@@ -569,1 +711,1 @@
+-			_offerRows = std::min(int(_rows.size()), kTranslateOfferRows);
++			_offerRows = std::min(added, kTranslateOfferRows);
+@@ -571,1 +713,1 @@
+-		if (forYou && _rows.size() > rowsWere) {
++		if (forYou && added > 0) {
+@@ -574,2 +716,7 @@
+-		if (_query.isEmpty() && _rows.size() > rowsWere) {
+-			_sampleRows = int(_rows.size() - rowsWere);
++		if (page.refresh && added > 0) {
++			_feed->resumeAfterPrepend();
++			if (above) {
++				moveAbove(added);
++			}
++		} else if (_query.isEmpty() && added > 0) {
++			_sampleRows = added;
+@@ -588,0 +736,12 @@
++void NewsList::moveAbove(int added) {
++	std::rotate(begin(_rows), end(_rows) - added, end(_rows));
++	_offerRows += added;
++	if (!_blockAfter && _interestsState != InterestsState::None) {
++		_blockAfter = _rows[added - 1].get();
++	}
++	_unseen = _unseen.current() + added;
++	_ads.insert(begin(_ads), Ads{ .rows = added });
++	_adsReach = 0;
++	_bottomPadding = std::max(_bottomPadding, viewportHeight());
++}
++
+@@ -599,1 +758,3 @@
+-	if (_interestsState != InterestsState::Pending || !_interestsAnswered) {
++	if (!_controller
++		|| _interestsState != InterestsState::Pending
++		|| !_interestsAnswered) {
+@@ -602,1 +763,1 @@
+-	const auto &interests = _controller->session().api().newsInterests();
++	const auto &interests = _session->api().newsInterests();
+@@ -607,1 +767,0 @@
+-		_blockAfter = nullptr;
+@@ -641,1 +801,1 @@
+-	_controller->session().api().newsInterests().save(
++	_session->api().newsInterests().save(
+@@ -650,1 +809,0 @@
+-		_blockAfter = nullptr;
+@@ -666,1 +825,1 @@
+-	_controller->session().api().newsSettings().saveForYou(
++	_session->api().newsSettings().saveForYou(
+@@ -746,1 +905,2 @@
+-	return _offerOff
++	return _controller
++		&& _offerOff
+@@ -808,1 +968,1 @@
+-	const auto known = _controller->session().data().message(_offerItem);
++	const auto known = _session->data().message(_offerItem);
+@@ -877,1 +1037,1 @@
+-		_controller->session().api().newsSettings().answerTranslationOffer();
++		_session->api().newsSettings().answerTranslationOffer();
+@@ -971,1 +1131,1 @@
+-	const auto &settings = _controller->session().api().newsSettings();
++	const auto &settings = _session->api().newsSettings();
+@@ -1054,1 +1214,1 @@
+-		_controller->session().api().newsReadMark().revokePending();
++		_session->api().newsReadMark().revokePending();
+@@ -1188,1 +1348,2 @@
+-	if (int(i - begin(_rows)) < _offerRows) {
++	const auto index = int(i - begin(_rows));
++	if (index < _offerRows) {
+@@ -1190,0 +1352,13 @@
++	if (index >= int(_rows.size()) - _sampleRows) {
++		--_sampleRows;
++	}
++	auto till = 0;
++	for (auto j = begin(_ads); j != end(_ads); ++j) {
++		till += j->rows;
++		if (index < till) {
++			if (!--j->rows) {
++				_ads.erase(j);
++			}
++			break;
++		}
++	}
+@@ -1192,1 +1366,1 @@
+-		_controller->session().api().feedEvents().release(hidden->dislike);
++		_session->api().feedEvents().release(hidden->dislike);
+@@ -1194,0 +1369,3 @@
++	if (index < _unseen.current()) {
++		setUnseen(_unseen.current() - 1);
++	}
+@@ -1213,1 +1390,2 @@
+-	_ads = nullptr;
++	_returned = false;
++	_ads.clear();
+@@ -1238,1 +1416,2 @@
+-	_saveBottomPadding = 0;
++	_bottomPadding = 0;
++	_unseen = 0;
+@@ -1255,1 +1434,5 @@
+-void NewsList::requestAds() {
++void NewsList::requestAds(Ads &ads) {
++	if (_feed->adsLoading()) {
++		return;
++	}
++	ads.loading = true;
+@@ -1257,20 +1440,16 @@
+-		if (batch.list.empty() && !_ads) {
+-			return;
+-		}
+-		mutate([&] {
+-			if (batch.list.empty()) {
+-				_ads = nullptr;
+-				return;
+-			}
+-			auto first = !_ads;
+-			if (first) {
+-				_ads = std::make_unique<Ads>();
+-			}
+-			_ads->loading = false;
+-			for (auto &ad : batch.list) {
+-				_ads->list.push_back({
+-					.data = std::move(ad),
+-					.postsAfter = (first
+-						? batch.firstAfter
+-						: batch.postsBetween),
+-					.first = first,
++		const auto i = ranges::find(_ads, true, &Ads::loading);
++		if (i != end(_ads)) {
++			i->loading = false;
++			if (!batch.list.empty()) {
++				mutate([&] {
++					auto first = i->fresh();
++					for (auto &ad : batch.list) {
++						i->list.push_back({
++							.data = std::move(ad),
++							.postsAfter = (first
++								? batch.firstAfter
++								: batch.postsBetween),
++							.first = first,
++						});
++						first = false;
++					}
+@@ -1278,1 +1457,6 @@
+-				first = false;
++			} else if (_type == Api::NewsFeedType::Added && !i->list.empty()) {
++				mutate([&] {
++					_ads.clear();
++				});
++			} else {
++				i->finished = true;
+@@ -1280,1 +1464,1 @@
+-		});
++		}
+@@ -1285,2 +1469,6 @@
+-int NewsList::placeAd(int row, int posts, int top, int newWidth) {
+-	const auto ads = _ads.get();
++int NewsList::placeAd(
++		Ads *ads,
++		int row,
++		int posts,
++		int top,
++		int newWidth) {
+@@ -1312,1 +1500,4 @@
+-	const auto fits = counted
++	const auto reused = (_type == Api::NewsFeedType::ForYou)
++		&& (entry.slot >= 0);
++	const auto closes = entry.first && (ads == &_ads.back());
++	const auto fits = (reused || counted)
+@@ -1315,2 +1506,2 @@
+-		&& (entry.first || row < ads->postsEnd);
+-	const auto ending = entry.first
++		&& (closes || row < ads->postsEnd);
++	const auto ending = closes
+@@ -1318,0 +1510,6 @@
++	const auto showsAd = [](const Ads &below) {
++		const auto widget = below.list.empty()
++			? nullptr
++			: below.list.front().widget.get();
++		return widget && !widget->isHidden();
++	};
+@@ -1320,0 +1518,13 @@
++	} else if (entry.slot < 0
++		&& ads->lastSlot >= 0
++		&& std::any_of(ads + 1, _ads.data() + _ads.size(), showsAd)) {
++		auto left = kAdScreensBetween * ads->viewport;
++		for (auto i = row; i < ads->postsEnd && left > 0; ++i) {
++			left -= _rows[i]->resizeGetHeight(
++				newWidth,
++				_expanded,
++				_translator.get());
++		}
++		if (left > 0) {
++			return top;
++		}
+@@ -1359,8 +1569,4 @@
+-void NewsList::finishAds(int bottom) {
+-	const auto ads = _ads.get();
+-	if (!ads) {
+-		return;
+-	}
+-	const auto count = int(ads->list.size());
+-	for (auto i = ads->shown; i != count; ++i) {
+-		const auto widget = ads->list[i].widget.get();
++void NewsList::finishAds(Ads &ads, int bottom) {
++	const auto count = int(ads.list.size());
++	for (auto i = ads.shown; i != count; ++i) {
++		const auto widget = ads.list[i].widget.get();
+@@ -1373,2 +1579,2 @@
+-	if (ads->shown > 0) {
+-		const auto widget = ads->list[ads->shown - 1].widget.get();
++	if (ads.shown > 0) {
++		const auto widget = ads.list[ads.shown - 1].widget.get();
+@@ -1381,12 +1587,18 @@
+-		auto &list = _ads->list;
+-		const auto i = ranges::find(list, ad.get(), [](
+-				const Ads::Entry &entry) {
+-			return entry.widget.get();
+-		});
+-		Assert(i != end(list));
+-		const auto index = int(i - begin(list));
+-		if (index + 1 == _ads->shown) {
+-			_ads->removedSlot = std::max(_ads->removedSlot, i->slot);
+-		}
+-		if (index < _ads->shown) {
+-			--_ads->shown;
++		for (auto &ads : _ads) {
++			auto &list = ads.list;
++			const auto i = ranges::find(list, ad.get(), [](
++					const Ads::Entry &entry) {
++				return entry.widget.get();
++			});
++			if (i == end(list)) {
++				continue;
++			}
++			const auto index = int(i - begin(list));
++			if (index + 1 == ads.shown) {
++				ads.removedSlot = std::max(ads.removedSlot, i->slot);
++			}
++			if (index < ads.shown) {
++				--ads.shown;
++			}
++			list.erase(i);
++			return;
+@@ -1394,1 +1605,0 @@
+-		list.erase(i);
+@@ -1399,2 +1610,1 @@
+-	const auto ads = _ads.get();
+-	if (!ads || !ads->shown || ads->checkQueued) {
++	if (_ads.empty() || _adsCheckQueued) {
+@@ -1403,1 +1613,1 @@
+-	ads->checkQueued = true;
++	_adsCheckQueued = true;
+@@ -1406,4 +1616,3 @@
+-		if (_ads) {
+-			_ads->checkQueued = false;
+-			checkVisibleAds();
+-			checkAdsRefill();
++		_adsCheckQueued = false;
++		for (auto &ads : _ads) {
++			checkVisibleAds(ads);
+@@ -1410,0 +1620,1 @@
++		checkAdsRefill();
+@@ -1414,3 +1624,2 @@
+-void NewsList::checkVisibleAds() {
+-	const auto ads = _ads.get();
+-	const auto &list = ads->list;
++void NewsList::checkVisibleAds(Ads &ads) {
++	const auto &list = ads.list;
+@@ -1419,1 +1628,1 @@
+-		begin(list) + ads->shown,
++		begin(list) + ads.shown,
+@@ -1430,1 +1639,1 @@
+-	for (; till != ads->shown; ++till) {
++	for (; till != ads.shown; ++till) {
+@@ -1450,3 +1659,3 @@
+-	const auto wasFrom = std::exchange(ads->visibleFrom, from);
+-	const auto wasTill = std::exchange(ads->visibleTill, till);
+-	for (auto i = wasFrom; i < std::min(wasTill, ads->shown); ++i) {
++	const auto wasFrom = std::exchange(ads.visibleFrom, from);
++	const auto wasTill = std::exchange(ads.visibleTill, till);
++	for (auto i = wasFrom; i < std::min(wasTill, ads.shown); ++i) {
+@@ -1460,1 +1669,2 @@
+-	if ((_tabSelected && !_tabSelected())
++	if (_ads.empty()
++		|| (_tabSelected && !_tabSelected())
+@@ -1466,2 +1676,1 @@
+-	const auto ads = _ads.get();
+-	if (!ads || ads->loading) {
++	if (_feed->adsLoading()) {
+@@ -1471,5 +1680,13 @@
+-	if (ads->lastSlot < 0
+-		|| ads->shown != int(ads->list.size())
+-		|| reach <= ads->lastRow
+-		|| (_feed->full() && ads->lastRow >= ads->postsEnd)) {
+-		return;
++	auto till = 0;
++	for (auto &ads : _ads) {
++		till += ads.rows;
++		const auto above = (&ads != &_ads.back());
++		const auto refill = (ads.lastSlot >= 0)
++			&& (ads.shown == int(ads.list.size()))
++			&& (reach > ads.lastRow)
++			&& (!above || reach <= till)
++			&& ((!above && !_feed->full()) || ads.lastRow < ads.postsEnd);
++		if (!ads.finished && (ads.fresh() || refill)) {
++			requestAds(ads);
++			return;
++		}
+@@ -1477,2 +1693,0 @@
+-	ads->loading = true;
+-	requestAds();
+@@ -1577,1 +1792,3 @@
+-	return (_type == Api::NewsFeedType::ForYou) && _query.isEmpty();
++	return _controller
++		&& (_type == Api::NewsFeedType::ForYou)
++		&& _query.isEmpty();
+@@ -1584,1 +1801,1 @@
+-	_controller->session().api().feedEvents().add(
++	_session->api().feedEvents().add(
+@@ -1597,1 +1814,1 @@
+-	auto &events = _controller->session().api().feedEvents();
++	auto &events = _session->api().feedEvents();
+@@ -1608,1 +1825,1 @@
+-			_controller->session().api().feedEvents().release(dislike);
++			_session->api().feedEvents().release(dislike);
+@@ -1653,1 +1870,1 @@
+-	_controller->session().api().feedEvents().drop(hidden->dislike);
++	_session->api().feedEvents().drop(hidden->dislike);
+@@ -1662,1 +1879,1 @@
+-	const auto added = crl::guard(this, [=] {
++	const auto added = crl::guard(controller, [=] {
+@@ -1678,1 +1895,1 @@
+-	const auto failed = crl::guard(this, [=] {
++	const auto failed = crl::guard(controller, [=] {
+@@ -1681,1 +1898,1 @@
+-	controller->session().api().newsSettings().addDoNotTranslate(
++	_session->api().newsSettings().addDoNotTranslate(
+@@ -1715,0 +1933,1 @@
++		setUnseen(_unseen.current());
+@@ -1721,1 +1939,1 @@
+-	auto &events = _controller->session().api().feedEvents();
++	auto &events = _session->api().feedEvents();
+@@ -1731,1 +1949,1 @@
+-	auto &events = _controller->session().api().feedEvents();
++	auto &events = _session->api().feedEvents();
+@@ -1833,1 +2051,1 @@
+-	if (_mutating) {
++	if (_mutating || !_controller) { // A closed list waits for attach().
+@@ -1838,1 +2056,1 @@
+-		_anchor = findAnchor();
++		_anchor = findAnchor(_unseen.current() > 0);
+@@ -1854,2 +2072,2 @@
+-NewsList::Anchor NewsList::findAnchor() const {
+-	if (_visibleTop <= 0) {
++NewsList::Anchor NewsList::findAnchor(bool always) const {
++	if (_rows.empty() || (_visibleTop <= 0 && !always)) {
+@@ -1859,1 +2077,2 @@
+-	if (i == end(_rows)) {
++	const auto past = (i == end(_rows));
++	if (past && !always) {
+@@ -1862,2 +2081,6 @@
+-	const auto row = i->get();
+-	return { .row = row, .shift = row->top() - _visibleTop };
++	const auto row = past ? _rows.back().get() : i->get();
++	return {
++		.row = row,
++		.shift = row->top() - _visibleTop,
++		.past = past,
++	};
+@@ -1868,0 +2092,15 @@
++	} else if (_parked) {
++		const auto after = std::find_if(
++			std::next(i),
++			_rows.cend(),
++			IsUncovered);
++		const auto before = std::find_if(
++			std::make_reverse_iterator(i),
++			_rows.crend(),
++			IsUncovered);
++		_anchor.row = (after != _rows.cend())
++			? after->get()
++			: (before != _rows.crend())
++			? before->get()
++			: nullptr;
++		return;
+@@ -1880,3 +2118,3 @@
+-	if (const auto row = _anchor.row) {
+-		_scrollToRequests.fire(row->top() - _anchor.shift);
+-		_anchor = Anchor();
++	const auto row = _anchor.row;
++	if (!row) {
++		return;
+@@ -1883,0 +2122,14 @@
++	auto top = row->top() - _anchor.shift;
++	if (_type == Api::NewsFeedType::ForYou
++		&& _query.isEmpty()
++		&& !_anchor.past
++		&& (_parked || !row->covered())) {
++		const auto last = row->top() + std::max(row->height() - 1, 0);
++		top = std::min({
++			top,
++			last - _topSkip,
++			height() - viewportHeight(),
++		});
++	}
++	_scrollToRequests.fire_copy(top);
++	_anchor = Anchor();
+@@ -1933,2 +2185,1 @@
+-	const auto adsPossible = _ads || (_feed && _feed->adsLoading());
+-	const auto scroll = (scrolled && adsPossible)
++	const auto scroll = (scrolled && !_ads.empty())
+@@ -1954,3 +2205,3 @@
+-	const auto respaceAds = _ads
+-		&& !_ads->list.empty()
+-		&& (_ads->viewport != viewportHeight());
++	const auto respaceAds = ranges::any_of(_ads, [&](const Ads &ads) {
++		return !ads.list.empty() && (ads.viewport != viewportHeight());
++	});
+@@ -1959,2 +2210,1 @@
+-			&& _saveBottomPadding > 0
+-			&& !_save.current().has_value())) {
++			&& _bottomPadding > SavePadding(_save.current().has_value()))) {
+@@ -1995,1 +2245,1 @@
+-	if (_visibleBottom > _visibleTop) {
++	if (!_parked && _visibleBottom > _visibleTop) {
+@@ -2008,0 +2259,16 @@
++	if (_returned) {
++		if (!_shown
++			|| !isVisible()
++			|| !_tabSelected()
++			|| window()->isMinimized()
++			|| !window()->isActiveWindow()
++			|| readingHeight() <= 0) {
++			return;
++		}
++		_returned = false;
++		if (feed && feed->newDue() && hasPosts()) {
++			_autoLoad = false;
++			feed->requestNext(portionLimit(true), true);
++			return;
++		}
++	}
+@@ -2034,1 +2300,1 @@
+-int NewsList::portionLimit() const {
++int NewsList::portionLimit(bool first) const {
+@@ -2038,0 +2305,1 @@
++	first = first || _rows.empty();
+@@ -2040,1 +2307,2 @@
+-	if (_sampleUnits > 0
++	if (!first
++		&& _sampleUnits > 0
+@@ -2048,1 +2316,1 @@
+-	const auto limit = _rows.empty()
++	const auto limit = first
+@@ -2076,0 +2345,33 @@
++void NewsList::checkUnseen() {
++	if (!_shown
++		|| !isVisible()
++		|| !_tabSelected()
++		|| window()->isMinimized()
++		|| _anchor.row) {
++		return;
++	} else if (_visibleTop <= 0) {
++		setUnseen(0);
++		return;
++	}
++	const auto till = begin(_rows) + _unseen.current();
++	for (auto i = findRow(readingTop()); i < till; ++i) {
++		const auto row = i->get();
++		if (row->top() + row->height() > _visibleBottom) {
++			break;
++		} else if (!row->covered() && row->top() >= readingTop()) {
++			setUnseen(int(i - begin(_rows)));
++			break;
++		}
++	}
++}
++
++void NewsList::setUnseen(int count) {
++	for (; count > 0; --count) {
++		const auto row = _rows[count - 1].get();
++		if (!row->covered() || row->height() > 0) {
++			break;
++		}
++	}
++	_unseen = count;
++}
++
+@@ -2081,1 +2382,1 @@
+-		&& !_controller->session().supportMode();
++		&& !_session->supportMode();
+@@ -2107,1 +2408,1 @@
+-	auto &mark = _controller->session().api().newsReadMark();
++	auto &mark = _session->api().newsReadMark();
+@@ -2146,1 +2447,1 @@
+-		_controller->session().api().newsReadMark().dropPending();
++		_session->api().newsReadMark().dropPending();
+@@ -2202,1 +2503,7 @@
+-	if (const auto ads = _ads.get()) {
++	auto adsTill = 0;
++	for (auto &ads : _ads) {
++		const auto from = adsTill;
++		adsTill = (&ads == &_ads.back())
++			? int(_rows.size())
++			: (from + ads.rows);
++		const auto none = rend(_rows) - from;
+@@ -2204,2 +2511,2 @@
+-			rbegin(_rows),
+-			rend(_rows),
++			rend(_rows) - adsTill,
++			none,
+@@ -2210,2 +2517,2 @@
+-		if (ads->viewport != viewport || newWidth != width()) {
+-			for (auto &entry : ads->list) {
++		if (ads.viewport != viewport || newWidth != width()) {
++			for (auto &entry : ads.list) {
+@@ -2215,4 +2522,4 @@
+-		ads->shown = 0;
+-		ads->postsEnd = int(rend(_rows) - last);
+-		ads->lastSlot = -1;
+-		ads->viewport = viewport;
++		ads.shown = 0;
++		ads.postsEnd = (last != none) ? int(rend(_rows) - last) : 0;
++		ads.lastSlot = -1;
++		ads.viewport = viewport;
+@@ -2224,1 +2531,3 @@
+-	top = placeAd(walked, posts, top, newWidth);
++	auto current = _ads.empty() ? nullptr : _ads.data();
++	adsTill = current ? current->rows : 0;
++	top = placeAd(current, walked, posts, top, newWidth);
+@@ -2247,1 +2556,7 @@
+-		top = placeAd(walked, posts, top, newWidth);
++		top = placeAd(current, walked, posts, top, newWidth);
++		if (walked == adsTill) {
++			++current;
++			adsTill += current->rows;
++			posts = 0;
++			top = placeAd(current, walked, posts, top, newWidth);
++		}
+@@ -2252,1 +2567,3 @@
+-	finishAds(top);
++	for (auto &ads : _ads) {
++		finishAds(ads, top);
++	}
+@@ -2257,1 +2574,1 @@
+-		_saveBottomPadding = 0;
++		_bottomPadding = 0;
+@@ -2266,13 +2583,10 @@
+-	if (_save.current().has_value()) {
+-		_saveBottomPadding = st::newsInterestsSaveHeight
+-			+ 2 * st::newsInterestsSaveBottom;
+-	} else if (_saveBottomPadding > 0) {
+-		const auto desiredTop = _anchor.row
+-			? (_anchor.row->top() - _anchor.shift)
+-			: _visibleTop;
+-		const auto needed = (desiredTop > 0)
+-			? std::max(desiredTop + viewportHeight() - top, 0)
+-			: 0;
+-		_saveBottomPadding = std::min(_saveBottomPadding, needed);
+-	}
+-	return top + _saveBottomPadding;
++	const auto desiredTop = _anchor.row
++		? (_anchor.row->top() - _anchor.shift)
++		: _visibleTop;
++	const auto needed = (desiredTop > 0)
++		? std::max(desiredTop + viewportHeight() - top, 0)
++		: 0;
++	_bottomPadding = std::max(
++		std::min(_bottomPadding, needed),
++		SavePadding(_save.current().has_value()));
++	return top + _bottomPadding;
+@@ -2319,1 +2633,1 @@
+-	const auto contentBottom = height() - _saveBottomPadding;
++	const auto contentBottom = height() - _bottomPadding;
+@@ -2573,1 +2887,1 @@
+-	_controller->session().api().feedEvents().add({
++	_session->api().feedEvents().add({
+@@ -2579,1 +2893,1 @@
+-	auto &visit = _controller->session().api().newsVisit();
++	auto &visit = _session->api().newsVisit();
+
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_section.cpp b/Telegram/SourceFiles/dialogs/dialogs_news_section.cpp
+@@ -34,0 +35,1 @@
++#include "ui/wrap/fade_wrap.h"
+@@ -37,0 +39,1 @@
++#include "window/window_controller.h"
+@@ -41,0 +44,1 @@
++#include <QtWidgets/QApplication>
+@@ -48,0 +52,9 @@
++// Named a friend by QEvent for QtTest, QtWebEngine borrows it as well.
++class QSpontaneKeyEvent {
++public:
++	static void SetSpontaneous(not_null<QEvent*> e) {
++		e->setSpontaneous();
++	}
++
++};
++
+@@ -177,0 +190,38 @@
++[[nodiscard]] object_ptr<Ui::ElasticScroll> &KeptForYou(
++		not_null<Main::Session*> session) {
++	static auto Map = base::flat_map<
++		not_null<Main::Session*>,
++		object_ptr<Ui::ElasticScroll>>();
++	auto i = Map.find(session);
++	if (i == end(Map)) {
++		i = Map.emplace(session, nullptr).first;
++		session->lifetime().add([=] { Map.remove(session); });
++	}
++	return i->second;
++}
++
++void FinishWheelGesture(not_null<Ui::ElasticScroll*> scroll) {
++	scroll->returnToOverscrollDefaults();
++
++	auto end = QWheelEvent(
++		QPointF(),
++		QPointF(),
++		QPoint(),
++		QPoint(),
++		Qt::NoButton,
++		QGuiApplication::keyboardModifiers(),
++		Qt::ScrollEnd,
++		false);
++	QSpontaneKeyEvent::SetSpontaneous(&end);
++
++	// Qt releases the grab before filtering, even if another widget owns it.
++	const auto filter = base::unique_qptr<QObject>(
++		base::install_event_filter(qApp, [](not_null<QEvent*> e) {
++			return (e->type() == QEvent::Wheel)
++				? base::EventFilterResult::Cancel
++				: base::EventFilterResult::Continue;
++		}));
++	const auto popup = QApplication::activePopupWidget();
++	qApp->notify(popup ? popup : scroll.get(), &end);
++}
++
+@@ -520,0 +571,1 @@
++	_active = controller->session().api().newsSettings().openAdded() ? 1 : 0;
+@@ -524,0 +576,8 @@
++	_topBar->expandedValue(
++	) | rpl::on_next([=](bool expanded) {
++		for (const auto &[scroll, list] : _lists) {
++			list->setExpanded(expanded);
++		}
++		_results.list->setExpanded(expanded);
++	}, lifetime());
++
+@@ -537,4 +596,8 @@
+-	) | rpl::filter([](not_null<QEvent*> e) {
+-		return (e->type() == QEvent::Show);
+-	}) | rpl::on_next([=] {
+-		WatchTouchWindow(touches, window());
++	) | rpl::on_next([=](not_null<QEvent*> e) {
++		if (e->type() == QEvent::Show) {
++			WatchTouchWindow(touches, window());
++		} else if (e->type() == QEvent::Hide
++			&& controller->adaptive().isOneColumn()
++			&& controller->mainSectionShown()) {
++			_lists[0].list->_returned = true;
++		}
+@@ -543,1 +605,0 @@
+-	_active = controller->session().api().newsSettings().openAdded() ? 1 : 0;
+@@ -583,1 +645,3 @@
+-NewsSection::~NewsSection() = default;
++NewsSection::~NewsSection() {
++	keepForYou();
++}
+@@ -632,8 +696,20 @@
+-	_lists[index] = createList(
+-		tab->add(
+-			object_ptr<Ui::ElasticScroll>(tab),
+-			style::margins(),
+-			style::al_justify),
+-		type,
+-		st::infoProfileTabsStrip.height);
+-	const auto scroll = _lists[index].scroll;
++	const auto listOf = [](not_null<Ui::ElasticScroll*> scroll) {
++		return static_cast<NewsList*>(scroll->widget());
++	};
++	auto scroll = (type == Api::NewsFeedType::ForYou)
++		? std::move(KeptForYou(&session()))
++		: object_ptr<Ui::ElasticScroll>(nullptr);
++	if (scroll && !listOf(scroll.data())->attach(controller())) {
++		scroll.destroy();
++	}
++	const auto kept = (scroll.data() != nullptr);
++	if (!kept) {
++		scroll.create(tab);
++	}
++	const auto raw = tab->add(
++		std::move(scroll),
++		style::margins(),
++		style::al_justify);
++	_lists[index] = kept
++		? List{ .scroll = raw, .list = listOf(raw) }
++		: createTab(raw, type);
+@@ -644,2 +720,11 @@
+-	base::install_event_filter(list, window(), [=](not_null<QEvent*> e) {
+-		if (e->type() == QEvent::WindowStateChange) {
++	const auto forYou = (type == Api::NewsFeedType::ForYou);
++	base::install_event_filter(window(), [=](not_null<QEvent*> e) {
++		const auto activated = forYou && (e->type() == QEvent::WindowActivate);
++		if (activated) {
++			const auto chatCovers = isHidden();
++			list->_returned = chatCovers
++				|| !controller()->window().locked();
++		} else if (forYou && e->type() == QEvent::Hide) {
++			list->_returned = true;
++		}
++		if (activated || e->type() == QEvent::WindowStateChange) {
+@@ -649,1 +734,11 @@
+-	});
++	}, lifetime());
++}
++
++NewsSection::List NewsSection::createTab(
++		not_null<Ui::ElasticScroll*> scroll,
++		Api::NewsFeedType type) {
++	const auto result = createList(
++		scroll,
++		type,
++		st::infoProfileTabsStrip.height);
++	const auto list = result.list;
+@@ -664,0 +760,1 @@
++		SetupNewPostsButton(result);
+@@ -670,1 +766,3 @@
+-		list->save([=] { return startSettingsVisit(); });
++		if (const auto section = FindNewsSection(list->_session)) {
++			list->save([=] { return section->startSettingsVisit(); });
++		}
+@@ -695,0 +794,52 @@
++	return result;
++}
++
++void NewsSection::SetupNewPostsButton(const List &tab) {
++	const auto scroll = tab.scroll;
++	const auto list = tab.list;
++	const auto wrap = Ui::CreateChild<Ui::FadeWrap<Ui::RoundButton>>(
++		scroll,
++		object_ptr<Ui::RoundButton>(
++			scroll,
++			tr::lng_news_new_posts(),
++			st::newsNewPostsButton));
++
++	rpl::combine(
++		scroll->widthValue(),
++		wrap->widthValue()
++	) | rpl::on_next([=](int width, int buttonWidth) {
++		const auto &strip = st::infoProfileTabsStrip;
++		wrap->moveToLeft(
++			(width - buttonWidth) / 2,
++			strip.height - strip.margin.bottom() + st::newsNewPostsSkip);
++	}, wrap->lifetime());
++
++	list->_unseen.value(
++	) | rpl::map(
++		rpl::mappers::_1 > 0
++	) | rpl::distinct_until_changed(
++	) | rpl::on_next([=](bool shown) {
++		wrap->toggle(
++			shown,
++			scroll->isVisible() ? anim::type::normal : anim::type::instant);
++	}, wrap->lifetime());
++
++	const auto move = [=](int top) {
++		list->_correctingScroll = true;
++		scroll->scrollToY(top);
++		list->_correctingScroll = false;
++	};
++	const auto animation = wrap->lifetime().make_state<
++		Ui::Animations::Simple>();
++	wrap->entity()->setClickedCallback([=] {
++		animation->stop();
++		list->_autoLoad = false;
++		const auto from = std::min(scroll->scrollTop(), scroll->height());
++		move(from);
++		animation->start([=](float64 value) {
++			const auto top = int(base::SafeRound(value));
++			if (top < scroll->scrollTop()) {
++				move(top);
++			}
++		}, from, 0, st::slideDuration, anim::sineInOut);
++	});
+@@ -730,2 +880,2 @@
+-		updateListVisibleArea(result);
+-	}, lifetime());
++		UpdateListVisibleArea(result);
++	}, scroll->lifetime());
+@@ -735,2 +885,2 @@
+-		updateListVisibleArea(result);
+-	}, lifetime());
++		UpdateListVisibleArea(result);
++	}, list->lifetime());
+@@ -741,5 +890,0 @@
+-	}, lifetime());
+-
+-	_topBar->expandedValue(
+-	) | rpl::on_next([=](bool expanded) {
+-		list->setExpanded(expanded);
+@@ -767,0 +913,15 @@
++void NewsSection::keepForYou() {
++	const auto [scroll, list] = _lists[0];
++	if (!list->worthKeeping()) {
++		return;
++	}
++	scroll->setCustomTouchProcess(nullptr);
++	_body->tab(0)->detachRows();
++	auto cancel = QTouchEvent(QEvent::TouchCancel);
++	QCoreApplication::sendEvent(scroll, &cancel);
++	list->park();
++	scroll->setParent(nullptr);
++	FinishWheelGesture(scroll);
++	KeptForYou(&session()) = object_ptr<Ui::ElasticScroll>::fromRaw(scroll);
++}
++
+@@ -794,0 +955,3 @@
++		if (window()->isActiveWindow()) {
++			_lists[0].list->_returned = false;
++		}
+@@ -889,1 +1052,1 @@
+-		updateListVisibleArea(list);
++		UpdateListVisibleArea(list);
+@@ -891,1 +1054,1 @@
+-	updateListVisibleArea(_results);
++	UpdateListVisibleArea(_results);
+@@ -918,0 +1082,3 @@
++	if (_lists[0].list->width() != width()) {
++		_lists[0].scroll->setFixedHeight(bodyHeight);
++	}
+@@ -945,1 +1111,12 @@
+-		updateListVisibleArea(list);
++		UpdateListVisibleArea(list);
++	}
++	UpdateListVisibleArea(_results);
++
++	const auto &[scroll, list] = _lists[0];
++	const auto scrollTopMax = scroll->scrollTopMax();
++	if (scroll->scrollTop() > scrollTopMax
++		&& !scroll->position().overscroll
++		&& !list->_anchor.row) {
++		list->_correctingScroll = true;
++		scroll->scrollToY(scrollTopMax);
++		list->_correctingScroll = false;
+@@ -947,1 +1123,0 @@
+-	updateListVisibleArea(_results);
+@@ -950,1 +1126,1 @@
+-void NewsSection::updateListVisibleArea(const List &list) {
++void NewsSection::UpdateListVisibleArea(const List &list) {
+
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+@@ -66,0 +67,1 @@
++#include "window/notifications_manager.h"
+@@ -281,0 +283,9 @@
++
++	updates().simRestrictionChanges(
++	) | rpl::filter(
++		rpl::mappers::_1
++	) | rpl::on_next([=] {
++		attachWebView().closeAll();
++		Wallet::CloseWallet(this);
++		Core::App().notifications().clearFromSession(this);
++	}, _lifetime);
+

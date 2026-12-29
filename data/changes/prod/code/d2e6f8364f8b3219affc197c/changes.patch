@@ -1,0 +1,1353 @@
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -1314,0 +1315,5 @@
++	const auto target = local.history->owner().message(
++		local.file->to.replyTo.messageId);
++	const auto plain = welcomeTemplate
++		|| (local.flags & MessageFlag::Ephemeral)
++		|| (target && target->isEphemeral());
+@@ -1327,0 +1333,3 @@
++		.transcription = (plain
++			? HistoryTranscription()
++			: local.file->transcription),
+
+diff --git a/Telegram/SourceFiles/api/api_transcribes.cpp b/Telegram/SourceFiles/api/api_transcribes.cpp
+@@ -9,0 +10,1 @@
++#include "api/api_common.h"
+@@ -11,0 +13,1 @@
++#include "data/components/ephemeral_messages.h"
+@@ -19,0 +22,1 @@
++#include "history/history_item_transcription.h"
+@@ -54,8 +57,5 @@
+-		const auto from = int(entry.result.size());
+-		entry.result.append(unit.text);
+-		entry.units.push_back({
+-			.from = from,
+-			.till = int(entry.result.size()),
+-			.startMs = Milliseconds(unit.start),
+-			.endMs = Milliseconds(unit.end),
+-		});
++		entry.units.push_back(AppendTranscriptionUnit(
++			entry.result,
++			unit.text,
++			unit.start,
++			unit.end));
+@@ -316,0 +317,23 @@
++void Transcribes::whenSent(
++		rpl::producer<HistoryTranscription> transcription,
++		const SendAction &action,
++		Fn<void(HistoryTranscription)> send) {
++	const auto plain = !transcription
++		|| action.options.ttlSeconds
++		|| _session->ephemeralMessages().isEphemeralBotReply(
++			action.replyTo.messageId);
++	if (plain) {
++		send({});
++		return;
++	}
++	const auto id = ++_sendingId;
++	std::move(transcription) | rpl::take(
++		1
++	) | rpl::on_next([=](HistoryTranscription value) {
++		crl::on_main(_session, [=] {
++			_sending.remove(id);
++		});
++		send(std::move(value));
++	}, _sending[id]);
++}
++
+@@ -627,0 +651,46 @@
++Data::TranscriptionUnit AppendTranscriptionUnit(
++		QString &text,
++		const QString &unit,
++		float64 start,
++		float64 end) {
++	const auto from = int(text.size());
++	text.append(unit);
++	return {
++		.from = from,
++		.till = int(text.size()),
++		.startMs = Milliseconds(start),
++		.endMs = Milliseconds(end),
++	};
++}
++
++MTPVector<MTPTranscriptionTimestamp> TranscriptionTimestamps(
++		const HistoryMessageTranscription *saved) {
++	auto result = QVector<MTPTranscriptionTimestamp>();
++	if (saved) {
++		result.reserve(saved->units.size());
++		for (const auto &unit : saved->units) {
++			result.push_back(MTP_transcriptionTimestamp(
++				MTP_int(unit.from),
++				MTP_int(unit.startMs)));
++		}
++	}
++	return MTP_vector<MTPTranscriptionTimestamp>(std::move(result));
++}
++
++bool IsTranscriptionError(const QString &type) {
++	const auto list = std::array{
++		u"MESSAGE_EMPTY"_q,
++		u"MESSAGE_TOO_LONG"_q,
++		u"TRANSCRIPTION_TIMESTAMPS_INVALID"_q,
++		u"MEDIA_INVALID"_q,
++		u"TTL_MEDIA_INVALID"_q,
++	};
++	return ranges::contains(list, type);
++}
++
++void ClearSentTranscription(not_null<HistoryItem*> item) {
++	item->setText({});
++	item->invalidateChatListEntry();
++	item->history()->owner().requestItemTextRefresh(item);
++}
++
+
+diff --git a/Telegram/SourceFiles/api/api_transcribes.h b/Telegram/SourceFiles/api/api_transcribes.h
+@@ -15,0 +16,2 @@
++struct HistoryTranscription;
++struct HistoryMessageTranscription;
+@@ -27,0 +30,2 @@
++struct SendAction;
++
+@@ -73,0 +78,5 @@
++	void whenSent(
++		rpl::producer<HistoryTranscription> transcription,
++		const SendAction &action,
++		Fn<void(HistoryTranscription)> send);
++
+@@ -107,0 +117,3 @@
++	base::flat_map<uint64, rpl::lifetime> _sending;
++	uint64 _sendingId = 0;
++
+@@ -113,0 +126,11 @@
++[[nodiscard]] Data::TranscriptionUnit AppendTranscriptionUnit(
++	QString &text,
++	const QString &unit,
++	float64 start,
++	float64 end);
++
++[[nodiscard]] MTPVector<MTPTranscriptionTimestamp> TranscriptionTimestamps(
++	const HistoryMessageTranscription *saved);
++[[nodiscard]] bool IsTranscriptionError(const QString &type);
++void ClearSentTranscription(not_null<HistoryItem*> item);
++
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -4610,0 +4611,1 @@
++		rpl::producer<HistoryTranscription> transcription,
+@@ -4612,1 +4612,0 @@
+-	const auto caption = TextWithTags();
+@@ -4614,11 +4614,14 @@
+-	_fileLoader->addTask(
+-		std::make_unique<FileLoadTask>(FileLoadTask::VoiceArgs{
+-			.session = &session(),
+-			.voice = result,
+-			.duration = duration,
+-			.waveform = waveform,
+-			.video = video,
+-			.videoSource = std::move(videoSource),
+-			.to = to,
+-			.caption = caption,
+-		}));
++	_transcribes->whenSent(std::move(transcription), action, [=](
++			HistoryTranscription transcription) {
++		_fileLoader->addTask(
++			std::make_unique<FileLoadTask>(FileLoadTask::VoiceArgs{
++				.session = &session(),
++				.voice = result,
++				.duration = duration,
++				.waveform = waveform,
++				.video = video,
++				.videoSource = videoSource,
++				.to = to,
++				.transcription = std::move(transcription),
++			}));
++	});
+@@ -5828,0 +5832,5 @@
++	const auto saved = item->Get<HistoryMessageTranscription>();
++	const auto transcribed = (saved != nullptr);
++	if (saved) {
++		caption = tr::marked(saved->text);
++	}
+@@ -5830,0 +5839,1 @@
++	const auto original = options;
+@@ -5844,0 +5854,3 @@
++		| (transcribed
++			? (Flag::f_transcribed | Flag::f_transcription_timestamps)
++			: Flag(0))
+@@ -5877,1 +5889,1 @@
+-			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
++			Api::TranscriptionTimestamps(saved),
+@@ -5893,0 +5906,7 @@
++		if (transcribed && Api::IsTranscriptionError(error.type())) {
++			if (const auto local = _session->data().message(itemId)) {
++				Api::ClearSentTranscription(local);
++				sendMediaWithRandomId(local, media, original, randomId, done);
++				return;
++			}
++		}
+
+diff --git a/Telegram/SourceFiles/apiwrap.h b/Telegram/SourceFiles/apiwrap.h
+@@ -16,0 +17,1 @@
++struct HistoryTranscription;
+@@ -425,0 +427,1 @@
++		rpl::producer<HistoryTranscription> transcription,
+
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+@@ -912,1 +912,3 @@
+-	setText(textWithEntities);
++	setTextOrTranscription(
++		textWithEntities,
++		std::move(fields.transcription));
+@@ -4958,0 +4961,1 @@
++	_flags &= ~MessageFlag::OnlyEmojiAndSpacesSet;
+
+diff --git a/Telegram/SourceFiles/history/history_item.h b/Telegram/SourceFiles/history/history_item.h
+@@ -103,0 +104,1 @@
++	HistoryTranscription transcription;
+
+diff --git a/Telegram/SourceFiles/history/history_item_components.cpp b/Telegram/SourceFiles/history/history_item_components.cpp
+@@ -1645,1 +1644,0 @@
+-	transcribeElidedWidth = base::take(other.transcribeElidedWidth);
+
+diff --git a/Telegram/SourceFiles/history/history_item_components.h b/Telegram/SourceFiles/history/history_item_components.h
+@@ -1057,1 +1056,0 @@
+-	mutable int transcribeElidedWidth = 0;
+
+diff --git a/Telegram/SourceFiles/history/history_item_helpers.cpp b/Telegram/SourceFiles/history/history_item_helpers.cpp
+@@ -117,0 +118,1 @@
++		data.transcription,
+
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -6233,0 +6234,1 @@
++		data.transcription,
+
+diff --git a/Telegram/SourceFiles/history/view/controls/compose_controls_common.h b/Telegram/SourceFiles/history/view/controls/compose_controls_common.h
+@@ -12,0 +13,1 @@
++#include "history/history_item_transcription.h"
+@@ -52,0 +54,1 @@
++	rpl::producer<HistoryTranscription> transcription;
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_voice_live_text.cpp b/Telegram/SourceFiles/history/view/controls/history_view_voice_live_text.cpp
+@@ -10,0 +11,1 @@
++#include "api/api_transcribes.h"
+@@ -22,0 +24,1 @@
++#include "history/history_item_transcription.h"
+@@ -79,0 +82,2 @@
++constexpr auto kMaxTranscriptionLength = 8192;
++constexpr auto kMaxTranscriptionUnits = 2048;
+@@ -101,0 +106,24 @@
++[[nodiscard]] float64 Middle(const Unit &unit, float64 start) {
++	return start + (unit.start + unit.end) / 2.;
++}
++
++void AppendKept(
++		std::vector<Unit> &to,
++		const std::vector<Unit> &units,
++		float64 start,
++		VoiceLiveText::Trim trim,
++		float64 origin) {
++	for (const auto &unit : units) {
++		const auto from = start + unit.start;
++		const auto till = std::min(start + unit.end, trim.till);
++		if (Kept(trim, Middle(unit, start))) {
++			to.push_back({
++				.text = unit.text,
++				.start = (from > trim.from) ? std::max(from - origin, 0.) : 0.,
++				.end = std::max(till - origin, 0.),
++				.join = unit.join,
++			});
++		}
++	}
++}
++
+@@ -235,0 +264,42 @@
++HistoryTranscription ComposeTranscription(
++		const VoiceLiveText::Dictation &dictation,
++		not_null<const Speech::Recognizer*> recognizer) {
++	if (!recognizer->succeeded() || recognizer->overflowed()) {
++		return {};
++	}
++	const auto &trim = dictation.trim;
++	const auto origin = dictation.origin;
++	auto units = std::vector<Unit>();
++	AppendKept(units, dictation.kept, 0., trim, origin);
++	const auto prefix = int(units.size());
++	AppendKept(units, recognizer->units(), dictation.start, trim, origin);
++	const auto filtered = !Full(trim);
++	auto result = HistoryTranscription();
++	auto &text = result.text;
++	auto time = 0;
++	for (auto i = 0, count = int(units.size()); i != count; ++i) {
++		const auto &unit = units[i];
++		const auto space = (filtered || i <= prefix)
++			? NeedsSpace(text, unit.join)
++			: !unit.join;
++		if (space) {
++			text.append(QChar(' '));
++		}
++		auto range = Api::AppendTranscriptionUnit(
++			text,
++			unit.text,
++			unit.start,
++			unit.end);
++		time = std::max(time, range.startMs);
++		range.startMs = time;
++		range.endMs = std::max(time, range.endMs);
++		result.units.push_back(range);
++	}
++	if (!HasSendText(text)
++		|| int(text.size()) > kMaxTranscriptionLength
++		|| int(result.units.size()) > kMaxTranscriptionUnits) {
++		return {};
++	}
++	return result;
++}
++
+@@ -395,0 +466,1 @@
++	_origin = 0.;
+@@ -415,18 +486,2 @@
+-		auto kept = std::vector<Unit>();
+-		const auto fold = [&](const Unit &unit, float64 start) {
+-			const auto from = start + unit.start;
+-			const auto till = start + unit.end;
+-			if (Kept(_trim, (from + till) / 2.)) {
+-				kept.push_back({
+-					.text = unit.text,
+-					.start = std::max(from, _trim.from) - _trim.from,
+-					.end = std::min(till, _trim.till) - _trim.from,
+-					.join = unit.join,
+-				});
+-			}
+-		};
+-		for (const auto &unit : _kept) {
+-			fold(unit, 0.);
+-		}
+-		for (const auto &unit : _recognizer->units()) {
+-			fold(unit, _start);
++		if (!_recognizer->succeeded()) {
++			_uncertain = true;
+@@ -433,0 +489,3 @@
++		auto kept = std::vector<Unit>();
++		AppendKept(kept, _kept, 0., _trim, _origin);
++		AppendKept(kept, _recognizer->units(), _start, _trim, _origin);
+@@ -438,0 +497,1 @@
++	_cut = false;
+@@ -452,0 +512,3 @@
++	if (_cut) {
++		_uncertain = true;
++	}
+@@ -481,0 +544,24 @@
++void VoiceLiveText::trimApplied(float64 origin) {
++	if (_drag) {
++		_uncertain = true;
++	}
++	_cut = true;
++	_origin = origin;
++}
++
++std::optional<VoiceLiveText::Dictation> VoiceLiveText::dictation() const {
++	if (_fixed
++		|| _head
++		|| _drag
++		|| _uncertain
++		|| !_recognizer->downloaded()) {
++		return std::nullopt;
++	}
++	return Dictation{
++		.kept = _kept,
++		.trim = _paused ? _trim : Trim(),
++		.origin = _paused ? _origin : 0.,
++		.start = _start,
++	};
++}
++
+@@ -556,1 +642,1 @@
+-		const auto middle = start + (unit.start + unit.end) / 2.;
++		const auto middle = Middle(unit, start);
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_voice_live_text.h b/Telegram/SourceFiles/history/view/controls/history_view_voice_live_text.h
+@@ -20,0 +21,1 @@
++struct HistoryTranscription;
+@@ -69,0 +71,6 @@
++	struct Dictation {
++		std::vector<Speech::Recognizer::Unit> kept;
++		Trim trim;
++		float64 origin = 0.;
++		float64 start = 0.;
++	};
+@@ -84,0 +92,2 @@
++	void trimApplied(float64 origin);
++	[[nodiscard]] std::optional<Dictation> dictation() const;
+@@ -184,0 +194,1 @@
++	float64 _origin = 0.;
+@@ -194,0 +205,2 @@
++	bool _uncertain = false;
++	bool _cut = false;
+@@ -197,0 +210,4 @@
++[[nodiscard]] HistoryTranscription ComposeTranscription(
++	const VoiceLiveText::Dictation &dictation,
++	not_null<const Speech::Recognizer*> recognizer);
++
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_voice_record_bar.cpp b/Telegram/SourceFiles/history/view/controls/history_view_voice_record_bar.cpp
+@@ -30,0 +31,1 @@
++#include "history/view/controls/history_view_voice_transcription.h"
+@@ -771,1 +772,1 @@
+-	[[nodiscard]] bool applyTrimBeforeSend();
++	[[nodiscard]] std::optional<crl::time> applyTrimBeforeSend();
+@@ -1869,1 +1870,1 @@
+-bool ListenWrap::applyTrimBeforeSend() {
++std::optional<crl::time> ListenWrap::applyTrimBeforeSend() {
+@@ -1872,1 +1873,1 @@
+-		return true;
++		return crl::time();
+@@ -1892,1 +1893,1 @@
+-		return true;
++		return crl::time();
+@@ -1900,1 +1901,1 @@
+-		return false;
++		return std::nullopt;
+@@ -1901,0 +1903,1 @@
++	auto trimmed = ::Media::AudioEditResult();
+@@ -1929,1 +1931,1 @@
+-		auto trimmed = ::Media::TrimAudioToRange(
++		trimmed = ::Media::TrimAudioToRange(
+@@ -1934,1 +1936,1 @@
+-			return false;
++			return std::nullopt;
+@@ -1957,1 +1959,1 @@
+-	return true;
++	return trimmed.origin;
+@@ -2912,1 +2914,2 @@
+-	if (!_listen->applyTrimBeforeSend()) {
++	const auto origin = _listen->applyTrimBeforeSend();
++	if (!origin) {
+@@ -2918,0 +2922,3 @@
++		if (_liveText) {
++			_liveText->trimApplied(*origin / 1000.);
++		}
+@@ -3120,0 +3127,2 @@
++		_resumeTailLost = false;
++		_sendingTranscription = nullptr;
+@@ -3181,1 +3189,1 @@
+-				? std::make_unique<Speech::Recognizer>(session)
++				? std::make_shared<Speech::Recognizer>(session)
+@@ -3421,0 +3430,1 @@
++	const auto transcription = VoiceTranscription(_recognizer, _liveText.get());
+@@ -3423,0 +3433,1 @@
++		_sendingTranscription = send ? transcription : nullptr;
+@@ -3491,0 +3502,1 @@
++	_sendingTranscription = nullptr;
+@@ -3526,0 +3538,1 @@
++		_resumeTailLost = true;
+@@ -3535,0 +3548,1 @@
++		_resumeTailLost = true;
+@@ -3541,0 +3555,1 @@
++		_resumeTailLost = true;
+@@ -3702,0 +3717,1 @@
++		const auto recording = _deleted;
+@@ -3703,0 +3719,3 @@
++			const auto resolve = (recording == _deleted)
++				? base::take(_sendingTranscription)
++				: nullptr;
+@@ -3727,0 +3746,3 @@
++				.transcription = ((resolve && !_resumeTailLost)
++					? resolve()
++					: nullptr),
+@@ -3838,0 +3860,1 @@
++		const auto liveText = _resumeTailLost ? nullptr : _liveText.get();
+@@ -3847,0 +3870,1 @@
++			.transcription = VoiceTranscription(_recognizer, liveText)(),
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_voice_record_bar.h b/Telegram/SourceFiles/history/view/controls/history_view_voice_record_bar.h
+@@ -222,0 +223,1 @@
++	bool _resumeTailLost = false;
+@@ -275,1 +276,1 @@
+-	std::unique_ptr<Speech::Recognizer> _recognizer;
++	std::shared_ptr<Speech::Recognizer> _recognizer;
+@@ -277,0 +279,1 @@
++	Fn<rpl::producer<HistoryTranscription>()> _sendingTranscription;
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_voice_transcription.cpp b/Telegram/SourceFiles/history/view/controls/history_view_voice_transcription.cpp
+@@ -0,0 +1,100 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "history/view/controls/history_view_voice_transcription.h"
++
++#include "base/timer.h"
++#include "history/history_item_transcription.h"
++#include "history/view/controls/history_view_voice_live_text.h"
++#include "speech/speech_recognizer.h"
++
++namespace HistoryView::Controls {
++namespace {
++
++constexpr auto kTimeout = crl::time(2500);
++
++[[nodiscard]] bool Current(
++		not_null<const Speech::Recognizer*> recognizer,
++		crl::time stopped) {
++	return (recognizer->stoppedAt() == stopped);
++}
++
++[[nodiscard]] bool Pending(
++		not_null<const Speech::Recognizer*> recognizer,
++		crl::time stopped) {
++	return Current(recognizer, stopped)
++		&& !recognizer->finished()
++		&& !recognizer->overflowed()
++		&& (recognizer->state() == Speech::Recognizer::State::Listening);
++}
++
++[[nodiscard]] HistoryTranscription Result(
++		not_null<const Speech::Recognizer*> recognizer,
++		const VoiceLiveText::Dictation &dictation,
++		crl::time stopped) {
++	const auto ready = Current(recognizer, stopped)
++		&& recognizer->finished()
++		&& (recognizer->finishedAt() <= stopped + kTimeout);
++	return ready
++		? ComposeTranscription(dictation, recognizer)
++		: HistoryTranscription();
++}
++
++[[nodiscard]] rpl::producer<HistoryTranscription> Resolve(
++		std::shared_ptr<Speech::Recognizer> recognizer,
++		VoiceLiveText::Dictation dictation) {
++	recognizer->stop();
++	const auto raw = recognizer.get();
++	const auto stopped = raw->stoppedAt();
++	const auto left = stopped + kTimeout - crl::now();
++	if (left <= 0 || !Pending(raw, stopped)) {
++		return rpl::single(Result(raw, dictation, stopped));
++	}
++	struct State {
++		HistoryTranscription result;
++		rpl::variable<bool> settled;
++		rpl::lifetime lifetime;
++	};
++	const auto state = std::make_shared<State>();
++	const auto that = state.get();
++	const auto timer = that->lifetime.make_state<base::Timer>([=] {
++		that->result = Result(recognizer.get(), dictation, stopped);
++		that->lifetime.destroy();
++		that->settled.force_assign(true);
++	});
++	raw->updates() | rpl::filter([=] {
++		return !Pending(raw, stopped);
++	}) | rpl::on_next([=] {
++		timer->callOnce(0);
++	}, that->lifetime);
++	timer->callOnce(left, Qt::PreciseTimer);
++	return rpl::deferred([=] {
++		return state->settled.value();
++	}) | rpl::filter(
++		rpl::mappers::_1
++	) | rpl::map([=](bool) {
++		return state->result;
++	});
++}
++
++} // namespace
++
++Fn<rpl::producer<HistoryTranscription>()> VoiceTranscription(
++		std::shared_ptr<Speech::Recognizer> recognizer,
++		const VoiceLiveText *liveText) {
++	auto snapshot = (recognizer && liveText)
++		? liveText->dictation()
++		: std::nullopt;
++	if (!snapshot) {
++		return [] { return rpl::producer<HistoryTranscription>(); };
++	}
++	return [=, dictation = std::move(*snapshot)] {
++		return Resolve(recognizer, dictation);
++	};
++}
++
++} // namespace HistoryView::Controls
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_voice_transcription.h b/Telegram/SourceFiles/history/view/controls/history_view_voice_transcription.h
+@@ -0,0 +1,24 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++struct HistoryTranscription;
++
++namespace Speech {
++class Recognizer;
++} // namespace Speech
++
++namespace HistoryView::Controls {
++
++class VoiceLiveText;
++
++[[nodiscard]] Fn<rpl::producer<HistoryTranscription>()> VoiceTranscription(
++	std::shared_ptr<Speech::Recognizer> recognizer,
++	const VoiceLiveText *liveText);
++
++} // namespace HistoryView::Controls
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -2560,0 +2561,1 @@
++		data.transcription,
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp b/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
+@@ -892,0 +893,1 @@
++		data.transcription,
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp b/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp
+@@ -75,0 +76,8 @@
++[[nodiscard]] QColor TranscribeButtonBg(const PaintContext &context) {
++	auto result = context.messageStyle()->msgFileBg->c;
++	result.setAlphaF(result.alphaF() * (context.outbg
++		? kOutNonChosenOpacity
++		: kInNonChosenOpacity));
++	return result;
++}
++
+@@ -281,5 +289,1 @@
+-	auto bg = stm->msgFileBg->c;
+-	bg.setAlphaF(bg.alphaF() * (context.outbg
+-		? kOutNonChosenOpacity
+-		: kInNonChosenOpacity));
+-	p.setBrush(bg);
++	p.setBrush(TranscribeButtonBg(context));
+@@ -456,0 +461,33 @@
++void PaintTranscribePill(
++		QPainter &p,
++		const PaintContext &context,
++		QRect rect) {
++	const auto stm = context.messageStyle();
++	{
++		auto hq = PainterHighQualityEnabler(p);
++		const auto radius = rect.height() / 2.;
++		p.setPen(Qt::NoPen);
++		p.setBrush(TranscribeButtonBg(context));
++		p.drawRoundedRect(rect, radius, radius);
++	}
++	const auto &icon = stm->historyTranscribeIcon;
++	const auto &padding = st::historyTranscribePillPadding;
++	const auto &font = st::historyTranscribePillFont;
++	const auto outer = rect.width();
++	const auto left = padding.left()
++		+ icon.width()
++		+ st::historyTranscribePillSkip;
++	const auto available = outer - left - padding.right();
++	p.translate(rect.topLeft());
++	icon.paint(p, padding.left(), (rect.height() - icon.height()) / 2, outer);
++	p.setFont(font);
++	p.setPen(stm->msgFileBg);
++	Ui::DrawTextLeft(
++		p,
++		left,
++		(rect.height() - font->height) / 2,
++		outer,
++		font->elided(tr::lng_audio_transcribe_show(tr::now), available));
++	p.translate(-rect.topLeft());
++}
++
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_transcribe_button.h b/Telegram/SourceFiles/history/view/history_view_transcribe_button.h
+@@ -61,0 +62,5 @@
++void PaintTranscribePill(
++	QPainter &p,
++	const PaintContext &context,
++	QRect rect);
++
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp b/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp
+@@ -40,1 +40,2 @@
+-		FullMsgId id) {
++		FullMsgId id,
++		LanguageId to) {
+@@ -42,1 +43,4 @@
+-	if (!item || item->computeUnavailableReason().isEmpty()) {
++	const auto translation = item ? item->translation() : nullptr;
++	if (!translation || !translation->requested || translation->to != to) {
++		return nullptr;
++	} else if (item->computeUnavailableReason().isEmpty()) {
+@@ -53,1 +57,3 @@
+-, _provider(Ui::CreateTranslateProvider(&_history->session()))
++, _provider(Ui::CreateTranslateProvider(
++	&_history->session(),
++	[=] { return ref(); }))
+@@ -54,0 +61,1 @@
++, _shownTo(_history->translatedTo())
+@@ -76,2 +83,1 @@
+-	using namespace rpl::mappers;
+-	_trackingLanguage = rpl::combine(
++	_tracking = rpl::combine(
+@@ -81,2 +87,19 @@
+-		_1 && (_2 || _3));
+-	_trackingLanguage.value() | rpl::on_next([=](bool tracking) {
++		rpl::single(
++			rpl::empty
++		) | rpl::then(_history->session().changes().realtimeHistoryUpdates(
++			Data::HistoryUpdate::Flag::TranslatedTo
++		) | rpl::filter([=](const Data::HistoryUpdate &update) {
++			return (update.history == _history);
++		}) | rpl::to_empty)
++	) | rpl::map([=](
++			bool enabled,
++			bool premium,
++			const auto &automatic,
++			rpl::empty_value) {
++		return _history->newsTranslateTo()
++			? Tracking::News
++			: (enabled && (premium || automatic))
++			? Tracking::Chat
++			: Tracking::None;
++	});
++	_tracking.value() | rpl::on_next([=](Tracking tracking) {
+@@ -84,3 +107,7 @@
+-		if (tracking) {
+-			recognizeCollected();
+-			trackSkipLanguages();
++		if (tracking != Tracking::None) {
++			cancelToRequest();
++			cancelSentRequest();
++			if (tracking == Tracking::Chat) {
++				recognizeCollected();
++				trackSkipLanguages();
++			}
+@@ -101,1 +127,0 @@
+-	_bunchTranslatedTo = _history->translatedTo();
+@@ -106,1 +132,4 @@
+-	const auto item = view->data();
++	const auto text = _history->newsTranslateTo()
++		? view->textItem()
++		: nullptr;
++	const auto item = text ? not_null(text) : view->data();
+@@ -123,1 +152,4 @@
+-	if ((item->out() && !item->history()->peer->autoTranslation())
++	const auto news = !!_history->newsTranslateTo();
++	if (news && item->history() != _history) {
++		return false;
++	} else if ((item->out() && !item->history()->peer->autoTranslation())
+@@ -150,17 +182,29 @@
+-	if (item->translationShowRequiresCheck(_bunchTranslatedTo)) {
+-		_switchTranslations[item] = _bunchTranslatedTo;
+-	}
+-	const auto id = item->fullId();
+-	const auto i = _itemsForRecognize.find(id);
+-	if (i != end(_itemsForRecognize)) {
+-		i->second.generation = _generation;
+-		return true;
+-	}
+-	const auto &text = item->originalText().text;
+-	_itemsForRecognize.emplace(id, ItemForRecognize{
+-		.generation = _generation,
+-		.id = (_trackingLanguage.current()
+-			? Platform::Language::Recognize(text)
+-			: MaybeLanguageId{ text }),
+-	});
+-	++_addedInBunch;
++	const auto [i, added] = _itemsForRecognize.emplace(item->fullId());
++	auto &entry = i->second;
++	entry.generation = _generation;
++	if (entry.text != item->originalText().text) {
++		entry.text = item->originalText().text;
++		entry.language = std::nullopt;
++	}
++	if (_tracking.current() != Tracking::None) {
++		recognize(entry);
++	}
++	if (added) {
++		++_addedInBunch;
++	}
++	const auto excluded = news
++		&& !_history->offerNewsTranslation(recognize(entry));
++	if (_shownTo != _history->translatedTo()) {
++		_shownTo = _history->translatedTo();
++		_shownToChanged = true;
++	}
++	const auto to = excluded ? LanguageId() : _shownTo;
++	if (item->translationShowRequiresCheck(to)
++		|| (_shownToChanged && entry.shown != to)) {
++		_switchTranslations[item] = {
++			.to = to,
++			.summary = (news && !excluded)
++				|| !item->history()->newsTranslateTo(),
++		};
++	}
++	entry.shown = to;
+@@ -172,4 +216,8 @@
+-		LanguageId id) {
+-	_history->session().api().transcribes().checkSummaryToTranslate(
+-		item->fullId());
+-	if (item->translationShowRequiresRequest(id)) {
++		TranslationSwitch data) {
++	if (data.summary) {
++		_history->session().api().transcribes().checkSummaryToTranslate(
++			item->fullId());
++	}
++	const auto translation = item->translation();
++	const auto shown = data.to && translation && translation->used;
++	if (item->translationShowRequiresRequest(data.to)) {
+@@ -180,0 +229,3 @@
++	} else if (shown) {
++		// This list could lay the text out while its language was not shown.
++		_history->owner().requestItemTextRefresh(item);
+@@ -189,1 +240,1 @@
+-		if (_trackingLanguage.current()) {
++		if (_tracking.current() == Tracking::Chat) {
+@@ -195,2 +246,2 @@
+-		for (const auto &[item, id] : switching) {
+-			switchTranslation(item, id);
++		for (const auto &[item, data] : switching) {
++			switchTranslation(item, data);
+@@ -290,0 +342,4 @@
++	} else if (_history->newsTranslateTo()
++		&& (_history->peer->translationFlag()
++			!= PeerData::TranslationFlag::Enabled)) {
++		return;
+@@ -325,1 +380,1 @@
+-		if (const auto item = LookupTranslatable(owner, id)) {
++		if (const auto item = LookupTranslatable(owner, id, to)) {
+@@ -386,1 +441,1 @@
+-		const auto item = LookupTranslatable(owner, id);
++		const auto item = LookupTranslatable(owner, id, to);
+@@ -404,0 +460,1 @@
++	const auto ref = this->ref();
+@@ -406,1 +462,3 @@
+-		MTP_flags(Flag::f_peer | Flag::f_id),
++		MTP_flags(Flag::f_peer
++			| Flag::f_id
++			| (ref.isEmpty() ? Flag() : Flag::f_ref)),
+@@ -412,1 +470,1 @@
+-		MTPstring() // ref
++		MTP_string(ref)
+@@ -472,3 +530,1 @@
+-		if (const auto text = std::get_if<QString>(&entry.id)) {
+-			entry.id = Platform::Language::Recognize(*text);
+-		}
++		recognize(entry);
+@@ -477,0 +534,11 @@
++LanguageId TranslateTracker::recognize(ItemForRecognize &entry) {
++	if (!entry.language) {
++		entry.language = Platform::Language::Recognize(entry.text);
++	}
++	return *entry.language;
++}
++
++QString TranslateTracker::ref() const {
++	return _history->newsTranslateTo() ? u"news"_q : QString();
++}
++
+@@ -499,3 +566,7 @@
+-		if (_history->peer->translationFlag() == TranslationFlag::Disabled
+-			&& _history->translatedTo()) {
+-			stopAndRevert();
++		if (_history->peer->translationFlag() == TranslationFlag::Disabled) {
++			_history->finishNewsTranslation();
++			if (_history->translatedTo()) {
++				stopAndRevert();
++			}
++		} else {
++			requestSome();
+@@ -511,1 +582,1 @@
+-	if (!_trackingLanguage.current()) {
++	if (_tracking.current() == Tracking::None) {
+@@ -517,3 +588,3 @@
+-		if (const auto id = std::get_if<LanguageId>(&entry.id)) {
+-			if (*id && !ranges::contains(skip, *id)) {
+-				++languages[*id];
++		if (const auto language = entry.language.value_or(LanguageId())) {
++			if (!ranges::contains(skip, language)) {
++				++languages[language];
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.cpp b/Telegram/SourceFiles/history/view/media/history_view_document.cpp
+@@ -73,0 +74,2 @@
++constexpr auto kCollapsedFadeOpacity = 0.65;
++constexpr auto kCollapsedFadeExtent = 0.8;
+@@ -184,8 +186,20 @@
+-[[nodiscard]] Ui::Text::GeometryDescriptor CollapsedTranscribeGeometry(
+-		int width,
+-		int lastLineWidth) {
+-	return Ui::Text::SimpleGeometry(
+-		width,
+-		kCollapsedTranscribeLines,
+-		width - lastLineWidth,
+-		false);
++void FadeCollapsedTranscribeLine(QImage &image, QRect line, QRect pill) {
++	auto gradient = QLinearGradient(
++		0.,
++		0.,
++		0.,
++		line.height() * kCollapsedFadeExtent);
++	gradient.setStops({
++		{ 0., QColor(0, 0, 0, int(kCollapsedFadeOpacity * 255)) },
++		{ 1., QColor(0, 0, 0, 0) },
++	});
++	auto p = QPainter(&image);
++	p.setClipRect(line);
++	p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
++	p.fillRect(line, gradient);
++	auto hq = PainterHighQualityEnabler(p);
++	const auto radius = pill.height() / 2.;
++	p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
++	p.setPen(Qt::NoPen);
++	p.setBrush(Qt::black);
++	p.drawRoundedRect(pill, radius, radius);
+@@ -214,24 +228,10 @@
+-		int width,
+-		int lastLineWidth) {
+-	auto elided = false;
+-	auto geometry = CollapsedTranscribeGeometry(width, lastLineWidth);
+-	geometry.outElided = &elided;
+-	const auto dimensions = text.countDimensions(geometry, {
+-		.lineWidths = true,
+-		.reserve = kCollapsedTranscribeLines,
+-	});
+-	if (!elided) {
+-		const auto &lines = dimensions.lineWidths;
+-		return (int(lines.size()) < kCollapsedTranscribeLines)
+-			|| (lines.back() <= lastLineWidth);
+-	}
+-	geometry.outElided = nullptr;
+-	// The ellipsis is shaped on the source positions that follow the cut.
+-	const auto after = int(range.to) + int(Ui::kQEllipsis.size()) - 1;
+-	const auto letters = text.countLetterRects(
+-		{ uint16(after), std::numeric_limits<uint16>::max() },
+-		{
+-			.geometry = std::move(geometry),
+-			.clip = QRect(0, 0, width, dimensions.height),
+-		});
+-	return !letters.empty();
++		int width) {
++	const auto last = uint16(range.to - 1);
++	return !text.countLetterRects({ last, range.to }, {
++		.geometry = Ui::Text::SimpleGeometry(width, 0, 0, false),
++		.clip = QRect(
++			0,
++			0,
++			width,
++			kCollapsedTranscribeLines * text.lineHeight()),
++	}).empty();
+@@ -550,1 +549,0 @@
+-	TextSelection range;
+@@ -1310,0 +1310,11 @@
++		const auto collapsed = (voice->transcribeShowMoreWidth > 0);
++		if (collapsed) {
++			p.save();
++			p.setClipRect(
++				padding.left(),
++				captiontop,
++				captionw,
++				((kCollapsedTranscribeLines + 1)
++					* voice->transcribeText.lineHeight()),
++				Qt::IntersectClip);
++		}
+@@ -1318,9 +1328,3 @@
+-		if (voice->transcribeElidedWidth) {
+-			const auto font = st::messageTextStyle.font;
+-			const auto rect = transcribeShowMoreRect(voice, captiontop);
+-			const auto link = voice->transcribe->link();
+-			p.setFont((link && ClickHandler::showAsActive(link))
+-				? font->underline()
+-				: font);
+-			p.setPen(stm->textPalette.linkFg);
+-			Ui::DrawTextLeft(
++		if (collapsed) {
++			p.restore();
++			PaintTranscribePill(
+@@ -1328,5 +1332,2 @@
+-				rect.x(),
+-				rect.y() + (rect.height() - font->height) / 2,
+-				width,
+-				tr::lng_stories_show_more(tr::now),
+-				rect.width());
++				context,
++				transcribeShowMoreRect(voice, captiontop));
+@@ -1659,7 +1660,1 @@
+-				const auto elided = voice->transcribeElidedWidth;
+-				const auto showMore = elided
+-					? style::rtlrect(
+-						transcribeShowMoreRect(voice, bottom),
+-						width)
+-					: QRect();
+-				if (showMore.contains(point)) {
++				if (transcribeShowMoreRect(voice, bottom).contains(point)) {
+@@ -1669,2 +1664,7 @@
+-				const auto position = point
+-					- QPoint(padding.left(), bottom);
++				const auto collapsed = (voice->transcribeShowMoreWidth > 0);
++				const auto visible = (kCollapsedTranscribeLines + 1)
++					* voice->transcribeText.lineHeight();
++				const auto below = collapsed && (point.y() >= bottom + visible);
++				const auto position = QPoint(
++					point.x() - padding.left(),
++					below ? (visible - 1) : (point.y() - bottom));
+@@ -1672,1 +1672,1 @@
+-				result = TextState(_parent, !excerpt.isEmpty()
++				auto state = !excerpt.isEmpty()
+@@ -1676,1 +1676,1 @@
+-							CollapsedTranscribeGeometry(captionw, elided),
++							captionw,
+@@ -1679,5 +1678,0 @@
+-					: elided
+-					? voice->transcribeText.getState(
+-						position,
+-						CollapsedTranscribeGeometry(captionw, elided),
+-						request.forText())
+@@ -1687,1 +1682,6 @@
+-						request.forText()));
++						request.forText());
++				if (below) {
++					state.link = nullptr;
++					state.uponSymbol = false;
++				}
++				result = TextState(_parent, state);
+@@ -2045,1 +2045,1 @@
+-	const auto elided = voice->transcribeElidedWidth;
++	const auto collapsed = (voice->transcribeShowMoreWidth > 0);
+@@ -2060,0 +2061,19 @@
++	const auto lineHeight = voice->transcribeText.lineHeight();
++	const auto fadeTop = position.y()
++		+ kCollapsedTranscribeLines * lineHeight;
++	const auto line = QRect(0, 0, availableWidth, lineHeight);
++	const auto cut = transcribeShowMoreRect(voice, position.y()).translated(
++		-position.x(),
++		-fadeTop);
++	static auto cache = QImage();
++	const auto fade = Ui::Text::LinePostprocess{
++		.method = [=](int index) -> Fn<void(QImage&)> {
++			if (index != kCollapsedTranscribeLines) {
++				return nullptr;
++			}
++			return [=](QImage &image) {
++				FadeCollapsedTranscribeLine(image, line, cut);
++			};
++		},
++		.cache = &cache,
++	};
+@@ -2065,3 +2083,0 @@
+-		.geometry = (elided
+-			? CollapsedTranscribeGeometry(availableWidth, elided)
+-			: Ui::Text::GeometryDescriptor()),
+@@ -2074,0 +2091,2 @@
++		.useFullWidth = collapsed,
++		.linePostprocess = collapsed ? &fade : nullptr,
+@@ -2076,2 +2094,2 @@
+-	const auto active = (positionMs || _transcribeHighlight)
+-		&& validateTranscribeHighlight(
++	if (positionMs || _transcribeHighlight) {
++		validateTranscribeHighlight(
+@@ -2081,5 +2098,0 @@
+-	const auto state = _transcribeHighlight.get();
+-	if (!state) {
+-		p.setPen(stm->historyTextFg);
+-		text.draw(p, args);
+-		return;
+@@ -2087,3 +2100,4 @@
+-	const auto dark = context.st->dark();
+-	const auto out = context.outbg;
+-	const auto opacity = state->opacity.value(state->shown ? 1. : 0.);
++	const auto state = _transcribeHighlight.get();
++	const auto opacity = state
++		? state->opacity.value(state->shown ? 1. : 0.)
++		: 0.;
+@@ -2090,0 +2105,2 @@
++		const auto dark = context.st->dark();
++		const auto out = context.outbg;
+@@ -2104,15 +2120,1 @@
+-	const auto dimmed = QPen(anim::with_alpha(
+-		stm->historyTextFg->c,
+-		(dark ? (out ? 0.55 : 0.47) : (out ? 0.36 : 0.40))));
+-	if (active && state->unit < 0) {
+-		p.setPen(dimmed);
+-	} else {
+-		p.setPen(stm->historyTextFg);
+-		if (active && !state->range.empty()) {
+-			args.progress = {
+-				.range = state->range,
+-				.current = &stm->msgFileThumbLinkFg->p,
+-				.future = &dimmed,
+-			};
+-		}
+-	}
++	p.setPen(stm->historyTextFg);
+@@ -2122,1 +2124,1 @@
+-bool Document::validateTranscribeHighlight(
++void Document::validateTranscribeHighlight(
+@@ -2142,1 +2144,1 @@
+-		return false;
++		return;
+@@ -2154,1 +2156,1 @@
+-		|| voice->transcribeElidedWidth) {
++		|| voice->transcribeShowMoreWidth) {
+@@ -2156,1 +2158,1 @@
+-		return false;
++		return;
+@@ -2169,1 +2171,1 @@
+-		return true;
++		return;
+@@ -2177,1 +2179,1 @@
+-	state->range = (index >= 0)
++	const auto range = (index >= 0)
+@@ -2181,1 +2183,1 @@
+-	if (!state->range.empty()) {
++	if (!range.empty()) {
+@@ -2242,1 +2243,0 @@
+-	return true;
+@@ -2284,1 +2284,0 @@
+-	voice->transcribeElidedWidth = 0;
+@@ -2313,11 +2313,19 @@
+-	const auto font = st::messageTextStyle.font;
+-	voice->transcribeShowMoreWidth = font->width(
+-		tr::lng_stories_show_more(tr::now));
+-	voice->transcribeElidedWidth = captionw
+-		- font->spacew
+-		- voice->transcribeShowMoreWidth
+-		- skip;
+-	voice->transcribeHeight = text.countDimensions(
+-		CollapsedTranscribeGeometry(
+-			captionw,
+-			voice->transcribeElidedWidth)).height;
++	const auto &padding = st::historyTranscribePillPadding;
++	const auto pillWidth = std::min(
++		(padding.left()
++			+ st::historyTranscribeInIcon.width()
++			+ st::historyTranscribePillSkip
++			+ st::historyTranscribePillFont->width(
++				tr::lng_audio_transcribe_show(tr::now))
++			+ padding.right()),
++		captionw);
++	voice->transcribeShowMoreWidth = pillWidth;
++	const auto line = text.lineHeight();
++	const auto pill = st::historyTranscribePillHeight;
++	const auto date = (_parent->hasVisibleText() || !isBubbleBottom())
++		? 0
++		: _parent->skipBlockHeight();
++	voice->transcribeHeight = kCollapsedTranscribeLines * line
++		+ ((pillWidth + 2 * skip <= captionw)
++			? std::max(line + date, pill)
++			: (std::max(line, pill) + date));
+@@ -2333,1 +2340,0 @@
+-	const auto elided = voice->transcribeElidedWidth;
+@@ -2341,1 +2348,1 @@
+-		|| TranscribeRangeShown(text, found, captionw, elided)) {
++		|| TranscribeRangeShown(text, found, captionw)) {
+@@ -2377,2 +2384,1 @@
+-				captionw,
+-				elided)) {
++				captionw)) {
+@@ -2390,1 +2396,1 @@
+-	const auto lineHeight = voice->transcribeText.lineHeight();
++	const auto width = voice->transcribeShowMoreWidth;
+@@ -2393,5 +2399,4 @@
+-			+ voice->transcribeElidedWidth
+-			+ st::messageTextStyle.font->spacew),
+-		top + voice->transcribeHeight - lineHeight,
+-		voice->transcribeShowMoreWidth,
+-		lineHeight);
++			+ (voice->transcribeLayoutWidth - width) / 2),
++		top + kCollapsedTranscribeLines * voice->transcribeText.lineHeight(),
++		width,
++		st::historyTranscribePillHeight);
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.h b/Telegram/SourceFiles/history/view/media/history_view_document.h
+@@ -175,1 +175,1 @@
+-	[[nodiscard]] bool validateTranscribeHighlight(
++	void validateTranscribeHighlight(
+
+diff --git a/Telegram/SourceFiles/media/stories/media_stories_reply.cpp b/Telegram/SourceFiles/media/stories/media_stories_reply.cpp
+@@ -378,0 +379,1 @@
++		data.transcription,
+
+diff --git a/Telegram/SourceFiles/settings/business/settings_shortcut_messages.cpp b/Telegram/SourceFiles/settings/business/settings_shortcut_messages.cpp
+@@ -1236,0 +1237,1 @@
++		std::move(data.transcription),
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_main.cpp b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+@@ -567,13 +567,18 @@
+-	const auto market = builder.addButton({
+-		.id = u"main/gift-market"_q,
+-		.title = tr::lng_settings_gift_market(),
+-		.icon = { .icon = &st::menuIconShop },
+-		.onClick = [=] { showOther(GiftMarketId()); },
+-		.keywords = { u"collectibles"_q, u"resale"_q, u"buy"_q },
+-	});
+-	if (market) {
+-		Ui::NewBadge::AddAfterButtonText(
+-			market,
+-			tr::lng_settings_gift_market(),
+-			st::settingsButton,
+-			QDate(2026, 12, 11));
++	const auto marketEnabled = session->appConfig().get<bool>(
++		u"stargifts_merged_resale_enabled"_q,
++		true);
++	if (marketEnabled) {
++		const auto market = builder.addButton({
++			.id = u"main/gift-market"_q,
++			.title = tr::lng_settings_gift_market(),
++			.icon = { .icon = &st::menuIconShop },
++			.onClick = [=] { showOther(GiftMarketId()); },
++			.keywords = { u"collectibles"_q, u"resale"_q, u"buy"_q },
++		});
++		if (market) {
++			Ui::NewBadge::AddAfterButtonText(
++				market,
++				tr::lng_settings_gift_market(),
++				st::settingsButton,
++				QDate(2026, 12, 11));
++		}
+
+diff --git a/Telegram/SourceFiles/storage/localimageloader.cpp b/Telegram/SourceFiles/storage/localimageloader.cpp
+@@ -547,1 +547,1 @@
+-, _caption(std::move(args.caption)) {
++, _transcription(std::move(args.transcription)) {
+@@ -732,0 +733,1 @@
++	_result->transcription = _transcription;
+
+diff --git a/Telegram/SourceFiles/storage/localimageloader.h b/Telegram/SourceFiles/storage/localimageloader.h
+@@ -12,0 +13,1 @@
++#include "history/history_item_transcription.h"
+@@ -221,0 +223,1 @@
++	HistoryTranscription transcription;
+@@ -289,1 +291,1 @@
+-		TextWithTags caption;
++		HistoryTranscription transcription;
+@@ -350,0 +353,1 @@
++	HistoryTranscription _transcription;
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_collectible_username.cpp b/Telegram/SourceFiles/wallet/wallet_collectible_username.cpp
+@@ -235,1 +235,1 @@
+-		tr::lng_wallet_collectible_assigned_pill(
++		tr::lng_wallet_collectible_linked_to(
+@@ -365,1 +365,1 @@
+-		tr::lng_wallet_chip_username(),
++		tr::lng_wallet_collectible_username(),
+@@ -454,1 +454,1 @@
+-			.text = tr::lng_wallet_collectible_assign(),
++			.text = tr::lng_wallet_collectible_link_to(),
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_collectible_username_assign.cpp b/Telegram/SourceFiles/wallet/wallet_collectible_username_assign.cpp
+@@ -88,0 +89,8 @@
++class ProfileRow final : public PeerListRow {
++public:
++	explicit ProfileRow(not_null<PeerData*> peer);
++
++	QString generateName() override;
++
++};
++
+@@ -169,0 +178,8 @@
++ProfileRow::ProfileRow(not_null<PeerData*> peer) : PeerListRow(peer) {
++	setSkipPeerBadge(true);
++}
++
++QString ProfileRow::generateName() {
++	return tr::lng_wallet_collectible_your_profile(tr::now);
++}
++
+@@ -173,1 +189,1 @@
+-	setCustomStatus(tr::lng_wallet_collectible_assign_current(tr::now), true);
++	setCustomStatus(tr::lng_wallet_collectible_linked(tr::now), true);
+@@ -181,1 +197,1 @@
+-	return tr::lng_wallet_collectible_assign_wallet(tr::now);
++	return tr::lng_wallet_collectible_your_wallet(tr::now);
+@@ -241,1 +257,1 @@
+-		std::make_unique<PeerListRow>(_session->user()));
++		std::make_unique<ProfileRow>(_session->user()));
+@@ -296,1 +312,1 @@
+-		? tr::lng_wallet_collectible_assign_current(tr::now)
++		? tr::lng_wallet_collectible_linked(tr::now)
+@@ -298,1 +314,1 @@
+-		? tr::lng_group_call_join_as_personal(tr::now)
++		? peer->name()
+@@ -371,0 +388,7 @@
++[[nodiscard]] rpl::producer<TextWithEntities> TargetName(
++		not_null<PeerData*> peer) {
++	return (peer->isSelf()
++		? tr::lng_wallet_collectible_your_profile()
++		: Info::Profile::NameValue(peer)) | rpl::map(tr::bold);
++}
++
+@@ -377,2 +400,2 @@
+-	const auto name = tr::bold('@' + username);
+-	auto used = from
++	auto name = rpl::single(tr::bold('@' + username));
++	return from
+@@ -380,2 +403,2 @@
+-			? tr::lng_wallet_collectible_reassign_both
+-			: tr::lng_wallet_collectible_reassign_peer)(
++			? tr::lng_wallet_collectible_relink_both
++			: tr::lng_wallet_collectible_relink_peer)(
+@@ -383,1 +406,3 @@
+-				rpl::single(name),
++				std::move(name),
++				lt_from,
++				TargetName(from),
+@@ -385,1 +410,1 @@
+-				rpl::single(tr::bold(from->name())),
++				TargetName(to),
+@@ -388,2 +413,2 @@
+-			? tr::lng_wallet_collectible_reassign_wallet
+-			: tr::lng_wallet_collectible_reassign_none)(
++			? tr::lng_wallet_collectible_relink_wallet
++			: tr::lng_wallet_collectible_relink_none)(
+@@ -391,1 +416,3 @@
+-				rpl::single(name),
++				std::move(name),
++				lt_name,
++				TargetName(to),
+@@ -393,12 +419,0 @@
+-	auto question = (wallet
+-		? tr::lng_wallet_collectible_reassign_keep_wallet
+-		: tr::lng_wallet_collectible_reassign_move)(
+-			lt_name,
+-			Info::Profile::NameValue(to) | rpl::map(tr::bold),
+-			tr::marked);
+-	return rpl::combine(
+-		std::move(used),
+-		std::move(question)
+-	) | rpl::map([](TextWithEntities first, const TextWithEntities &second) {
+-		return first.append(u"\n\n"_q).append(second);
+-	});
+@@ -674,1 +689,1 @@
+-			: tr::lng_wallet_collectible_link_title)());
++			: tr::lng_wallet_collectible_link_wallet_title)());
+@@ -682,1 +697,1 @@
+-				? tr::lng_wallet_collectible_bot_text(
++				? tr::lng_wallet_collectible_link_bot_text(
+@@ -690,1 +705,1 @@
+-				: tr::lng_wallet_collectible_link_text(
++				: tr::lng_wallet_collectible_link_wallet_text(
+@@ -824,1 +839,1 @@
+-			.text = tr::lng_wallet_collectible_bot_retry(
++			.text = tr::lng_wallet_collectible_link_bot_retry(
+@@ -925,1 +940,1 @@
+-		tr::lng_wallet_collectible_reassign_title());
++		tr::lng_wallet_collectible_relink_title());
+@@ -967,1 +982,1 @@
+-	box->setTitle(tr::lng_wallet_collectible_assign_title());
++	box->setTitle(tr::lng_wallet_collectible_link_username_to());
+@@ -1145,3 +1160,3 @@
+-			auto holder = tr::lng_wallet_collectible_assign_wallet(
+-			) | rpl::map([](const QString &name) {
+-				return tr::link(tr::marked(name).append(' ').append(
++			auto name = tr::lng_wallet_collectible_your_wallet(
++			) | rpl::map([](const QString &text) {
++				return tr::link(tr::marked(text).append(' ').append(
+@@ -1151,4 +1166,4 @@
+-				? tr::lng_wallet_collectible_also_assigned_to
+-				: tr::lng_wallet_collectible_assigned_to)(
+-					lt_holder,
+-					std::move(holder),
++				? tr::lng_wallet_collectible_also_linked_to
++				: tr::lng_wallet_collectible_linked_to)(
++					lt_name,
++					std::move(name),
+

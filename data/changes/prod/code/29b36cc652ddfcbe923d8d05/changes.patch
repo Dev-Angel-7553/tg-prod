@@ -1,0 +1,1481 @@
+diff --git a/Telegram/SourceFiles/api/api_premium.cpp b/Telegram/SourceFiles/api/api_premium.cpp
+@@ -31,0 +32,2 @@
++constexpr auto kUnlistedGiftsPerPage = 50;
++
+@@ -111,0 +114,14 @@
++[[nodiscard]] std::vector<Data::StarGift> ParseUniqueGifts(
++		not_null<Main::Session*> session,
++		const QVector<MTPStarGift> &list) {
++	auto result = std::vector<Data::StarGift>();
++	result.reserve(list.size());
++	for (const auto &entry : list) {
++		auto gift = Api::FromTL(session, entry);
++		if (gift && gift->unique) {
++			result.push_back(std::move(*gift));
++		}
++	}
++	return result;
++}
++
+@@ -1058,0 +1075,3 @@
++							.valueWeekAgoUsd = int64(
++								data.vvalue_week_ago_usd_amount()
++									.value_or_empty()),
+@@ -1229,0 +1249,1 @@
++		.list = ParseUniqueGifts(session, data.vgifts().v),
+@@ -1232,7 +1252,2 @@
+-	const auto &list = data.vgifts().v;
+-	info.list.reserve(list.size());
+-	for (const auto &entry : list) {
+-		auto gift = FromTL(session, entry);
+-		if (gift && gift->unique) {
+-			info.list.push_back(std::move(*gift));
+-		}
++	if (info.offset.isEmpty()) {
++		info.unlistedCount = data.vunlisted_count().value_or_empty();
+@@ -1325,0 +1341,40 @@
++rpl::producer<Data::ResaleGiftsDescriptor> UnlistedGiftsSlice(
++		not_null<Main::Session*> session,
++		Data::UnlistedGiftsFilter filter,
++		bool offerable,
++		QString offset) {
++	return [=](auto consumer) {
++		using Flag = MTPpayments_GetUnlistedStarGifts::Flag;
++		const auto flags = (offerable ? Flag::f_offerable : Flag())
++			| (filter.attributes.empty() ? Flag() : Flag::f_attributes)
++			| ((filter.number > 0) ? Flag::f_gift_num : Flag());
++		const auto requestId = session->api().request(
++			MTPpayments_GetUnlistedStarGifts(
++				MTP_flags(flags),
++				MTP_vector_from_range(filter.giftIds
++					| ranges::views::transform(MTP_long)),
++				MTP_vector_from_range(filter.attributes
++					| ranges::views::transform(AttributeToTL)),
++				MTP_int(filter.number),
++				MTP_string(offset),
++				MTP_int(kUnlistedGiftsPerPage)
++			)).done([=](const MTPpayments_UnlistedStarGifts &result) {
++			const auto &data = result.data();
++			session->data().processUsers(data.vusers());
++			session->data().processChats(data.vchats());
++			consumer.put_next(Data::ResaleGiftsDescriptor{
++				.offset = qs(data.vnext_offset().value_or_empty()),
++				.list = ParseUniqueGifts(session, data.vgifts().v),
++				.count = data.vcount().v,
++			});
++			consumer.put_done();
++		}).fail([=] {
++			consumer.put_done();
++		}).send();
++
++		auto lifetime = rpl::lifetime();
++		lifetime.add([=] { session->api().request(requestId).cancel(); });
++		return lifetime;
++	};
++}
++
+
+diff --git a/Telegram/SourceFiles/boxes/gift_market_unlisted_box.cpp b/Telegram/SourceFiles/boxes/gift_market_unlisted_box.cpp
+@@ -0,0 +1,197 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "boxes/gift_market_unlisted_box.h"
++
++#include "api/api_premium.h"
++#include "boxes/star_gift_box.h"
++#include "boxes/star_gift_resale_box.h"
++#include "data/data_user.h"
++#include "info/peer_gifts/info_peer_gifts_common.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "settings/settings_credits_graphics.h"
++#include "ui/layers/generic_box.h"
++#include "ui/vertical_list.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++
++#include "styles/style_credits.h"
++#include "styles/style_layers.h"
++
++namespace Ui {
++namespace {
++
++using Info::PeerGifts::GiftDescriptor;
++using Info::PeerGifts::GiftTypeStars;
++
++using FilterByAttribute = Fn<void(
++	const Data::UniqueGift&,
++	Data::GiftAttributeId,
++	QString)>;
++
++struct Group {
++	GiftsDescriptor gifts;
++	QString offset;
++	rpl::event_stream<GiftsDescriptor> updated;
++	rpl::lifetime loading;
++	int index = 0;
++	bool offerable = false;
++};
++
++struct State {
++	std::vector<Data::UnlistedGiftsFilter> filters;
++	Group offers = { .offerable = true };
++	Group others;
++	base::flat_set<CollectibleId> seen;
++	int pending = 2;
++};
++
++void LoadMore(
++		not_null<Main::Session*> session,
++		not_null<State*> state,
++		not_null<Group*> group,
++		Fn<void()> ready = nullptr) {
++	const auto count = int(state->filters.size());
++	if (group->loading || group->index == count) {
++		return;
++	}
++	group->loading = Api::UnlistedGiftsSlice(
++		session,
++		state->filters[group->index],
++		group->offerable,
++		group->offset
++	) | rpl::on_next_done([=](Data::ResaleGiftsDescriptor &&slice) {
++		group->loading.destroy();
++		group->offset = slice.offset;
++		if (group->offset.isEmpty()) {
++			++group->index;
++		}
++		auto &list = group->gifts.list;
++		const auto was = list.size();
++		for (auto &gift : slice.list) {
++			if (state->seen.emplace(gift.unique->id).second) {
++				list.push_back(GiftTypeStars{
++					.info = std::move(gift),
++					.mine = true,
++				});
++			}
++		}
++		if (list.size() == was && group->index != count) {
++			LoadMore(session, state, group, ready);
++		} else if (ready) {
++			ready();
++		} else {
++			group->updated.fire_copy(group->gifts);
++		}
++	}, [=] {
++		group->loading.destroy();
++	});
++}
++
++void AddGroup(
++		not_null<GenericBox*> box,
++		not_null<Window::SessionController*> window,
++		not_null<State*> state,
++		not_null<Group*> group,
++		rpl::producer<QString> title,
++		FilterByAttribute filterByAttribute) {
++	if (group->gifts.list.empty()) {
++		return;
++	}
++	const auto session = &window->session();
++	const auto user = session->user();
++	const auto container = box->verticalLayout();
++	AddSubsectionTitle(container, std::move(title));
++	container->add(MakeGiftsList({
++		.window = window,
++		.mode = GiftsListMode::Minimal,
++		.peer = user,
++		.gifts = group->updated.events_starting_with_copy(group->gifts),
++		.loadMore = [=] { LoadMore(session, state, group); },
++		.handler = [=](GiftDescriptor descriptor) {
++			Expects(v::is<GiftTypeStars>(descriptor));
++
++			const auto &gift = v::get<GiftTypeStars>(descriptor);
++			const auto unique = gift.info.unique;
++			auto actions = std::make_shared<Settings::UniqueGiftCoverActions>();
++			actions->allowOffers = group->offerable;
++			actions->filterByAttribute = crl::guard(box, [=](
++					Data::GiftAttributeId id,
++					QString name) {
++				const auto callback = filterByAttribute;
++				const auto selected = unique;
++				box->closeBox();
++				callback(*selected, id, name);
++			});
++			ShowResaleListingBox(window, gift, user, std::move(actions));
++		},
++	}));
++}
++
++void UnlistedGiftsBox(
++		not_null<GenericBox*> box,
++		not_null<Window::SessionController*> window,
++		State &&loaded,
++		FilterByAttribute filterByAttribute) {
++	const auto state = box->lifetime().make_state<State>(std::move(loaded));
++	const auto close = [=] { box->closeBox(); };
++
++	box->setStyle(st::giftBox);
++	box->setWidth(st::boxWideWidth);
++	box->setMaxHeight(st::boxMaxListHeight);
++	box->setTitle(tr::lng_gift_market_unlisted_title());
++	box->addTopButton(st::boxTitleClose, close);
++
++	AddGroup(
++		box,
++		window,
++		state,
++		&state->offers,
++		tr::lng_gift_market_unlisted_offers(),
++		filterByAttribute);
++	AddGroup(
++		box,
++		window,
++		state,
++		&state->others,
++		tr::lng_gift_market_unlisted_no_offers(),
++		filterByAttribute);
++
++	box->addButton(tr::lng_box_ok(), close);
++}
++
++} // namespace
++
++rpl::lifetime ShowUnlistedGiftsBox(
++		not_null<Window::SessionController*> window,
++		std::vector<Data::UnlistedGiftsFilter> filters,
++		FilterByAttribute filterByAttribute) {
++	auto result = rpl::lifetime();
++	const auto session = &window->session();
++	const auto state = result.make_state<State>();
++	state->filters = std::move(filters);
++	const auto ready = crl::guard(window, [=] {
++		if (--state->pending || window->window().locked()) {
++			return;
++		} else if (state->offers.gifts.list.empty()
++			&& state->others.gifts.list.empty()) {
++			window->showToast(tr::lng_gift_resale_search_none(tr::now));
++			return;
++		}
++		window->show(Box(
++			UnlistedGiftsBox,
++			window,
++			std::move(*state),
++			filterByAttribute));
++	});
++	LoadMore(session, state, &state->offers, ready);
++	LoadMore(session, state, &state->others, ready);
++	return result;
++}
++
++} // namespace Ui
+diff --git a/Telegram/SourceFiles/boxes/gift_market_unlisted_box.h b/Telegram/SourceFiles/boxes/gift_market_unlisted_box.h
+@@ -0,0 +1,26 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "data/data_star_gift.h"
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Ui {
++
++[[nodiscard]] rpl::lifetime ShowUnlistedGiftsBox(
++	not_null<Window::SessionController*> window,
++	std::vector<Data::UnlistedGiftsFilter> filters,
++	Fn<void(
++		const Data::UniqueGift&,
++		Data::GiftAttributeId,
++		QString)> filterByAttribute);
++
++} // namespace Ui
+diff --git a/Telegram/SourceFiles/boxes/star_gift_resale_box.cpp b/Telegram/SourceFiles/boxes/star_gift_resale_box.cpp
+@@ -11,0 +12,1 @@
++#include "boxes/gift_market_unlisted_box.h"
+@@ -17,0 +19,1 @@
++#include "data/components/gift_auctions.h"
+@@ -24,0 +27,1 @@
++#include "lottie/lottie_icon.h"
+@@ -40,0 +44,2 @@
++#include "styles/style_boxes.h"
++#include "styles/style_chat.h"
+@@ -44,0 +50,1 @@
++#include "styles/style_settings.h"
+@@ -53,0 +60,1 @@
++constexpr auto kMaxCollectionAlternatives = 10;
+@@ -59,0 +67,1 @@
++using Data::UnlistedGiftsFilter;
+@@ -89,0 +98,12 @@
++[[nodiscard]] QString CollectionName(
++		uint64 id,
++		const std::vector<GiftMarketFilterRow> &collections,
++		const KnownName &known) {
++	const auto i = ranges::find(collections, id, &GiftMarketFilterRow::id);
++	return (i != end(collections))
++		? i->name
++		: (known.id == id)
++		? known.name
++		: QString();
++}
++
+@@ -97,8 +117,3 @@
+-		const auto i = ranges::find(
+-			collections,
+-			ids.front(),
+-			&GiftMarketFilterRow::id);
+-		if (i != end(collections)) {
+-			return ElidedTabName(i->name);
+-		} else if (known.id == ids.front()) {
+-			return ElidedTabName(known.name);
++		const auto name = CollectionName(ids.front(), collections, known);
++		if (!name.isEmpty()) {
++			return ElidedTabName(name);
+@@ -219,0 +235,3 @@
++	std::array<
++		std::optional<GiftMarketFilterRow>,
++		kAttributeTypesCount> searched;
+@@ -220,0 +239,4 @@
++	Fn<void(
++		const Data::UniqueGift&,
++		GiftAttributeId,
++		QString)> filterByAttribute;
+@@ -221,0 +244,2 @@
++	rpl::variable<int> unlisted = 0;
++	rpl::lifetime opening;
+@@ -245,1 +269,1 @@
+-		ResaleGiftsFilter &filter,
++		base::flat_set<GiftAttributeId> &list,
+@@ -247,1 +270,0 @@
+-	auto &list = filter.attributes;
+@@ -256,0 +280,39 @@
++template <typename Attribute>
++[[nodiscard]] GiftMarketFilterRow DocumentAttributeRow(
++		const Attribute &attribute) {
++	return {
++		.id = Data::IdFor(attribute).value,
++		.name = attribute.name,
++		.icon = Data::SingleCustomEmoji(attribute.document),
++		.rarity = attribute.rarityValue,
++	};
++}
++
++[[nodiscard]] GiftMarketFilterRow BackdropRow(
++		const Data::UniqueGiftBackdrop &backdrop) {
++	return {
++		.id = Data::IdFor(backdrop).value,
++		.name = backdrop.name,
++		.centerColor = backdrop.centerColor,
++		.edgeColor = backdrop.edgeColor,
++		.rarity = backdrop.rarityValue,
++	};
++}
++
++[[nodiscard]] GiftMarketFilterRow AttributeRow(
++		const Data::UniqueGift &gift,
++		GiftAttributeIdType type) {
++	switch (type) {
++	case GiftAttributeIdType::Model: {
++		auto result = DocumentAttributeRow(gift.model);
++		result.crafted = gift.crafted;
++		return result;
++	}
++	case GiftAttributeIdType::Pattern:
++		return DocumentAttributeRow(gift.pattern);
++	case GiftAttributeIdType::Backdrop:
++		return BackdropRow(gift.backdrop);
++	}
++	Unexpected("Type in AttributeRow.");
++}
++
+@@ -265,7 +327,2 @@
+-			models.push_back({
+-				.id = Data::IdFor(entry.model).value,
+-				.name = entry.model.name,
+-				.icon = Data::SingleCustomEmoji(entry.model.document),
+-				.rarity = entry.model.rarityValue,
+-				.crafted = entry.crafted,
+-			});
++			models.push_back(DocumentAttributeRow(entry.model));
++			models.back().crafted = entry.crafted;
+@@ -277,7 +334,1 @@
+-		backdrops.push_back({
+-			.id = Data::IdFor(entry.backdrop).value,
+-			.name = entry.backdrop.name,
+-			.centerColor = entry.backdrop.centerColor,
+-			.edgeColor = entry.backdrop.edgeColor,
+-			.rarity = entry.backdrop.rarityValue,
+-		});
++		backdrops.push_back(BackdropRow(entry.backdrop));
+@@ -288,6 +339,1 @@
+-		patterns.push_back({
+-			.id = Data::IdFor(entry.pattern).value,
+-			.name = entry.pattern.name,
+-			.icon = Data::SingleCustomEmoji(entry.pattern.document),
+-			.rarity = entry.pattern.rarityValue,
+-		});
++		patterns.push_back(DocumentAttributeRow(entry.pattern));
+@@ -300,0 +347,263 @@
++[[nodiscard]] auto AttributePickerRows(
++		not_null<const GiftMarketState*> market,
++		const ResaleGiftsFilter &filter,
++		GiftAttributeIdType type)
++-> rpl::producer<std::vector<GiftMarketFilterRow>> {
++	const auto chosen = ChosenAttributes(filter, type);
++	auto searched = market->searched[int(type)];
++	if (searched && !ranges::contains(chosen, searched->id)) {
++		searched = std::nullopt;
++	} else if (searched
++		&& !SameGiftIds(filter.giftIds, { market->collection.id })) {
++		searched->rarity = 0; // it belongs to the collection of that gift
++	}
++	return market->rows[int(type)].value(
++	) | rpl::filter_optional(
++	) | rpl::map([=](std::vector<GiftMarketFilterRow> rows) {
++		if (searched
++			&& !ranges::contains(
++				rows,
++				searched->id,
++				&GiftMarketFilterRow::id)) {
++			rows.push_back(*searched);
++		}
++		return rows;
++	});
++}
++
++struct UnlistedQuery {
++	QStringList words;
++	int number = 0;
++};
++
++[[nodiscard]] std::optional<UnlistedQuery> ParseUnlistedQuery(
++		const QString &query) {
++	const auto isDigit = [](QChar ch) { return ch.isDigit(); };
++	const auto isLetter = [](QChar ch) { return ch.isLetter(); };
++	const auto tokens = query.simplified().split(' ', Qt::SkipEmptyParts);
++	auto result = UnlistedQuery();
++	auto names = QStringList();
++	for (const auto &token : tokens) {
++		if (result.number) {
++			return std::nullopt;
++		} else if (ranges::none_of(token, isDigit)
++			|| ranges::any_of(token, isLetter)) {
++			names.push_back(token);
++			continue;
++		}
++		const auto digits = token.mid(token.startsWith('#') ? 1 : 0);
++		if (ranges::all_of(digits, isDigit)) {
++			result.number = digits.toInt();
++		}
++		if (result.number <= 0) {
++			return std::nullopt;
++		}
++	}
++	result.words = Settings::SearchWords(names.join(' '));
++	result.words.removeDuplicates();
++	if (result.words.isEmpty() && !names.isEmpty()) {
++		return std::nullopt;
++	}
++	return result;
++}
++
++[[nodiscard]] std::vector<uint64> CollectionsWithoutAttributes(
++		not_null<Main::Session*> session,
++		const std::vector<uint64> &ids) {
++	auto result = std::vector<uint64>();
++	for (const auto id : ids) {
++		const auto lists = session->giftAuctions().attributes(id);
++		if (!lists
++			|| (lists->models.empty()
++				&& lists->patterns.empty()
++				&& lists->backdrops.empty())) {
++			result.push_back(id);
++		}
++	}
++	return result;
++}
++
++struct AttributeTerms {
++	GiftAttributeId id;
++	QStringList terms;
++};
++
++[[nodiscard]] std::vector<AttributeTerms> CollectAttributeTerms(
++		const Data::UniqueGiftAttributes &lists) {
++	auto result = std::vector<AttributeTerms>();
++	const auto append = [&](const auto &list) {
++		for (const auto &entry : list) {
++			result.push_back({
++				.id = Data::IdFor(entry),
++				.terms = Settings::SearchWords(entry.name),
++			});
++		}
++	};
++	append(lists.models);
++	append(lists.patterns);
++	append(lists.backdrops);
++	return result;
++}
++
++[[nodiscard]] base::flat_set<GiftAttributeId> MatchedAttributes(
++		const std::vector<AttributeTerms> &attributes,
++		const QString &word) {
++	const auto words = QStringList{ word };
++	auto result = base::flat_set<GiftAttributeId>();
++	for (const auto &entry : attributes) {
++		if (Settings::MatchesWords(entry.terms, words)) {
++			result.emplace(entry.id);
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] std::vector<UnlistedGiftsFilter> NarrowUnlistedFilters(
++		const std::vector<UnlistedGiftsFilter> &filters,
++		const base::flat_set<GiftAttributeId> &matched) {
++	const auto types = {
++		GiftAttributeIdType::Model,
++		GiftAttributeIdType::Pattern,
++		GiftAttributeIdType::Backdrop,
++	};
++	auto result = std::vector<UnlistedGiftsFilter>();
++	for (const auto &filter : filters) {
++		for (const auto type : types) {
++			const auto restricted = ranges::contains(
++				filter.attributes,
++				type,
++				&GiftAttributeId::type);
++			auto narrowed = filter;
++			RemoveAttributes(narrowed.attributes, { type });
++			const auto others = narrowed.attributes.size();
++			for (const auto &id : matched) {
++				if (id.type == type
++					&& (!restricted || filter.attributes.contains(id))) {
++					narrowed.attributes.emplace(id);
++				}
++			}
++			if (narrowed.attributes.size() > others
++				&& !ranges::contains(result, narrowed)) {
++				result.push_back(std::move(narrowed));
++			}
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] std::vector<UnlistedGiftsFilter> UnlistedGiftsFilters(
++		not_null<Main::Session*> session,
++		not_null<const GiftMarketState*> market,
++		const ResaleGiftsFilter &filter,
++		const UnlistedQuery &query) {
++	if (query.words.isEmpty()) {
++		return { UnlistedGiftsFilter{
++			.giftIds = filter.giftIds,
++			.attributes = filter.attributes,
++			.number = query.number,
++		} };
++	}
++	const auto number = QString::number(query.number);
++	auto result = std::vector<UnlistedGiftsFilter>();
++	for (const auto id : filter.giftIds) {
++		const auto attributes = CollectAttributeTerms(
++			*session->giftAuctions().attributes(id));
++		const auto title = Settings::SearchWords(CollectionName(
++			id,
++			market->collections->current(),
++			market->collection));
++		if (query.number
++			&& (Settings::MatchesWords(title, { number })
++				|| !MatchedAttributes(attributes, number).empty())) {
++			return {};
++		}
++		auto narrowed = std::vector<UnlistedGiftsFilter>{ {
++			.giftIds = { id },
++			.attributes = filter.attributes,
++			.number = query.number,
++		} };
++		for (const auto &word : query.words) {
++			const auto matched = MatchedAttributes(attributes, word);
++			if (!matched.empty()) {
++				narrowed = NarrowUnlistedFilters(narrowed, matched);
++			} else if (title.isEmpty()) {
++				return {};
++			} else if (!Settings::MatchesWords(title, { word })) {
++				narrowed.clear();
++			}
++			if (narrowed.empty()) {
++				break;
++			} else if (narrowed.size() > kMaxCollectionAlternatives) {
++				return {};
++			}
++		}
++		for (auto &entry : narrowed) {
++			const auto i = ranges::find(
++				result,
++				entry.attributes,
++				&UnlistedGiftsFilter::attributes);
++			if (i != end(result)) {
++				i->giftIds.push_back(id);
++			} else {
++				result.push_back(std::move(entry));
++			}
++		}
++	}
++	return result;
++}
++
++void OpenUnlistedGifts(
++		not_null<Window::SessionController*> window,
++		not_null<GiftMarketState*> market,
++		ResaleGiftsFilter filter) {
++	struct Pending : base::has_weak_ptr {
++		int count = 0;
++	};
++	market->opening.destroy();
++
++	const auto session = &window->session();
++	const auto unavailable = [=] {
++		window->showToast(
++			tr::lng_gift_market_unlisted_unavailable(tr::now));
++	};
++	const auto query = ParseUnlistedQuery(filter.query);
++	if (!query || filter.giftIds.empty()) {
++		unavailable();
++		return;
++	}
++	const auto missing = [=] {
++		return query->words.isEmpty()
++			? std::vector<uint64>()
++			: CollectionsWithoutAttributes(session, filter.giftIds);
++	};
++	const auto open = crl::guard(window, [=] {
++		if (window->window().locked() || !missing().empty()) {
++			return;
++		}
++		auto filters = UnlistedGiftsFilters(session, market, filter, *query);
++		if (filters.empty()) {
++			unavailable();
++			return;
++		}
++		market->opening = ShowUnlistedGiftsBox(
++			window,
++			std::move(filters),
++			market->filterByAttribute);
++	});
++	const auto ids = missing();
++	if (ids.empty()) {
++		open();
++		return;
++	}
++	const auto pending = market->opening.make_state<Pending>();
++	pending->count = int(ids.size());
++	const auto ready = crl::guard(pending, [=] {
++		if (!--pending->count) {
++			open();
++		}
++	});
++	for (const auto id : ids) {
++		session->giftAuctions().requestAttributes(id, ready);
++	}
++}
++
+@@ -388,2 +697,1 @@
+-			.rows = (marketState->rows[int(type)].value()
+-				| rpl::filter_optional()),
++			.rows = AttributePickerRows(marketState, current, type),
+@@ -398,1 +706,1 @@
+-				RemoveAttributes(now, { type });
++				RemoveAttributes(now.attributes, { type });
+@@ -568,1 +876,1 @@
+-						RemoveAttributes(filter, { type });
++						RemoveAttributes(filter.attributes, { type });
+@@ -1018,0 +1327,89 @@
++[[nodiscard]] SlideWrap<> *AddMarketEmptyState(
++		not_null<VerticalLayout*> container,
++		rpl::producer<bool> empty) {
++	const auto result = container->add(
++		object_ptr<SlideWrap<VerticalLayout>>(
++			container,
++			object_ptr<VerticalLayout>(container)));
++	const auto inner = result->entity();
++	auto icon = Settings::CreateLottieIcon(
++		inner,
++		{
++			.name = u"noresults"_q,
++			.sizeOverride = st::normalBoxLottieSize,
++		},
++		st::settingsBlockedListIconPadding);
++	inner->add(std::move(icon.widget));
++	inner->add(
++		object_ptr<FlatLabel>(
++			inner,
++			tr::lng_gift_market_no_matches(),
++			st::giftBoxSubtitle),
++		st::giftBoxSubtitleMargin,
++		style::al_top);
++	std::move(
++		empty
++	) | rpl::filter(
++		rpl::mappers::_1
++	) | rpl::on_next([animate = std::move(icon.animate)] {
++		animate(anim::repeat::once);
++	}, result->lifetime());
++	result->hide(anim::type::instant);
++	return result;
++}
++
++[[nodiscard]] rpl::producer<TextWithEntities> MarketUnlistedText(
++		rpl::producer<int> count,
++		rpl::producer<bool> empty) {
++	return rpl::combine(
++		std::move(count),
++		std::move(empty)
++	) | rpl::filter([](int count, bool empty) {
++		return (count > 0);
++	}) | rpl::map([](int count, bool empty) {
++		const auto phrase = empty
++			? tr::lng_gift_market_unlisted
++			: tr::lng_gift_market_unlisted_more;
++		return rpl::combine(
++			phrase(
++				lt_count_decimal,
++				rpl::single(count * 1.),
++				tr::marked),
++			tr::lng_gift_market_unlisted_view(
++				lt_arrow,
++				rpl::single(Ui::Text::IconEmoji(&st::textMoreIconEmoji)),
++				tr::marked));
++	}) | rpl::flatten_latest(
++	) | rpl::map([](TextWithEntities &&text, const TextWithEntities &view) {
++		return text.append('\n').append(tr::link(view));
++	});
++}
++
++void AddMarketUnlistedCaption(
++		not_null<VerticalLayout*> container,
++		not_null<GiftMarketState*> market,
++		rpl::producer<bool> empty,
++		Fn<void()> open) {
++	const auto skip = st::defaultSubsectionTitlePadding.top();
++	const auto wrap = container->add(
++		object_ptr<SlideWrap<FlatLabel>>(
++			container,
++			object_ptr<FlatLabel>(
++				container,
++				MarketUnlistedText(
++					market->unlisted.value(),
++					std::move(empty)),
++				st::giftListAbout),
++			(st::boxRowPadding + QMargins(0, 0, 0, skip))),
++		style::al_top);
++	wrap->entity()->setTryMakeSimilarLines(true);
++	wrap->entity()->overrideLinkClickHandler([=] {
++		if (wrap->toggled()) {
++			open();
++		}
++	});
++	wrap->toggleOn(
++		market->unlisted.value() | rpl::map(rpl::mappers::_1 > 0),
++		anim::type::instant);
++}
++
+@@ -1085,0 +1483,4 @@
++		if (market) {
++			marketState->opening.destroy();
++			marketState->unlisted = 0;
++		}
+@@ -1097,0 +1499,1 @@
++			const auto unlisted = slice.unlistedCount;
+@@ -1112,0 +1515,3 @@
++			if (market) {
++				marketState->unlisted = unlisted;
++			}
+@@ -1204,2 +1609,2 @@
+-			const auto giftId = gift.info.unique->initialGiftId;
+-			const auto title = gift.info.unique->title;
++			const auto unique = gift.info.unique;
++			const auto filterByAttribute = marketState->filterByAttribute;
+@@ -1207,1 +1612,1 @@
+-			actions->filterByAttribute = crl::guard(container, [=](
++			actions->filterByAttribute = [=](
+@@ -1210,11 +1615,2 @@
+-				marketState->collection = { .id = giftId, .name = title };
+-				marketState->names[int(id.type)] = {
+-					.id = id.value,
+-					.name = name,
+-				};
+-				auto now = filter->current();
+-				now.giftIds = { giftId };
+-				now.attributes = { id };
+-				marketState->apply(std::move(now), GiftMarketSearch::Clear);
+-			});
+-			const auto unique = gift.info.unique;
++				filterByAttribute(*unique, id, name);
++			};
+@@ -1275,0 +1672,3 @@
++				if (market) {
++					marketState->unlisted = slice.unlistedCount;
++				}
+@@ -1292,1 +1691,1 @@
+-	const auto wrap = container->add(
++	const auto label = market ? nullptr : container->add(
+@@ -1302,0 +1702,3 @@
++	const auto wrap = market
++		? AddMarketEmptyState(container, state->empty.value())
++		: label;
+@@ -1316,1 +1718,11 @@
+-	wrap->entity()->setTryMakeSimilarLines(true);
++	if (market) {
++		AddMarketUnlistedCaption(
++			container,
++			marketState,
++			state->empty.value(),
++			[=] {
++				OpenUnlistedGifts(window, marketState, filter->current());
++			});
++	} else {
++		label->entity()->setTryMakeSimilarLines(true);
++	}
+@@ -1353,1 +1765,1 @@
+-		RemoveAttributes(filter, {
++		RemoveAttributes(filter.attributes, {
+@@ -1394,0 +1807,14 @@
++	market->filterByAttribute = crl::guard(container, [=](
++			const Data::UniqueGift &gift,
++			GiftAttributeId id,
++			QString name) {
++		const auto giftId = gift.initialGiftId;
++		market->collection = { .id = giftId, .name = gift.title };
++		market->names[int(id.type)] = { .id = id.value, .name = name };
++		market->searched = {};
++		market->searched[int(id.type)] = AttributeRow(gift, id.type);
++		auto now = filter->current();
++		now.giftIds = { giftId };
++		now.attributes = { id };
++		market->apply(std::move(now), GiftMarketSearch::Clear);
++	});
+
+diff --git a/Telegram/SourceFiles/gram/gram_boc.cpp b/Telegram/SourceFiles/gram/gram_boc.cpp
+@@ -12,0 +13,1 @@
++#include <QtCore/QCryptographicHash>
+@@ -32,0 +34,4 @@
++constexpr auto kChangeDnsRecordOpcode = quint32(0x4EB1F0F9);
++constexpr auto kChangeDnsRecordBits = 32 + 64 + 256;
++constexpr auto kDnsSmcAddressTag = quint64(0x9FD3);
++constexpr auto kDnsCapIsWalletTag = quint64(0x2177);
+@@ -54,0 +60,1 @@
++	[[nodiscard]] bool empty() const;
+@@ -81,0 +88,4 @@
++bool BitReader::empty() const {
++	return (_position == _size);
++}
++
+@@ -298,0 +309,42 @@
++[[nodiscard]] QString ReadHash(BitReader &reader) {
++	auto result = QString();
++	for (auto i = 0; i != 4; ++i) {
++		const auto part = reader.read(64);
++		if (!part) {
++			return QString();
++		}
++		result += u"%1"_q.arg(*part, 16, 16, QChar('0'));
++	}
++	return result;
++}
++
++[[nodiscard]] QString ReadStdAddress(BitReader &reader) {
++	if (reader.read(2) != kStdAddressTag || reader.read(1) != quint64(0)) {
++		return QString();
++	}
++	const auto workchain = reader.read(8);
++	const auto hash = ReadHash(reader);
++	if (!workchain || hash.isEmpty()) {
++		return QString();
++	}
++	return QString::number(int(qint8(*workchain))) + ':' + hash;
++}
++
++[[nodiscard]] QString DnsCategory(QByteArrayView name) {
++	return QString::fromLatin1(
++		QCryptographicHash::hash(name, QCryptographicHash::Sha256).toHex());
++}
++
++[[nodiscard]] bool ReadWalletCapabilities(BitReader &reader) {
++	const auto flags = reader.read(8);
++	if (flags == quint64(0)) {
++		return reader.empty();
++	} else if (flags != quint64(1)) {
++		return false;
++	}
++	return (reader.read(1) == quint64(1))
++		&& (reader.read(16) == kDnsCapIsWalletTag)
++		&& (reader.read(1) == quint64(0))
++		&& reader.empty();
++}
++
+@@ -381,0 +434,19 @@
++		|| !reader.read(64).has_value()) {
++		return QString();
++	}
++	return ReadStdAddress(reader);
++}
++
++QString DnsWalletAddress(const QString &bocBase64) {
++	const auto parsed = ParseBoc(bocBase64);
++	if (!parsed || !StrictlyValid(*parsed)) {
++		return QString();
++	}
++	const auto &data = parsed->data;
++	const auto &root = parsed->cells[parsed->root];
++	const auto bits = CellBits(data, root);
++	if (!bits || *bits != kChangeDnsRecordBits || root.refs != 1) {
++		return QString();
++	}
++	auto reader = BitReader(data, root.dataFrom, *bits);
++	if (reader.read(32) != kChangeDnsRecordOpcode
+@@ -383,2 +454,1 @@
+-		|| reader.read(2) != kStdAddressTag
+-		|| reader.read(1) != quint64(0)) {
++		|| ReadHash(reader) != DnsCategory("wallet")) {
+@@ -387,2 +457,3 @@
+-	const auto workchain = reader.read(8);
+-	if (!workchain) {
++	auto offset = root.refsFrom;
++	const auto index = ReadNumber(data, offset, parsed->refSize);
++	if (!index) {
+@@ -391,7 +462,4 @@
+-	auto hash = QString();
+-	for (auto i = 0; i != 4; ++i) {
+-		const auto part = reader.read(64);
+-		if (!part) {
+-			return QString();
+-		}
+-		hash += u"%1"_q.arg(*part, 16, 16, QChar('0'));
++	const auto &value = parsed->cells[*index];
++	const auto valueBits = CellBits(data, value);
++	if (!valueBits || value.refs != 0) {
++		return QString();
+@@ -399,1 +467,8 @@
+-	return QString::number(int(qint8(*workchain))) + ':' + hash;
++	auto record = BitReader(data, value.dataFrom, *valueBits);
++	if (record.read(16) != kDnsSmcAddressTag) {
++		return QString();
++	}
++	const auto address = ReadStdAddress(record);
++	return (!address.isEmpty() && ReadWalletCapabilities(record))
++		? address
++		: QString();
+
+diff --git a/Telegram/SourceFiles/gram/gram_boc.h b/Telegram/SourceFiles/gram/gram_boc.h
+@@ -35,0 +36,2 @@
++[[nodiscard]] QString DnsWalletAddress(const QString &bocBase64);
++
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_collectible_username_assign.cpp b/Telegram/SourceFiles/wallet/wallet_collectible_username_assign.cpp
+@@ -11,0 +12,2 @@
++#include "base/weak_ptr.h"
++#include "base/weak_qptr.h"
+@@ -12,0 +15,1 @@
++#include "boxes/gift_onchain_offer_box.h"
+@@ -14,0 +18,1 @@
++#include "boxes/star_gift_onchain_signing.h"
+@@ -20,0 +25,2 @@
++#include "gram/gram_boc.h"
++#include "history/history_item_helpers.h"
+@@ -30,0 +37,1 @@
++#include "ui/widgets/buttons.h"
+@@ -31,0 +39,5 @@
++#include "ui/wrap/slide_wrap.h"
++#include "wallet/wallet_address.h"
++#include "wallet/wallet_collectible_record.h"
++#include "wallet/wallet_content.h"
++#include "wallet/wallet_key_protection.h"
+@@ -33,0 +46,1 @@
++#include "wallet/wallet_session_served.h"
+@@ -48,0 +62,1 @@
++	QString nft;
+@@ -66,0 +81,7 @@
++struct LinkTerms {
++	QString username;
++	QString nft;
++	TransferWalletIdentity identity;
++	ServedOperation operation;
++};
++
+@@ -111,0 +133,31 @@
++class UsernameLink final : public base::has_weak_ptr {
++public:
++	UsernameLink(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<Main::SessionShow> show,
++		LinkTerms terms);
++
++	[[nodiscard]] rpl::producer<std::optional<int64>> feeValue() const;
++	[[nodiscard]] rpl::producer<bool> busyValue() const;
++	[[nodiscard]] rpl::producer<bool> sendingValue() const;
++
++	void start();
++	void press();
++
++private:
++	[[nodiscard]] bool current() const;
++	[[nodiscard]] SendError refusal() const;
++	[[nodiscard]] bool usable();
++	[[nodiscard]] Fn<void()> completion() const;
++	void refused(SendError error);
++	void duplicate();
++
++	const std::shared_ptr<Main::SessionShow> _show;
++	const not_null<Main::Session*> _session;
++	const base::weak_ptr<Main::Session> _weakSession;
++	const not_null<Session*> _wallet;
++	const LinkTerms _terms;
++	Ui::OnchainSigning _signing;
++
++};
++
+@@ -314,1 +366,2 @@
+-	if (to && error.type() == u"USERNAMES_ACTIVE_TOO_MUCH"_q) {
++	const auto &type = error.type();
++	if (to && type == u"USERNAMES_ACTIVE_TOO_MUCH"_q) {
+@@ -316,1 +369,1 @@
+-	} else if (to && MTP::IsFloodError(error)) {
++	} else if (MTP::IsFloodError(error)) {
+@@ -317,0 +371,4 @@
++	} else if (!to && type == u"COLLECTIBLE_NFT_NOT_OWNED"_q) {
++		show->showToast(tr::lng_wallet_collectible_not_owned(tr::now));
++	} else if (!to && type == u"WALLET_UNAVAILABLE"_q) {
++		show->showToast(tr::lng_wallet_unavailable(tr::now));
+@@ -323,57 +379,0 @@
+-void Submit(
+-		const std::shared_ptr<State> &state,
+-		PeerData *from,
+-		PeerData *to) {
+-	if (state->submitting || (to && !CanActivate(to))) {
+-		return;
+-	}
+-	state->submitting = true;
+-	const auto show = state->show;
+-	const auto username = state->username;
+-	const auto weak = std::weak_ptr<State>(state);
+-	using Flag = MTPfragment_AssignUsername::Flag;
+-	show->session().api().request(MTPfragment_AssignUsername(
+-		MTP_flags(to ? Flag::f_peer : Flag()),
+-		to ? to->input() : MTP_inputPeerEmpty(),
+-		MTP_string(username)
+-	)).done([=](const MTPfragment_AssignUsernameResult &result) {
+-		if (result.type() != mtpc_fragment_assignUsernameResultAssigned) {
+-			Release(weak);
+-			show->showToast(Lang::Hard::ServerError());
+-			return;
+-		}
+-		if (from) {
+-			RemoveUsername(from, username);
+-			from->session().api().reloadFullPeer(from);
+-		}
+-		if (const auto strong = weak.lock()) {
+-			if (const auto channel = from ? from->asChannel() : nullptr) {
+-				if (!channel->isPublic()
+-					&& !ranges::contains(strong->located, not_null(channel))) {
+-					auto &list = channel->isMegagroup()
+-						? strong->groups
+-						: strong->channels;
+-					list.erase(
+-						ranges::remove(list, not_null(channel)),
+-						end(list));
+-				}
+-			}
+-			strong->holder = to;
+-		}
+-		if (to && !ContainsUsername(to->usernames(), username)) {
+-			to->session().api().reloadFullPeer(to);
+-		}
+-		Release(weak);
+-	}).fail([=](const MTP::Error &error) {
+-		Release(weak);
+-		ShowAssignError(show, to, error);
+-	}).handleAllErrors().send();
+-}
+-
+-[[nodiscard]] rpl::producer<QString> TargetName(PeerData *peer) {
+-	if (peer) {
+-		return Info::Profile::NameValue(peer);
+-	}
+-	return tr::lng_wallet_collectible_assign_wallet();
+-}
+-
+@@ -384,1 +384,1 @@
+-		PeerData *to) {
++		not_null<PeerData*> to) {
+@@ -405,1 +405,1 @@
+-			TargetName(to) | rpl::map(tr::bold),
++			Info::Profile::NameValue(to) | rpl::map(tr::bold),
+@@ -474,1 +474,1 @@
+-void ReassignBox(
++void AddAssignHeader(
+@@ -476,3 +476,3 @@
+-		std::shared_ptr<State> state,
+-		PeerData *from,
+-		PeerData *to) {
++		const Data::UniqueGiftBackdrop &backdrop,
++		PeerData *to,
++		rpl::producer<QString> title) {
+@@ -480,1 +480,1 @@
+-		CreateReassignPictures(box, state->backdrop, to),
++		CreateReassignPictures(box, backdrop, to),
+@@ -484,1 +484,1 @@
+-		tr::lng_wallet_collectible_reassign_title(),
++		std::move(title),
+@@ -486,0 +487,3 @@
++}
++
++[[nodiscard]] QMargins TextPadding() {
+@@ -487,0 +491,302 @@
++	return QMargins(padding.left(), 0, padding.right(), padding.bottom());
++}
++
++UsernameLink::UsernameLink(
++	not_null<Ui::GenericBox*> box,
++	std::shared_ptr<Main::SessionShow> show,
++	LinkTerms terms)
++: _show(std::move(show))
++, _session(&_show->session())
++, _weakSession(base::make_weak(_session))
++, _wallet(&_session->wallet())
++, _terms(std::move(terms))
++, _signing({
++	.box = box,
++	.show = _show,
++	.order = Ui::OnchainSigningOrder::ConfirmFee,
++	.route = Ui::OnchainSigningRoute::InBox,
++	.wait = Ui::OnchainSigningWait::Confirmation,
++	.current = [=] { return current(); },
++	.usable = [=](Ui::OnchainSigningCheck) { return usable(); },
++	.signable = [=] { return (refusal() == SendError::None); },
++	.error = tr::lng_wallet_send_error_failed,
++	.transfer = u"the username link"_q,
++	.refused = [=](SendError error) { refused(error); },
++	.duplicate = [=] { duplicate(); },
++	.uncertain = [=] {
++		_signing.closeWithToast(
++			tr::lng_wallet_collectible_link_pending(tr::now));
++	},
++	.completion = [=] { return completion(); },
++	.closing = [] {},
++}) {
++}
++
++rpl::producer<std::optional<int64>> UsernameLink::feeValue() const {
++	return _signing.feeValue();
++}
++
++rpl::producer<bool> UsernameLink::busyValue() const {
++	return _signing.busyValue();
++}
++
++rpl::producer<bool> UsernameLink::sendingValue() const {
++	return _signing.sendingValue();
++}
++
++void UsernameLink::start() {
++	_signing.start();
++	crl::on_main(this, [=] {
++		_signing.quote(_terms.operation);
++	});
++}
++
++void UsernameLink::press() {
++	_signing.confirm();
++}
++
++bool UsernameLink::current() const {
++	return _weakSession
++		&& _show->valid()
++		&& (&_show->session() == _session);
++}
++
++SendError UsernameLink::refusal() const {
++	const auto identity = _wallet->transferWalletIdentity();
++	if (!identity) {
++		return SendError::WalletNotReady;
++	} else if (!SameTransferSigner(*identity, _terms.identity)) {
++		return SendError::KeyChanged;
++	}
++	const auto held = [&](const CollectibleRecord &record) {
++		return SameRawAddress(record.address, _terms.nft)
++			&& SameUsername(record.key, _terms.username)
++			&& SameRawAddress(record.realOwner, _terms.identity.address);
++	};
++	return ranges::any_of(_wallet->collectibles(), held)
++		? SendError::None
++		: SendError::CollectibleUnavailable;
++}
++
++bool UsernameLink::usable() {
++	if (!current()) {
++		_signing.close();
++		return false;
++	}
++	const auto refusal = this->refusal();
++	if (refusal != SendError::None) {
++		_signing.refused(refusal);
++		return false;
++	}
++	return true;
++}
++
++Fn<void()> UsernameLink::completion() const {
++	return [show = _show, session = _weakSession] {
++		if (session
++			&& show->valid()
++			&& (&show->session() == session.get())) {
++			show->showToast(tr::lng_wallet_connect_request_sent(tr::now));
++		}
++	};
++}
++
++void UsernameLink::refused(SendError error) {
++	const auto text = SendErrorText(error, 0);
++	if (text.isEmpty()) {
++		_signing.close();
++	} else {
++		_signing.closeWithToast(text);
++	}
++}
++
++void UsernameLink::duplicate() {
++	LOG(("Wallet Error: the username link for %1 was already sent."
++		).arg(_terms.username));
++	_signing.close();
++}
++
++void LinkBox(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<Main::SessionShow> show,
++		Data::UniqueGiftBackdrop backdrop,
++		LinkTerms terms) {
++	AddAssignHeader(
++		box,
++		backdrop,
++		nullptr,
++		tr::lng_wallet_collectible_link_title());
++	const auto amount = terms.operation.messages.front().value;
++	box->addRow(
++		object_ptr<Ui::FlatLabel>(
++			box,
++			tr::lng_wallet_collectible_link_text(
++				lt_username,
++				rpl::single(tr::bold('@' + terms.username)),
++				lt_amount,
++				rpl::single(tr::bold(PrepareGramAmountText(amount))),
++				tr::marked),
++			st::boxLabel),
++		TextPadding());
++	const auto link = box->lifetime().make_state<UsernameLink>(
++		box,
++		std::move(show),
++		std::move(terms));
++	const auto fee = AddGiftOnchainFeeLine(
++		box,
++		link->feeValue() | rpl::filter_optional());
++	fee->toggleOn(link->feeValue(
++	) | rpl::map([](const std::optional<int64> &value) {
++		return value.has_value();
++	}));
++	const auto press = crl::guard(link, [=] {
++		link->press();
++	});
++	const auto confirm = box->addButton(
++		tr::lng_wallet_collectible_link_button(),
++		press).data();
++	const auto cancel = box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	}).data();
++	AddGiftOnchainBusySpinner(confirm, link->busyValue());
++	link->busyValue() | rpl::on_next([=](bool busy) {
++		confirm->setDisabled(busy);
++	}, confirm->lifetime());
++	link->sendingValue() | rpl::on_next([=](bool sending) {
++		cancel->setVisible(!sending);
++	}, cancel->lifetime());
++	SubmitBoxOnEnter(box, press);
++	link->start();
++}
++
++[[nodiscard]] std::optional<ServedOperation> LinkOperation(
++		const QString &nft,
++		const QString &wallet,
++		const MTPDfragment_assignUsernameResultWallet &data) {
++	const auto destination = ParseAddress(qs(data.vnft_address()));
++	const auto amount = int64(data.vamount().v);
++	const auto &payload = data.vpayload().v;
++	const auto linked = Gram::DnsWalletAddress(
++		QString::fromLatin1(payload.toBase64()));
++	if (!destination
++		|| destination->testnet
++		|| !SameRawAddress(destination->raw, nft)
++		|| amount <= 0
++		|| !SameRawAddress(linked, wallet)) {
++		return std::nullopt;
++	}
++	return ServedOperation{
++		.messages = { ServedMessage{
++			.destination = destination->raw,
++			.value = amount,
++			.body = payload,
++		} },
++	};
++}
++
++void ReviewLink(
++		const std::shared_ptr<State> &state,
++		const MTPDfragment_assignUsernameResultWallet &data) {
++	const auto &show = state->show;
++	const auto identity = show->session().wallet().transferWalletIdentity();
++	if (!identity) {
++		show->showToast(SendErrorText(SendError::WalletNotReady, 0));
++		return;
++	}
++	auto operation = LinkOperation(state->nft, identity->address, data);
++	if (!operation) {
++		LOG(("API Error: fragment.assignUsername answered "
++			"a wallet link that does not match %1.").arg(state->username));
++		show->showToast(Lang::Hard::ServerError());
++		return;
++	}
++	show->showBox(Box(LinkBox, show, state->backdrop, LinkTerms{
++		.username = state->username,
++		.nft = state->nft,
++		.identity = *identity,
++		.operation = std::move(*operation),
++	}));
++}
++
++void Submit(
++		not_null<Ui::GenericBox*> box,
++		const std::shared_ptr<State> &state,
++		PeerData *from,
++		PeerData *to) {
++	if (state->submitting || (to && !CanActivate(to))) {
++		return;
++	}
++	state->submitting = true;
++	const auto show = state->show;
++	const auto username = state->username;
++	const auto weak = std::weak_ptr<State>(state);
++	const auto picker = base::make_weak(box);
++	const auto live = [=] {
++		const auto strong = picker.get();
++		return strong && strong->isBoxShown() && show->valid();
++	};
++	using Flag = MTPfragment_AssignUsername::Flag;
++	show->session().api().request(MTPfragment_AssignUsername(
++		MTP_flags(to ? Flag::f_peer : Flag()),
++		to ? to->input() : MTP_inputPeerEmpty(),
++		MTP_string(username)
++	)).done([=](const MTPfragment_AssignUsernameResult &result) {
++		const auto type = result.type();
++		if (!to) {
++			Release(weak);
++			const auto strong = weak.lock();
++			if (!strong || !live()) {
++				return;
++			} else if (type != mtpc_fragment_assignUsernameResultWallet) {
++				show->showToast(Lang::Hard::ServerError());
++			} else {
++				ReviewLink(
++					strong,
++					result.c_fragment_assignUsernameResultWallet());
++			}
++			return;
++		} else if (type != mtpc_fragment_assignUsernameResultAssigned) {
++			Release(weak);
++			show->showToast(Lang::Hard::ServerError());
++			return;
++		}
++		if (from) {
++			RemoveUsername(from, username);
++			from->session().api().reloadFullPeer(from);
++		}
++		if (const auto strong = weak.lock()) {
++			if (const auto channel = from ? from->asChannel() : nullptr) {
++				if (!channel->isPublic()
++					&& !ranges::contains(strong->located, not_null(channel))) {
++					auto &list = channel->isMegagroup()
++						? strong->groups
++						: strong->channels;
++					list.erase(
++						ranges::remove(list, not_null(channel)),
++						end(list));
++				}
++			}
++			strong->holder = to;
++		}
++		if (!ContainsUsername(to->usernames(), username)) {
++			to->session().api().reloadFullPeer(to);
++		}
++		Release(weak);
++	}).fail([=](const MTP::Error &error) {
++		Release(weak);
++		if (to || live()) {
++			ShowAssignError(show, to, error);
++		}
++	}).handleAllErrors().send();
++}
++
++void ReassignBox(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<State> state,
++		PeerData *from,
++		not_null<PeerData*> to) {
++	AddAssignHeader(
++		box,
++		state->backdrop,
++		to,
++		tr::lng_wallet_collectible_reassign_title());
+@@ -491,1 +796,1 @@
+-			Submit(state, from, to);
++			Submit(box, state, from, to);
+@@ -495,5 +800,1 @@
+-		.labelPadding = QMargins(
+-			padding.left(),
+-			0,
+-			padding.right(),
+-			padding.bottom()),
++		.labelPadding = TextPadding(),
+@@ -503,1 +804,4 @@
+-void ChooseTarget(const std::shared_ptr<State> &state, PeerData *target) {
++void ChooseTarget(
++		not_null<Ui::GenericBox*> box,
++		const std::shared_ptr<State> &state,
++		PeerData *target) {
+@@ -506,2 +810,7 @@
+-	if (!state->submitting && !current) {
+-		state->show->showBox(Box(ReassignBox, state, from, target));
++	if (state->submitting || current) {
++		return;
++	} else if (target) {
++		state->show->showBox(
++			Box(ReassignBox, state, from, not_null(target)));
++	} else {
++		Submit(box, state, nullptr, nullptr);
+@@ -525,1 +834,1 @@
+-		[=](PeerData *target) { ChooseTarget(state, target); });
++		[=](PeerData *target) { ChooseTarget(box, state, target); });
+@@ -649,0 +959,1 @@
++		const QString &nft,
+@@ -654,0 +965,1 @@
++		.nft = nft,
+

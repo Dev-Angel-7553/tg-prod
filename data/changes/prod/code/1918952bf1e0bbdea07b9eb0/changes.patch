@@ -1,0 +1,141 @@
+diff --git a/Telegram/SourceFiles/boxes/star_gift_craft_box.cpp b/Telegram/SourceFiles/boxes/star_gift_craft_box.cpp
+@@ -2116,1 +2116,1 @@
+-				MoveCraftedGiftToWallet(window, box, result);
++				MoveCraftedGiftToWallet(window, result);
+
+diff --git a/Telegram/SourceFiles/boxes/transfer_gift_box.cpp b/Telegram/SourceFiles/boxes/transfer_gift_box.cpp
+@@ -1603,1 +1602,0 @@
+-		not_null<Ui::BoxContent*> confirmation,
+@@ -1610,6 +1609,1 @@
+-	const auto refused = [=] {
+-		if (show->valid()) {
+-			show->showToast(tr::lng_gift_craft_return_failed(tr::now));
+-		}
+-	};
+-	auto step = MoveToWalletStep(
++	const auto step = MoveToWalletStep(
+@@ -1622,3 +1616,4 @@
+-	step.failed = [=](const MTP::Error &error) {
+-		if (!MTP::IgnoreError(error)) {
+-			refused();
++	const auto password = QByteArray(); // Not asked right after a craft.
++	step.send(password, step.succeeded, [=](const MTP::Error &error) {
++		if (!MTP::IgnoreError(error) && show->valid()) {
++			show->showToast(tr::lng_gift_craft_return_failed(tr::now));
+@@ -1626,4 +1621,1 @@
+-	};
+-	step.dismissed = refused;
+-	step.closeOnFail = true;
+-	RequestWithGiftPassword(window, confirmation, std::move(step));
++	});
+
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+@@ -104,0 +105,1 @@
++#include "ui/webview_helpers.h"
+@@ -1537,1 +1538,3 @@
+-	if (focus && focus->inherits("QQuickWidget")) {
++	if (focus
++		&& Ui::IsWebview(focus)
++		&& !focus->inherits("QWindowContainer")) {
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget_kept.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget_kept.cpp
+@@ -23,0 +24,19 @@
++		Fn<int()> roomAbove,
++		Fn<void(bool found)> done) {
++	if (showAtPositionKeptNow(position, params, roomAbove(), done)) {
++		return;
++	}
++	showAtPosition(position, params, done);
++	// a first slice held for peer settings shows this post only later
++	if (auto ordinary = base::take(_overrideInitialScroll)) {
++		_overrideInitialScroll = [=] {
++			return showAtPositionKeptNow(position, params, roomAbove(), done)
++				|| ordinary();
++		};
++	}
++}
++
++bool ListWidget::showAtPositionKeptNow(
++		Data::MessagePosition position,
++		const Window::SectionShow &params,
++		int roomAbove,
+@@ -31,2 +50,1 @@
+-		showAtPosition(position, params, std::move(done));
+-		return;
++		return false;
+@@ -41,2 +59,10 @@
+-		_kept->bottom = (view->height() + padding <= _minHeight);
+-		_kept->shift = _kept->bottom ? padding : view->marginTop();
++		const auto margin = view->marginTop();
++		const auto free = _minHeight - padding - view->height();
++		const auto y = parentWidget()->y();
++		_kept->bottom = (free >= 0) && (margin + free >= roomAbove);
++		_kept->shift = _kept->bottom
++			? padding
++			: (y + std::max(margin, roomAbove));
++		if (_kept->bottom && !roomAbove) {
++			_kept->handoffY = y;
++		}
+@@ -48,0 +75,1 @@
++	return true;
+@@ -62,0 +90,12 @@
++int ListWidget::keptTop(not_null<const Element*> view) const {
++	return _kept->bottom
++		? (_minHeight - _kept->shift - view->height())
++		: (_kept->shift - parentWidget()->y() - view->marginTop());
++}
++
++bool ListWidget::keptHandoff() const {
++	return _kept->painted
++		&& loadedAtTop()
++		&& (!_kept->holding || (_kept->handoffY == parentWidget()->y()));
++}
++
+@@ -64,13 +103,3 @@
+-	// WHY: until the first frame is painted and the slice proves the history
+-	// start, a post kept at the bottom needs the area above it reserved, so
+-	// earlier messages loading in pieces fill this room instead of moving it.
+-	const auto view = (_kept
+-		&& _kept->bottom
+-		&& (!_kept->painted || !loadedAtTop()))
+-		? keptView()
+-		: nullptr;
+-	return view
+-		? std::max(
+-			_minHeight - _kept->shift - view->y() - view->height(),
+-			0)
+-		: 0;
++	// bars and earlier messages fill this room instead of moving the post
++	const auto view = (_kept && !keptHandoff()) ? keptView() : nullptr;
++	return view ? std::max(keptTop(view) - view->y(), 0) : 0;
+@@ -93,7 +122,2 @@
+-	const auto result = _kept->bottom
+-		? (top + view->height() + _kept->shift - _minHeight)
+-		: (top + view->marginTop() - _kept->shift);
+-	if (_kept->bottom
+-		&& (result < 0)
+-		&& _kept->painted
+-		&& loadedAtTop()) {
++	const auto result = top - keptTop(view);
++	if ((result < 0) && keptHandoff()) {
+@@ -106,1 +130,1 @@
+-	const auto top = keptScrollTop();
++	auto top = keptScrollTop();
+@@ -108,2 +132,11 @@
+-		_kept = std::nullopt;
+-		return false;
++		const auto view = keepsPosition() ? keptView() : nullptr;
++		if (!view) {
++			_kept = std::nullopt;
++			return false;
++		}
++		_kept->bottom = false;
++		_kept->shift = parentWidget()->y()
++			+ itemTop(view)
++			+ view->marginTop();
++		_kept->handoffY = std::nullopt;
++		top = 0;
+@@ -127,1 +160,1 @@
+-	if (_kept->bottom && loadedAtTop()) {
++	if (keptHandoff()) {
+

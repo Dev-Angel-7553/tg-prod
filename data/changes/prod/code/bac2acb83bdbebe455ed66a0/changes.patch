@@ -1,0 +1,414 @@
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -4597,0 +4598,15 @@
++	const auto peerId = action.history->peer->id;
++	if (const auto batch = _session->data().histories().collectingPaidSend(
++			peerId)) {
++		batch->postpone([=] {
++			sendVoiceMessage(
++				result,
++				waveform,
++				duration,
++				video,
++				videoSource,
++				rpl::duplicate(transcription),
++				action);
++		});
++		return;
++	}
+@@ -4662,0 +4678,10 @@
++	const auto peerId = action.history->peer->id;
++	if (const auto batch = _session->data().histories().collectingPaidSend(
++			peerId)) {
++		const auto files = std::make_shared<Ui::PreparedList>(
++			std::move(list));
++		batch->postpone([=] {
++			sendFiles(std::move(*files), type, album, action);
++		});
++		return;
++	}
+@@ -4740,0 +4766,6 @@
++	const auto peerId = action.history->peer->id;
++	if (const auto batch = _session->data().histories().collectingPaidSend(
++			peerId)) {
++		batch->postpone([=] { sendFile(fileContent, type, action); });
++		return;
++	}
+@@ -5116,0 +5148,5 @@
++	if (const auto batch = history->owner().histories().collectingPaidSend(
++			peer->id)) {
++		batch->onCancel([=] { report(false); });
++	}
++
+
+diff --git a/Telegram/SourceFiles/boxes/sticker_set_box.cpp b/Telegram/SourceFiles/boxes/sticker_set_box.cpp
+@@ -21,0 +22,1 @@
++#include "chat_helpers/sticker_pack_undo.h"
+@@ -81,1 +81,0 @@
+-#include <QtWidgets/QApplication>
+@@ -82,0 +83,1 @@
++#include <QtWidgets/QApplication>
+@@ -486,1 +486,0 @@
+-	[[nodiscard]] rpl::producer<uint64> setArchived() const;
+@@ -496,2 +495,0 @@
+-	void archiveStickers();
+-
+@@ -683,1 +680,0 @@
+-	rpl::event_stream<uint64> _setArchived;
+@@ -789,11 +785,0 @@
+-	_inner->setArchived(
+-	) | rpl::on_next([=](uint64 setId) {
+-		const auto type = _inner->setType();
+-		showToast((type == Data::StickersType::Masks)
+-			? tr::lng_masks_has_been_archived(tr::now)
+-			: tr::lng_stickers_has_been_archived(tr::now));
+-		_session->data().stickers().archiveLocally(setId);
+-
+-		closeBox();
+-	}, lifetime());
+-
+@@ -1102,1 +1088,9 @@
+-						[=] { _inner->archiveStickers(); },
++						[=] {
++							const auto session = _session;
++							const auto id = _inner->setId();
++							closeBox();
++							ChatHelpers::RemoveStickerPacksWithUndo(
++								session,
++								{ id },
++								true);
++						},
+@@ -1287,4 +1280,0 @@
+-rpl::producer<uint64> StickerSetBox::Inner::setArchived() const {
+-	return _setArchived.events();
+-}
+-
+@@ -2561,13 +2550,0 @@
+-void StickerSetBox::Inner::archiveStickers() {
+-	_api.request(MTPmessages_InstallStickerSet(
+-		Data::InputStickerSet(_input),
+-		MTP_boolTrue()
+-	)).done([=](const MTPmessages_StickerSetInstallResult &result) {
+-		if (result.type() == mtpc_messages_stickerSetInstallResultSuccess) {
+-			_setArchived.fire_copy(_setId);
+-		}
+-	}).fail([=] {
+-		_show->showToast(Lang::Hard::ServerError());
+-	}).send();
+-}
+-
+
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -54,1 +54,1 @@
+-#include "media/stories/media_stories_controller.h" // ...TogglePinnedToast.
++#include "media/stories/media_stories_controller.h"
+@@ -56,0 +57,1 @@
++#include "media/stories/media_stories_undo.h" // ...TogglePinnedToast.
+@@ -80,1 +80,0 @@
+-#include <QtWidgets/QApplication>
+@@ -81,0 +82,1 @@
++#include <QtWidgets/QApplication>
+@@ -1899,1 +1900,2 @@
+-		controller->session().data().stories().toggleInProfileList(
++		ToggleInProfileWithUndo(
++			&controller->session(),
+@@ -1901,3 +1903,2 @@
+-			toProfile);
+-		controller->showToast(
+-			PrepareToggleInProfileToast(channel, count, toProfile));
++			toProfile,
++			controller->uiShow()->toastParent());
+
+diff --git a/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp b/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp
+@@ -54,0 +55,1 @@
++#include "inline_bots/bot_emoji_status_access.h"
+@@ -1978,2 +1979,5 @@
+-		panel->showBox(Box(ConfirmEmojiStatusAccessBox, bot, [=](bool ok) {
+-			if (!ok) {
++		const auto parent = QPointer<QWidget>(panel->toastParent());
++		const auto confirmed = [=](bool ok) {
++			if (ok) {
++				GrantEmojiStatusAccess(bot, parent, callback);
++			} else {
+@@ -1981,1 +1984,0 @@
+-				return;
+@@ -1983,11 +1986,2 @@
+-			const auto session = &bot->session();
+-			bot->botInfo->canManageEmojiStatus = true;
+-			session->api().request(MTPbots_ToggleUserEmojiStatusPermission(
+-				bot->inputUser(),
+-				MTP_bool(true)
+-			)).done([=] {
+-				callback(true);
+-			}).fail([=] {
+-				callback(false);
+-			}).send();
+-		}));
++		};
++		panel->showBox(Box(ConfirmEmojiStatusAccessBox, bot, confirmed));
+
+diff --git a/Telegram/SourceFiles/inline_bots/bot_emoji_status_access.cpp b/Telegram/SourceFiles/inline_bots/bot_emoji_status_access.cpp
+@@ -0,0 +1,82 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "inline_bots/bot_emoji_status_access.h"
++
++#include "apiwrap.h"
++#include "data/data_user.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "ui/toast/toast.h"
++#include "window/window_undo_toast.h"
++
++namespace InlineBots {
++namespace {
++
++void RevokeEmojiStatusAccess(
++		not_null<UserData*> bot,
++		QPointer<QWidget> parent) {
++	if (!bot->botInfo || !bot->botInfo->canManageEmojiStatus) {
++		return;
++	}
++	const auto failed = [=](bool notify) {
++		bot->updateFullForced();
++		if (parent && notify) {
++			Ui::Toast::Show(parent.data(), Lang::Hard::ServerError());
++		}
++	};
++	auto request = MTPbots_ToggleUserEmojiStatusPermission(
++		bot->inputUser(),
++		MTP_boolFalse());
++	bot->session().api().request(
++		std::move(request)
++	).done([=](const MTPBool &result) {
++		if (!mtpIsTrue(result)) {
++			failed(true);
++		} else if (bot->botInfo) {
++			bot->botInfo->canManageEmojiStatus = false;
++		}
++	}).fail([=](const MTP::Error &error) {
++		failed(!MTP::IgnoreError(error));
++	}).send();
++}
++
++} // namespace
++
++void GrantEmojiStatusAccess(
++		not_null<UserData*> bot,
++		QWidget *parent,
++		Fn<void(bool)> done) {
++	const auto weak = QPointer<QWidget>(parent);
++	auto request = MTPbots_ToggleUserEmojiStatusPermission(
++		bot->inputUser(),
++		MTP_boolTrue());
++	bot->session().api().request(
++		std::move(request)
++	).done([=](const MTPBool &result) {
++		if (!mtpIsTrue(result) || !bot->botInfo) {
++			done(false);
++			return;
++		}
++		bot->botInfo->canManageEmojiStatus = true;
++		auto action = Window::UndoAction{
++			.text = tr::lng_bot_emoji_status_access_granted(
++				tr::now,
++				lt_bot,
++				tr::bold(bot->name()),
++				tr::marked),
++			.undo = [=] { RevokeEmojiStatusAccess(bot, weak); },
++		};
++		Window::ShowUndoToast(
++			&bot->session(),
++			std::move(action),
++			weak.data());
++		done(true);
++	}).fail([=] { done(false); }).send();
++}
++
++} // namespace InlineBots
+diff --git a/Telegram/SourceFiles/window/window_moderation_undo.cpp b/Telegram/SourceFiles/window/window_moderation_undo.cpp
+@@ -0,0 +1,180 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "window/window_moderation_undo.h"
++
++#include "api/api_chat_participants.h"
++#include "apiwrap.h"
++#include "base/unixtime.h"
++#include "data/data_channel.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "window/window_session_controller.h"
++#include "window/window_undo_toast.h"
++
++namespace Window {
++namespace {
++
++struct Batch {
++	std::vector<Fn<void()>> undo;
++	bool cancelled = false;
++};
++
++void ReadParticipant(
++		not_null<ChannelData*> channel,
++		not_null<PeerData*> peer,
++		Fn<void(std::optional<Api::ChatParticipant>)> done) {
++	auto request = MTPchannels_GetParticipant(
++		channel->inputChannel(),
++		peer->input());
++	channel->session().api().request(
++		std::move(request)
++	).done([=](const MTPchannels_ChannelParticipant &result) {
++		done(Api::ChatParticipant(result.data().vparticipant(), peer));
++	}).fail([=] { done(std::nullopt); }).send();
++}
++
++void RestorePermissions(
++		not_null<ChannelData*> channel,
++		not_null<PeerData*> peer,
++		ChatRestrictionsInfo previous,
++		ChatRestrictionsInfo applied,
++		Fn<void(bool)> changed) {
++	const auto failed = [=] {
++		if (const auto window = channel->session().tryResolveWindow()) {
++			window->showToast(tr::lng_undo_restrictions_changed(tr::now));
++		}
++	};
++	const auto restore = [=](std::optional<Api::ChatParticipant> current) {
++		if (!current
++			|| current->id() != peer->id
++			|| current->by() != channel->session().userId()
++			|| !channel->canBanMembers()) {
++			failed();
++			return;
++		}
++		const auto rights = current->restrictions();
++		const auto sameUntil = rights.until == applied.until
++			|| (ChannelData::IsRestrictedForever(rights.until)
++				&& ChannelData::IsRestrictedForever(applied.until));
++		if (!sameUntil || rights.flags != applied.flags) {
++			failed();
++			return;
++		}
++		const auto expired = !ChannelData::IsRestrictedForever(previous.until)
++			&& previous.until <= base::unixtime::now();
++		const auto target = expired ? ChatRestrictionsInfo() : previous;
++		const auto done = [=] {
++			if (changed) {
++				changed(bool(target.flags));
++			}
++		};
++		Api::ChatParticipants::Restrict(
++			channel,
++			peer,
++			rights,
++			target,
++			done,
++			[=](const QString &) { failed(); });
++	};
++	ReadParticipant(channel, peer, restore);
++}
++
++void OfferUndo(
++		const std::shared_ptr<Batch> &batch,
++		not_null<ChannelData*> channel,
++		bool ban,
++		Fn<void()> undo) {
++	if (batch->cancelled) {
++		undo();
++		return;
++	}
++	batch->undo.push_back(std::move(undo));
++	if (batch->undo.size() != 1) {
++		return;
++	}
++	auto action = UndoAction{
++		.text = (ban
++			? tr::lng_undo_ban
++			: tr::lng_undo_restrictions)(tr::now, tr::marked),
++		.undo = [=] {
++			batch->cancelled = true;
++			for (const auto &restore : base::take(batch->undo)) {
++				restore();
++			}
++		},
++		.chat = channel,
++	};
++	ShowUndoToast(&channel->session(), std::move(action));
++}
++
++} // namespace
++
++ModerationAction MakeModerationAction(
++		std::optional<ChatRestrictions> restrictions,
++		Fn<void(bool)> changed) {
++	const auto batch = std::make_shared<Batch>();
++	return [=](not_null<PeerData*> peer, not_null<ChannelData*> chat) {
++		const auto channel = (!restrictions && chat->isMonoforum())
++			? chat->monoforumBroadcast()
++			: chat.get();
++		if (!channel || batch->cancelled) {
++			return;
++		}
++		const auto apply = [=](std::optional<Api::ChatParticipant> before) {
++			if (batch->cancelled) {
++				return;
++			}
++			const auto old = before
++				? before->restrictions()
++				: ChatRestrictionsInfo();
++			const auto rights = restrictions
++				? ChatRestrictionsInfo(*restrictions, 0)
++				: ChannelData::KickedRestrictedRights(peer);
++			const auto reversible = before
++				&& before->id() == peer->id
++				&& !before->isCreatorOrAdmin()
++				&& !before->isKicked()
++				&& rights.flags
++				&& (old.flags != rights.flags || old.until != rights.until);
++			const auto done = [=] {
++				if (changed) {
++					changed(bool(rights.flags));
++				}
++				if (reversible) {
++					const auto restore = [=] {
++						RestorePermissions(
++							channel,
++							peer,
++							old,
++							rights,
++							changed);
++					};
++					OfferUndo(batch, channel, !restrictions, restore);
++				}
++			};
++			if (restrictions) {
++				Api::ChatParticipants::Restrict(
++					channel,
++					peer,
++					old,
++					rights,
++					done,
++					nullptr);
++			} else {
++				channel->session().api().chatParticipants().kick(
++					channel,
++					peer,
++					old,
++					done);
++			}
++		};
++		ReadParticipant(channel, peer, apply);
++	};
++}
++
++} // namespace Window

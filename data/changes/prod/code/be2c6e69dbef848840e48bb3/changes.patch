@@ -1,0 +1,182 @@
+diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
+@@ -181,2 +180,0 @@
+-
+-	void ensureMediaCreated();
+@@ -198,0 +197,2 @@
++	[[nodiscard]] Sticker &stickerWithMedia(int index);
++
+@@ -213,0 +214,1 @@
++	bool hasHeavyData = false;
+@@ -253,3 +254,6 @@
+-void StickersListWidget::Sticker::ensureMediaCreated() {
+-	if (documentMedia) {
+-		return;
++StickersListWidget::Sticker &StickersListWidget::Set::stickerWithMedia(
++		int index) {
++	auto &sticker = stickers[index];
++	if (!sticker.documentMedia) {
++		sticker.documentMedia = sticker.document->createMediaView();
++		hasHeavyData = true;
+@@ -257,1 +261,1 @@
+-	documentMedia = document->createMediaView();
++	return sticker;
+@@ -524,1 +528,1 @@
+-	if (_officialRequestId) {
++	if (_officialRequestId || _officialAllLoaded) {
+@@ -533,0 +538,1 @@
++			_officialAllLoaded = true;
+@@ -537,0 +543,2 @@
++			_officialAllLoaded = list.empty()
++				|| (_officialOffset >= data.vcount().v);
+@@ -554,1 +561,1 @@
+-	}).send();
++	}).fail([=] { _officialRequestId = 0; }).send();
+@@ -1632,0 +1640,4 @@
++	if (!from.hasHeavyData) {
++		return;
++	}
++	to.hasHeavyData = true;
+@@ -2008,2 +2019,1 @@
+-	auto &sticker = set.stickers.front();
+-	sticker.ensureMediaCreated();
++	const auto &sticker = set.stickerWithMedia(0);
+@@ -2376,0 +2387,3 @@
++	if (!base::take(set.hasHeavyData)) {
++		return;
++	}
+@@ -2382,0 +2396,2 @@
++		} else if (!sticker.savedFrame.isNull()) {
++			set.hasHeavyData = true;
+@@ -2660,2 +2675,1 @@
+-	auto &sticker = set.stickers[index];
+-	sticker.ensureMediaCreated();
++	auto &sticker = set.stickerWithMedia(index);
+@@ -3618,0 +3633,11 @@
++	const auto &stickers = session().data().stickers();
++	if (_featuredSetsVersion != stickers.featuredSetsVersion()) {
++		_featuredSetsVersion = stickers.featuredSetsVersion();
++		if (const auto id = base::take(_officialRequestId)) {
++			_api.request(id).cancel();
++		}
++		_officialOffset = 0;
++		_officialAllLoaded = false;
++		_officialSets.clear();
++		_featuredSetsCount = 0;
++	}
+@@ -3622,1 +3647,1 @@
+-		session().data().stickers().featuredSetsOrder().size()
++		stickers.featuredSetsOrder().size()
+@@ -3625,1 +3650,1 @@
+-	for (const auto setId : session().data().stickers().featuredSetsOrder()) {
++	for (const auto setId : stickers.featuredSetsOrder()) {
+@@ -3635,1 +3660,1 @@
+-		const auto &sets = session().data().stickers().sets();
++		const auto &sets = stickers.sets();
+@@ -3663,0 +3689,1 @@
++			entry.hasHeavyData = false;
+
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -611,1 +611,1 @@
+-	if (_pressState.item == item) {
++	if (_pressState.item == item || _overState.item == item) {
+@@ -615,1 +614,0 @@
+-		_mouseAction = MouseAction::None;
+@@ -2385,4 +2383,0 @@
+-	const auto swapStates = isAfter(fromState, tillState);
+-	if (swapStates) {
+-		std::swap(fromState, tillState);
+-	}
+@@ -2395,19 +2390,34 @@
+-	_provider->applyDragSelection(
+-		_dragSelected,
+-		fromState.item,
+-		SkipSelectFromItem(fromState),
+-		tillState.item,
+-		SkipSelectTillItem(tillState));
+-	_dragSelectAction = [&] {
+-		if (_dragSelected.empty()) {
+-			return DragSelectAction::None;
+-		}
+-		const auto &[firstDragItem, data] = swapStates
+-			? _dragSelected.front()
+-			: _dragSelected.back();
+-		if (isSelectedItem(_selected.find(firstDragItem))) {
+-			return DragSelectAction::Deselecting;
+-		} else {
+-			return DragSelectAction::Selecting;
+-		}
+-	}();
++	const auto swapStates = isAfter(fromState, tillState);
++	if (swapStates) {
++		std::swap(fromState, tillState);
++	}
++	const auto already = hasSelectedItems() ? int(_selected.size()) : 0;
++	const auto available = _selectedLimit - already;
++	if ((_controller->isDownloads() || _controller->storiesPeer())
++		&& _sections.size() == 1
++		&& int(_sections.front().items().size())
++			> std::min(int(MaxSelectedItems), available)) {
++		selectFromAnchor(fromState, tillState, swapStates, available);
++	} else {
++		_provider->applyDragSelection(
++			_dragSelected,
++			fromState.item,
++			SkipSelectFromItem(fromState),
++			tillState.item,
++			SkipSelectTillItem(tillState));
++	}
++	if (_dragSelected.empty()) {
++		_dragSelectAction = DragSelectAction::None;
++	} else if (_dragSelectAction == DragSelectAction::None) {
++		const auto before = [&](const auto &a, const auto &b) {
++			return swapStates
++				? _provider->isAfter(a.first, b.first)
++				: _provider->isAfter(b.first, a.first);
++		};
++		const auto first = _dragSelected.contains(_pressState.item)
++			? _pressState.item
++			: ranges::min_element(_dragSelected, before)->first.get();
++		_dragSelectAction = isSelectedItem(_selected.find(first))
++			? DragSelectAction::Deselecting
++			: DragSelectAction::Selecting;
++	}
+@@ -2422,0 +2433,38 @@
++void ListWidget::selectFromAnchor(
++		const MouseState &from,
++		const MouseState &till,
++		bool reversed,
++		int available) {
++	_dragSelected.clear();
++	const auto &items = _sections.front().items();
++	const auto byItem = [](not_null<BaseLayout*> layout) {
++		return layout->getItem().get();
++	};
++	const auto a = ranges::find(items, from.item, byItem);
++	const auto b = ranges::find(items, till.item, byItem);
++	if (a == end(items) || b == end(items)) {
++		return;
++	}
++	const auto first = int(a - begin(items)) + SkipSelectFromItem(from);
++	const auto last = int(b - begin(items)) - SkipSelectTillItem(till);
++	const auto step = reversed ? -1 : 1;
++	auto i = reversed ? last : first;
++	for (; i >= first && i <= last; i += step) {
++		const auto item = items[i]->getItem();
++		const auto selected = isSelectedItem(_selected.find(item));
++		if (_dragSelectAction == DragSelectAction::None) {
++			_dragSelectAction = selected
++				? DragSelectAction::Deselecting
++				: DragSelectAction::Selecting;
++		}
++		if (_dragSelectAction == DragSelectAction::Deselecting && !selected) {
++			continue;
++		} else if (!selected && --available < 0) {
++			break;
++		}
++		_dragSelected.emplace(
++			item,
++			_provider->computeSelectionData(item, FullSelection));
++	}
++}
++
+

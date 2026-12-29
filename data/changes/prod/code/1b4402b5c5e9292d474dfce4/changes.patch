@@ -1,0 +1,56 @@
+diff --git a/Telegram/SourceFiles/info/global_media/info_global_media_provider.cpp b/Telegram/SourceFiles/info/global_media/info_global_media_provider.cpp
+@@ -618,0 +619,1 @@
++	auto &data = _controller->session().data();
+@@ -620,13 +621,6 @@
+-	if (it == _layouts.end()) {
+-		if (auto layout = createLayout(itemId, delegate, _type)) {
+-			layout->initDimensions();
+-			it = _layouts.emplace(
+-				itemId,
+-				std::move(layout)).first;
+-		} else {
+-			return nullptr;
+-		}
+-	}
+-	const auto item = it->second.item->getItem();
+-	auto &histories = _controller->session().data().histories();
+-	if (histories.pendingMessages().hidden(item)) {
++	const auto item = (it == end(_layouts))
++		? data.message(itemId)
++		: it->second.item->getItem().get();
++	if (!item) {
++		return nullptr;
++	} else if (data.histories().pendingMessages().hidden(item)) {
+@@ -635,0 +630,8 @@
++	if (it == end(_layouts)) {
++		auto layout = Media::CreateLayout(delegate, item, _type, true);
++		if (!layout) {
++			return nullptr;
++		}
++		layout->initDimensions();
++		it = _layouts.emplace(itemId, std::move(layout)).first;
++	}
+@@ -640,22 +641,0 @@
+-std::unique_ptr<Media::BaseLayout> Provider::createLayout(
+-		FullMsgId itemId,
+-		not_null<Overview::Layout::Delegate*> delegate,
+-		Type type) {
+-	const auto item = _controller->session().data().message(itemId);
+-	if (!item) {
+-		return nullptr;
+-	}
+-	switch (type) {
+-	case Type::Photo:
+-	case Type::GIF:
+-	case Type::Video:
+-	case Type::File:
+-	case Type::MusicFile:
+-	case Type::RoundVoiceFile:
+-	case Type::Link:
+-	case Type::RoundFile:
+-		return Media::CreateLayout(delegate, item, type, true);
+-	}
+-	Unexpected("Type in ListWidget::createLayout()");
+-}
+-
+

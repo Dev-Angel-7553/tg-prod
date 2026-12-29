@@ -1,0 +1,260 @@
+diff --git a/Telegram/SourceFiles/boxes/gift_market_recent.cpp b/Telegram/SourceFiles/boxes/gift_market_recent.cpp
+@@ -313,0 +314,12 @@
++	base::install_event_filter(
++		parentWidget(),
++		[=](not_null<QEvent*> e) {
++			if (pressed(e)
++				&& _field->getLastText().isEmpty()
++				&& !_row->geometry().contains(
++					static_cast<QMouseEvent*>(e.get())->pos())) {
++				dismiss();
++			}
++			return base::EventFilterResult::Continue;
++		},
++		lifetime());
+
+diff --git a/Telegram/SourceFiles/boxes/star_gift_box.cpp b/Telegram/SourceFiles/boxes/star_gift_box.cpp
+@@ -26,0 +27,1 @@
++#include "boxes/star_gift_grid_skeleton.h"
+@@ -4847,0 +4849,1 @@
++		std::unique_ptr<GiftsGridSkeleton> skeleton;
+@@ -4849,0 +4852,1 @@
++		int placeholders = 0;
+@@ -4962,0 +4966,2 @@
++		const auto shown = std::max(count, state->placeholders);
++		auto skeletonRects = std::vector<QRect>();
+@@ -4967,1 +4972,1 @@
+-				if (index >= count) {
++				if (index >= shown) {
+@@ -4974,1 +4979,5 @@
+-				ensureButton(index);
++				if (state->skeleton) {
++					skeletonRects.push_back(QRect(QPoint(x, y), size));
++				} else {
++					ensureButton(index);
++				}
+@@ -4982,0 +4992,3 @@
++		if (state->skeleton) {
++			state->skeleton->setRects(std::move(skeletonRects));
++		}
+@@ -5012,1 +5024,4 @@
+-		const auto rows = (int(state->list.size()) + perRow - 1) / perRow;
++		const auto shown = std::max(
++			int(state->list.size()),
++			state->placeholders);
++		const auto rows = (shown + perRow - 1) / perRow;
+@@ -5044,0 +5060,3 @@
++
++		state->placeholders = gifts.placeholders;
++		ToggleGiftsGridSkeleton(state->skeleton, raw, gifts.placeholders > 0);
+
+diff --git a/Telegram/SourceFiles/boxes/star_gift_grid_skeleton.cpp b/Telegram/SourceFiles/boxes/star_gift_grid_skeleton.cpp
+@@ -0,0 +1,64 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "boxes/star_gift_grid_skeleton.h"
++
++#include "ui/effects/skeleton_glare.h"
++#include "ui/painter.h"
++#include "ui/rp_widget.h"
++
++#include "styles/style_credits.h"
++
++namespace Ui {
++
++GiftsGridSkeleton::GiftsGridSkeleton(not_null<RpWidget*> grid)
++: _grid(grid)
++, _shimmer([=] { grid->update(); }) {
++	grid->paintRequest() | rpl::on_next([=](QRect clip) {
++		paint(clip);
++	}, _lifetime);
++
++	if (!anim::Disabled()) {
++		_shimmer.start();
++	}
++}
++
++void GiftsGridSkeleton::setRects(std::vector<QRect> &&rects) {
++	_rects = std::move(rects);
++	_grid->update();
++}
++
++void GiftsGridSkeleton::paint(QRect clip) {
++	auto p = QPainter(_grid);
++	auto hq = PainterHighQualityEnabler(p);
++	p.setPen(Qt::NoPen);
++	p.setBrush(Skeleton::ShimmerBrush(
++		_grid->width(),
++		st::windowSubTextFg->c,
++		_shimmer.animating()));
++	const auto radius = st::giftBoxGiftRadius;
++	for (const auto &rect : _rects) {
++		if (rect.intersects(clip)) {
++			p.drawRoundedRect(rect, radius, radius);
++		}
++	}
++}
++
++void ToggleGiftsGridSkeleton(
++		std::unique_ptr<GiftsGridSkeleton> &skeleton,
++		not_null<RpWidget*> grid,
++		bool shown) {
++	if (!shown) {
++		if (base::take(skeleton)) {
++			grid->update();
++		}
++	} else if (!skeleton) {
++		skeleton = std::make_unique<GiftsGridSkeleton>(grid);
++	}
++}
++
++} // namespace Ui
+diff --git a/Telegram/SourceFiles/settings/sections/settings_gift_market.cpp b/Telegram/SourceFiles/settings/sections/settings_gift_market.cpp
+@@ -24,0 +25,1 @@
++#include "ui/delayed_activation.h"
+@@ -35,0 +37,1 @@
++#include "wallet/wallet_fiat.h"
+@@ -45,0 +48,2 @@
++#include <QtCore/QCoreApplication>
++
+@@ -48,0 +53,9 @@
++void SetStarsOnly(
++		Data::ResaleGiftsFilter &filter,
++		bool starsOnly,
++		bool bothOffered) {
++	// The server omits some listings when neither flag is sent.
++	filter.starsOnly = starsOnly || bothOffered;
++	filter.tonOnly = !starsOnly && bothOffered;
++}
++
+@@ -78,0 +92,1 @@
++	rpl::producer<> _reloadFinished;
+@@ -97,1 +111,1 @@
+-	Ui::AddGiftMarketList(
++	_reloadFinished = Ui::AddGiftMarketList(
+@@ -196,4 +210,1 @@
+-	const auto clear = Ui::CreateChild<Ui::RoundButton>(
+-		row,
+-		tr::lng_gift_market_clear(),
+-		st::giftMarketSearchClear);
++	cancel->setAccessibleName(tr::lng_sr_clear_search(tr::now));
+@@ -221,0 +233,17 @@
++	const auto options = Ui::LookupResaleGiftsOptions(
++		controller()->session().user(),
++		false);
++	const auto bothCurrencies = options.starsShown && options.tonShown;
++	const auto currencyChosen = [
++		starsOnly = options.filter.starsOnly,
++		tonOnly = options.filter.tonOnly
++	](const Data::ResaleGiftsFilter &filter) {
++		return (filter.starsOnly != filter.tonOnly)
++			&& (filter.starsOnly != starsOnly || filter.tonOnly != tonOnly);
++	};
++	const auto hasFilters = [=](const Data::ResaleGiftsFilter &filter) {
++		return !filter.giftIds.empty()
++			|| !filter.attributes.empty()
++			|| currencyChosen(filter);
++	};
++
+@@ -223,13 +251,17 @@
+-		rpl::single(field->hasFocus()) | rpl::then(field->focusedChanges()),
+-		_searchController->queryValue(
+-		) | rpl::map([](const QString &query) { return !query.isEmpty(); }),
+-		_filter.value(
+-		) | rpl::map([](const Data::ResaleGiftsFilter &filter) {
+-			return !filter.giftIds.empty() || !filter.attributes.empty();
+-		})
+-	) | rpl::on_next([=](bool focused, bool hasText, bool hasFilters) {
+-		cancel->toggle(focused, anim::type::instant);
+-		cancel->setAccessibleName(hasText
+-			? tr::lng_sr_clear_search(tr::now)
+-			: tr::lng_sr_cancel_search(tr::now));
+-		clear->setVisible(!focused && (hasText || hasFilters));
++		_searchController->queryValue(),
++		_filter.value() | rpl::map(hasFilters)
++	) | rpl::on_next([=](const QString &query, bool filtered) {
++		cancel->toggle(!query.isEmpty() || filtered, anim::type::normal);
++	}, row->lifetime());
++
++	_filter.changes(
++	) | rpl::on_next([=](const Data::ResaleGiftsFilter &filter) {
++		cancel->setLoadingAnimation(
++			!filter.query.isEmpty() || hasFilters(filter));
++	}, row->lifetime());
++
++	std::move(
++		_reloadFinished
++	) | rpl::on_next([=] {
++		cancel->setLoadingAnimation(false);
++		_subtitle = QString();
+@@ -239,5 +271,2 @@
+-		if (!field->getLastText().isEmpty()) {
+-			field->setText(QString());
+-		} else {
+-			_searchActive = false;
+-			setFocus();
++		if (!cancel->toggled()) {
++			return;
+@@ -245,3 +273,0 @@
+-	});
+-
+-	clear->setClickedCallback([=] {
+@@ -248,0 +275,5 @@
++		if (!hasFilters(filter)
++			|| (field->hasFocus() && !field->getLastText().isEmpty())) {
++			field->setText(QString());
++			return;
++		}
+@@ -250,0 +282,3 @@
++		if (currencyChosen(filter)) {
++			SetStarsOnly(filter, false, bothCurrencies);
++		}
+@@ -251,0 +286,1 @@
++		setFocus();
+@@ -254,4 +289,2 @@
+-	rpl::combine(
+-		row->widthValue(),
+-		clear->widthValue()
+-	) | rpl::on_next([=, &st](int width, int clearWidth) {
++	row->widthValue(
++	) | rpl::on_next([=, &st](int width) {
+@@ -259,1 +291,0 @@
+-		const auto right = std::max(cancel->width(), clearWidth);
+@@ -263,1 +295,1 @@
+-			width - left - right,
++			width - left - cancel->width(),
+@@ -266,1 +297,0 @@
+-		clear->moveToRight(0, 0, width);
+@@ -331,1 +361,0 @@
+-		// The server omits some listings when neither flag is sent.
+@@ -333,2 +363,1 @@
+-		filter.starsOnly = checked || tonShown;
+-		filter.tonOnly = !checked && tonShown;
++		SetStarsOnly(filter, checked, tonShown);
+@@ -357,0 +387,2 @@
++				// The swipe back is handled in an event filter of the content.
++				QCoreApplication::sendEvent(scroll->widget(), e);
+@@ -427,4 +458,4 @@
+-		const auto ton = CreditsAmount(
+-			nano / Ui::kNanosInOne,
+-			nano % Ui::kNanosInOne,
+-			CreditsType::Ton);
++		const auto tonAmount = Ui::FormatTonAmount(nano).wholeString
++			+ ((nano % Ui::kNanosInOne)
++				? Wallet::GramMinorPart(nano)
++				: QString());
+@@ -433,1 +464,1 @@
+-		tonText.append(' ').append(Lang::FormatCreditsAmountDecimal(ton));
++		tonText.append(' ').append(tonAmount);
+@@ -489,1 +520,4 @@
+-			[=] { Wallet::ShowWallet(session); },
++			[=] {
++				Ui::PreventDelayedActivation();
++				Wallet::ShowWallet(session);
++			},
+

@@ -1,0 +1,69 @@
+diff --git a/Telegram/SourceFiles/boxes/send_story_box.cpp b/Telegram/SourceFiles/boxes/send_story_box.cpp
+@@ -14,0 +15,1 @@
++#include "core/version.h"
+@@ -18,0 +20,1 @@
++#include "data/data_user.h"
+@@ -24,0 +27,1 @@
++#include "storage/serialize_peer.h"
+@@ -145,1 +148,2 @@
+-constexpr auto kPrivacyPref = "stories.privacy";
++constexpr auto kPrivacyPref = "stories.privacy_peers";
++constexpr auto kPrivacyLegacyPref = "stories.privacy";
+@@ -152,0 +157,1 @@
++	stream << qint32(AppVersion);
+@@ -157,1 +162,1 @@
+-			stream << quint64(peer->id.value);
++			Serialize::writePeer(stream, peer);
+@@ -167,1 +172,2 @@
+-		const QByteArray &bytes) {
++		const QByteArray &bytes,
++		bool legacy) {
+@@ -169,0 +176,1 @@
++	auto appVersion = qint32(0);
+@@ -170,0 +178,3 @@
++	if (!legacy) {
++		stream >> appVersion;
++	}
+@@ -187,7 +197,14 @@
+-			auto raw = quint64(0);
+-			stream >> raw;
+-			if (stream.status() != QDataStream::Ok) {
+-				return {};
+-			}
+-			if (const auto id = PeerId(raw)) {
+-				list.push_back(session->data().peer(id));
++			const auto peer = [&]() -> PeerData* {
++				if (!legacy) {
++					return Serialize::readPeer(session, appVersion, stream);
++				}
++				auto raw = quint64(0);
++				stream >> raw;
++				const auto id = PeerId(raw);
++				return id ? session->data().peer(id).get() : nullptr;
++			}();
++			const auto user = peer ? peer->asUser() : nullptr;
++			if (!peer
++				|| (stream.status() != QDataStream::Ok)
++				|| (user && !user->isSelf() && !user->accessHash())) {
++				return {}; // the server skips users without an access hash
+@@ -194,0 +212,1 @@
++			list.push_back(peer);
+@@ -223,5 +241,8 @@
+-	if (const auto data = session->local().readPref<QByteArray>(kPrivacyPref);
+-			!data.isEmpty()) {
+-		if (const auto rule = DeserializeStoryPrivacy(session, data)) {
+-			return *rule;
+-		}
++	auto &local = session->local();
++	const auto saved = local.readPref<QByteArray>(kPrivacyPref);
++	const auto legacy = saved.isEmpty();
++	const auto data = legacy
++		? local.readPref<QByteArray>(kPrivacyLegacyPref)
++		: saved;
++	if (data.isEmpty()) {
++		return Api::UserPrivacy::Rule();
+@@ -229,1 +250,2 @@
+-	return Api::UserPrivacy::Rule();
++	return DeserializeStoryPrivacy(session, data, legacy).value_or(
++		Api::UserPrivacy::Rule{ .option = Option::Nobody });
+

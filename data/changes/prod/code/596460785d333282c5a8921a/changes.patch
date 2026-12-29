@@ -1,0 +1,34 @@
+diff --git a/Telegram/SourceFiles/data/business/data_shortcut_messages.cpp b/Telegram/SourceFiles/data/business/data_shortcut_messages.cpp
+@@ -13,0 +14,1 @@
++#include "data/business/data_business_info.h"
+@@ -16,0 +18,1 @@
++#include "data/data_user.h"
+@@ -42,0 +45,10 @@
++void ReloadMessageSettings(
++		not_null<Main::Session*> session,
++		BusinessShortcutId removedId) {
++	const auto &info = session->data().businessInfo();
++	if (info.awaySettings().shortcutId == removedId
++		|| info.greetingSettings().shortcutId == removedId) {
++		session->api().reloadFullPeer(session->user());
++	}
++}
++
+@@ -200,0 +213,2 @@
++	ReloadMessageSettings(_session, fromId);
++
+@@ -388,0 +403,2 @@
++	ReloadMessageSettings(_session, shortcutId);
++
+@@ -610,1 +626,2 @@
+-	_session->api().request(MTPmessages_DeleteQuickReplyShortcut(
++	const auto session = _session;
++	session->api().request(MTPmessages_DeleteQuickReplyShortcut(
+@@ -612,1 +629,5 @@
+-	)).send();
++	)).done([=](const MTPBool &result) {
++		if (mtpIsTrue(result)) {
++			ReloadMessageSettings(session, shortcutId);
++		}
++	}).send();
+

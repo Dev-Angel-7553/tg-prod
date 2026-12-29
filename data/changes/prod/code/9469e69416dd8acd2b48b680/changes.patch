@@ -1,0 +1,58 @@
+diff --git a/Telegram/SourceFiles/data/business/data_shortcut_messages.cpp b/Telegram/SourceFiles/data/business/data_shortcut_messages.cpp
+@@ -125,0 +126,14 @@
++
++	_shortcutIdChanges.events(
++	) | rpl::on_next([=](ShortcutIdChange change) {
++		if (change.newId) {
++			for (auto &[oldId, newId] : _replacedIds) {
++				if (newId == change.oldId) {
++					newId = change.newId;
++				}
++			}
++			_replacedIds[change.oldId] = change.newId;
++		} else {
++			_replacedIds.remove(change.oldId);
++		}
++	}, _lifetime);
+@@ -413,0 +428,3 @@
++	if (const auto shortcut = lookupShortcut(item->shortcutId())) {
++		item->setRealShortcutId(shortcut->id);
++	}
+@@ -498,2 +514,0 @@
+-	Expects(_shortcutsLoaded);
+-
+@@ -510,5 +525,12 @@
+-Shortcut ShortcutMessages::lookupShortcut(BusinessShortcutId id) const {
+-	const auto i = _shortcuts.list.find(id);
+-
+-	Ensures(i != end(_shortcuts.list));
+-	return i->second;
++std::optional<Shortcut> ShortcutMessages::lookupShortcut(
++		BusinessShortcutId id) const {
++	auto i = _shortcuts.list.find(id);
++	if (i == end(_shortcuts.list)) {
++		const auto j = _replacedIds.find(id);
++		if (j != end(_replacedIds)) {
++			i = _shortcuts.list.find(j->second);
++		}
++	}
++	return (i != end(_shortcuts.list))
++		? std::make_optional(i->second)
++		: std::nullopt;
+@@ -756,0 +779,2 @@
++	} else if (ranges::contains(list.items, nullptr, &OwnedItem::get)) {
++		return; // mergeMessagesFromTo() is moving the messages out.
+@@ -785,4 +809,8 @@
+-	return id
+-		? MTP_inputQuickReplyShortcut(MTP_string(
+-			session->data().shortcutMessages().lookupShortcut(id).name))
+-		: MTPInputQuickReplyShortcut();
++	if (!id) {
++		return MTPInputQuickReplyShortcut();
++	}
++	const auto &messages = session->data().shortcutMessages();
++	const auto shortcut = messages.lookupShortcut(id);
++	return shortcut
++		? MTP_inputQuickReplyShortcut(MTP_string(shortcut->name))
++		: MTP_inputQuickReplyShortcutId(MTP_int(id));
+

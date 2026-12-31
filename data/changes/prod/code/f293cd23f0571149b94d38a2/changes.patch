@@ -1,0 +1,372 @@
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -588,1 +588,1 @@
+-		const std::vector<not_null<History*>> &histories,
++		const std::vector<not_null<History*>> &all,
+@@ -590,0 +591,11 @@
++	auto histories = std::vector<not_null<History*>>();
++	histories.reserve(all.size());
++	for (const auto history : all) {
++		if (!history->peer->isSecretChat()) {
++			histories.push_back(history);
++		} else if (archived) {
++			history->setFolder(_session->data().folder(Data::Folder::kId));
++		} else {
++			history->clearFolder();
++		}
++	}
+@@ -591,0 +603,3 @@
++		if (!all.empty() && callback) {
++			callback();
++		}
+
+diff --git a/Telegram/SourceFiles/boxes/moderate_messages_box.cpp b/Telegram/SourceFiles/boxes/moderate_messages_box.cpp
+@@ -1612,0 +1613,2 @@
++	const auto secret = peer->isSecretChat();
++	const auto oneOnOne = peer->asOneOnOne();
+@@ -1632,1 +1634,1 @@
+-				: maybeUser
++				: (maybeUser || secret)
+@@ -1646,0 +1649,2 @@
++				: secret
++				? tr::lng_secret_chat_delete_sure()
+@@ -1665,1 +1669,1 @@
+-				maybeUser
++				oneOnOne
+@@ -1669,1 +1673,3 @@
+-						TextWithEntities{ maybeUser->firstName },
++						TextWithEntities{
++							oneOnOne->firstName
++						},
+@@ -1717,1 +1723,1 @@
+-	auto buttonText = maybeUser
++	auto buttonText = (maybeUser || secret)
+
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_key_box.cpp b/Telegram/SourceFiles/boxes/secret_chat_key_box.cpp
+@@ -16,0 +17,1 @@
++#include "ui/ui_utility.h"
+@@ -28,6 +29,15 @@
+-	auto lines = QStringList();
+-	for (auto i = 0; i != kHexLines; ++i) {
+-		const auto line = keyHash.mid(
+-			i * kHexLineBytes,
+-			kHexLineBytes);
+-		lines.push_back(QString::fromLatin1(line.toHex()));
++	const auto hex = QString::fromLatin1(
++		keyHash.left(kHexLines * kHexLineBytes).toHex()).toUpper();
++	auto result = QString();
++	const auto pairs = kHexLines * kHexLineBytes;
++	for (auto i = 0; i != pairs; ++i) {
++		if (i != 0) {
++			if (!(i % kHexLineBytes)) {
++				result.append('\n');
++			} else if (!(i % 4)) {
++				result.append(u"  "_q);
++			} else {
++				result.append(' ');
++			}
++		}
++		result.append(hex.mid(i * 2, 2));
+@@ -35,1 +45,1 @@
+-	return lines.join('\n');
++	return result;
+@@ -100,10 +110,5 @@
+-	box->addRow(
+-		object_ptr<Ui::FlatLabel>(
+-			box,
+-			chat->keyHashValue() | rpl::map(
+-				[](const QByteArray &keyHash) {
+-				return Ui::Text::Wrapped(
+-					{ HexText(keyHash) },
+-					EntityType::Code);
+-			}),
+-			st::secretChatKeyHexLabel),
++	const auto hexStyle = box->lifetime().make_state<style::FlatLabel>(
++		st::secretChatKeyHexLabel);
++	hexStyle->style.font = hexStyle->style.font->monospace();
++	const auto hexWrap = box->addRow(
++		object_ptr<Ui::RpWidget>(box),
+@@ -110,0 +116,14 @@
++	const auto hexLabel = Ui::CreateChild<Ui::FlatLabel>(
++		hexWrap,
++		chat->keyHashValue() | rpl::map(
++			[](const QByteArray &keyHash) {
++			return HexText(keyHash);
++		}),
++		*hexStyle);
++	rpl::combine(
++		hexWrap->widthValue(),
++		hexLabel->sizeValue()
++	) | rpl::on_next([=](int width, QSize size) {
++		hexWrap->resize(width, size.height());
++		hexLabel->moveToLeft((width - size.width()) / 2, 0);
++	}, hexLabel->lifetime());
+
+diff --git a/Telegram/SourceFiles/data/data_chat_filters.cpp b/Telegram/SourceFiles/data/data_chat_filters.cpp
+@@ -234,1 +234,3 @@
+-		pinned.push_back(history->peer->input());
++		if (!history->peer->isSecretChat()) {
++			pinned.push_back(history->peer->input());
++		}
+@@ -240,1 +242,3 @@
+-		include.push_back(history->peer->input());
++		if (!history->peer->isSecretChat()) {
++			include.push_back(history->peer->input());
++		}
+@@ -279,1 +283,3 @@
+-		never.push_back(history->peer->input());
++		if (!history->peer->isSecretChat()) {
++			never.push_back(history->peer->input());
++		}
+
+diff --git a/Telegram/SourceFiles/data/data_folder.cpp b/Telegram/SourceFiles/data/data_folder.cpp
+@@ -364,0 +365,8 @@
++		auto local = std::vector<not_null<History*>>();
++		for (const auto &row : *_chatsList.indexed()) {
++			if (const auto history = row->history()) {
++				if (history->peer->isSecretChat()) {
++					local.push_back(history);
++				}
++			}
++		}
+@@ -365,0 +374,3 @@
++		for (const auto &history : local) {
++			history->updateChatListExistence();
++		}
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_secret_section.cpp b/Telegram/SourceFiles/history/view/history_view_secret_section.cpp
+@@ -14,0 +15,1 @@
++#include "boxes/moderate_messages_box.h"
+@@ -741,14 +742,1 @@
+-	const auto secret = _peer->asSecretChat();
+-	const auto session = &this->session();
+-	const auto controller = this->controller();
+-	auto box = Ui::MakeConfirmBox({
+-		.text = tr::lng_secret_chat_delete_sure(tr::now),
+-		.confirmed = [=](Fn<void()> &&close) {
+-			close();
+-			Core::App().closeChatFromWindows(secret);
+-			session->secretChats().deleteChat(secret, false);
+-		},
+-		.confirmText = tr::lng_secret_chat_delete_button(tr::now),
+-		.confirmStyle = &st::attentionBoxButton,
+-	});
+-	controller->show(std::move(box));
++	controller()->show(Box(DeleteChatBox, _peer, nullptr));
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_gif.cpp b/Telegram/SourceFiles/history/view/media/history_view_gif.cpp
+@@ -998,1 +998,4 @@
+-		if (ttlCovered && !radial && !_data->loading()) {
++		if ((ttlCovered
++			|| secretCovered)
++			&& !radial
++			&& !_data->loading()) {
+@@ -1007,2 +1009,0 @@
+-		} else if (secretCovered && !radial && !_data->loading()) {
+-			PaintTtlFireIcon(p, inner);
+@@ -1061,1 +1062,1 @@
+-			if (ttlCovered) {
++			if (ttlCovered || (_secretCover && (revealed < 1.))) {
+@@ -1068,1 +1069,12 @@
+-		if (isRound && !mediaEditor) {
++		if (isRound
++			&& _secretCover
++			&& (revealed < 1.)
++			&& !mediaEditor) {
++			PaintTtlLabel(
++				p,
++				rect.topLeft(),
++				width(),
++				_realParent,
++				context);
++			ensureTranscribeButton();
++		} else if (isRound && !mediaEditor) {
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_media_common.cpp b/Telegram/SourceFiles/history/view/media/history_view_media_common.cpp
+@@ -13,0 +14,1 @@
++#include "base/unixtime.h"
+@@ -38,0 +40,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -42,0 +45,1 @@
++#include "ui/text/format_values.h"
+@@ -45,0 +49,1 @@
++#include "ui/arc_angles.h"
+@@ -138,0 +143,9 @@
++TimeId TtlMediaDestroyAt(not_null<HistoryItem*> item) {
++	const auto media = item->mediaDestroyAt();
++	return media
++		? media
++		: item->history()->peer->isSecretChat()
++		? item->ttlDestroyAt()
++		: TimeId();
++}
++
+@@ -143,1 +156,4 @@
+-	const auto ttl = (media && !media->ttlSecondsSingleView())
++	const auto secretTtl = SecretChats::TimedMediaTtl(item);
++	const auto ttl = secretTtl
++		? crl::time(secretTtl)
++		: (media && !media->ttlSecondsSingleView())
+@@ -147,1 +163,1 @@
+-		item->mediaDestroyAt(),
++		TtlMediaDestroyAt(item),
+@@ -162,1 +178,2 @@
+-	const auto destroyAt = item->mediaDestroyAt();
++	const auto destroyAt = TtlMediaDestroyAt(item);
++	const auto secretTtl = SecretChats::TimedMediaTtl(item);
+@@ -165,1 +182,1 @@
+-		: TimeId(media->ttlSeconds());
++		: TimeId(secretTtl ? secretTtl : media->ttlSeconds());
+@@ -169,1 +186,1 @@
+-	const auto text = tr::lng_seconds_tiny(tr::now, lt_count, seconds);
++	const auto text = Ui::FormatTTLTiny(seconds);
+@@ -213,23 +229,0 @@
+-void PaintTtlFireIcon(QPainter &p, QRect inner) {
+-	const auto ratio = style::DevicePixelRatio();
+-	static auto cache = QImage();
+-	if (cache.size() != inner.size() * ratio) {
+-		cache = QImage(
+-			inner.size() * ratio,
+-			QImage::Format_ARGB32_Premultiplied);
+-		cache.setDevicePixelRatio(ratio);
+-		cache.fill(Qt::transparent);
+-		auto q = QPainter(&cache);
+-		auto svg = QSvgRenderer(
+-			u":/gui/ttl/video_message_icon.svg"_q);
+-		svg.render(
+-			&q,
+-			QRect(
+-				QPoint(),
+-				inner.size())
+-				- Margins(
+-				inner.width() / 4));
+-	}
+-	p.drawImage(inner.topLeft(), cache);
+-}
+-
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -13,0 +14,1 @@
++#include "base/openssl_help.h"
+@@ -730,3 +731,12 @@
+-			if (!MTP::IsPrimeAndGood(prime, data.vg().v)) {
+-				LOG(
+-					("SecretChats Error: "
++			const auto g = data.vg().v;
++			const auto digest = openssl::Sha256(
++				bytes::object_as_span(&g),
++				prime);
++			const auto hash = QByteArray(
++				reinterpret_cast<const char*>(digest.data()),
++				digest.size());
++			auto &local = _session->local();
++			if (local.secretChatsDhVerified() != hash) {
++				const auto started = crl::now();
++				if (!MTP::IsPrimeAndGood(prime, g)) {
++					LOG(("SecretChats Error: "
+@@ -734,1 +744,6 @@
+-				return {};
++					return {};
++				}
++				LOG(("SecretChats Info: "
++					"verified DH config in %1ms."
++					).arg(crl::now() - started));
++				local.setSecretChatsDhVerified(hash);
+@@ -736,1 +751,1 @@
+-			_dhConfig.g = data.vg().v;
++			_dhConfig.g = g;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -3586,0 +3587,7 @@
++void Account::setSecretChatsDhVerified(const QByteArray &hash) {
++	if (_secretChatsDhVerified != hash) {
++		_secretChatsDhVerified = hash;
++		writeSecretChatsIndex();
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -282,0 +283,5 @@
++	[[nodiscard]] QByteArray secretChatsDhVerified() const {
++		return _secretChatsDhVerified;
++	}
++	void setSecretChatsDhVerified(const QByteArray &hash);
++
+@@ -418,0 +424,1 @@
++	QByteArray _secretChatsDhVerified;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp
+@@ -132,0 +133,9 @@
++	auto dhVerified = QByteArray();
++	if (version >= 3) {
++		index.stream >> dhVerified;
++		if (!CheckStreamStatus(index.stream)) {
++			LOG(("App Error: could not parse secret chats DH "
++				"verdict."));
++			return;
++		}
++	}
+@@ -134,0 +144,1 @@
++	_secretChatsDhVerified = std::move(dhVerified);
+@@ -140,0 +151,1 @@
++		&& _secretChatsDhVerified.isEmpty()
+@@ -156,1 +167,2 @@
+-		+ _secretChatsTombstones.size() * sizeof(qint32) * 2;
++		+ _secretChatsTombstones.size() * sizeof(qint32) * 2
++		+ Serialize::bytearraySize(_secretChatsDhVerified);
+@@ -171,0 +184,1 @@
++	data.stream << _secretChatsDhVerified;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h
+@@ -7,1 +7,1 @@
+-constexpr auto kSecretChatsIndexVersion = qint32(2);
++constexpr auto kSecretChatsIndexVersion = qint32(3);
+
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -464,0 +465,10 @@
++		if (history->peer->isSecretChat()) {
++			owner->notifyPinnedDialogsOrderUpdated();
++			if (onToggled) {
++				onToggled();
++			}
++			if (isPinned) {
++				controller->content()->dialogsToUp();
++			}
++			return;
++		}
+@@ -661,1 +671,1 @@
+-		: infoPeer->isUser()
++		: infoPeer->asOneOnOne()
+@@ -666,7 +676,12 @@
+-	_addAction(text, [=] {
+-		if (const auto strong = weak.get()) {
+-			if (base::IsCtrlPressed()) {
+-				controller->uiShow()->showBox(
+-					PrepareShortInfoBox(infoPeer, controller));
+-			} else {
+-				controller->showPeerInfo(strong);
++	_addAction(
++		text,
++		[=] {
++			if (const auto strong = weak.get()) {
++				if (base::IsCtrlPressed()) {
++					controller->uiShow()->showBox(
++						PrepareShortInfoBox(
++							infoPeer,
++							controller));
++				} else {
++					controller->showPeerInfo(strong);
++				}
+@@ -674,2 +689,4 @@
+-		}
+-	}, infoPeer->isUser() ? &st::menuIconProfile : &st::menuIconInfo);
++		},
++		infoPeer->asOneOnOne()
++			? &st::menuIconProfile
++			: &st::menuIconInfo);
+@@ -930,1 +947,3 @@
+-		.text = ((_peer->isUser() || _sublist)
++		.text = ((_peer->isUser()
++			|| _peer->isSecretChat()
++			|| _sublist)
+

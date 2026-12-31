@@ -1,0 +1,1554 @@
+diff --git a/Telegram/SourceFiles/api/api_messages_search.cpp b/Telegram/SourceFiles/api/api_messages_search.cpp
+@@ -14,0 +15,1 @@
++#include "data/data_secret_chat.h"
+@@ -19,0 +21,2 @@
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_instance.h"
+@@ -187,1 +190,6 @@
+-	if (!query.isEmpty()) {
++	const auto secret = _history->peer->asSecretChat();
++	const auto chat = secret
++		? _history->session().secretChats().chatByRawId(
++			secret->rawId())
++		: nullptr;
++	if (chat && !query.isEmpty()) {
+@@ -189,21 +197,15 @@
+-		for (const auto &block : ranges::views::reverse(
+-			_history->blocks)) {
+-			for (const auto &view : ranges::views::reverse(
+-				block->messages)) {
+-				const auto item = view->data();
+-				if (item->isService()) {
+-					continue;
+-				}
+-				const auto &text = item->originalText().text;
+-				if (!text.contains(
+-					query,
+-					Qt::CaseInsensitive)) {
+-					continue;
+-				}
+-				++found.total;
+-				if ((!below || item->id < below)
+-					&& found.messages.size()
+-						< kSearchPerPage) {
+-					found.messages.push_back(
+-						item->fullId());
+-				}
++		const auto &records = chat->records();
++		for (auto i = records.rbegin(); i != records.rend(); ++i) {
++			if (i->ttlChange || i->screenshot) {
++				continue;
++			} else if (!i->text.contains(
++				query,
++				Qt::CaseInsensitive)) {
++				continue;
++			}
++			++found.total;
++			if ((!below || MsgId(i->msgId) < below)
++				&& found.messages.size() < kSearchPerPage) {
++				found.messages.push_back(
++					{ _history->peer->id, MsgId(
++						i->msgId) });
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp
+@@ -10,0 +11,1 @@
++#include "base/unixtime.h"
+@@ -16,0 +18,1 @@
++#include "data/data_secret_chat.h"
+@@ -21,0 +24,1 @@
++#include "history/view/controls/history_view_secret_search_record_row.h"
+@@ -26,0 +30,2 @@
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_instance.h"
+@@ -131,0 +137,1 @@
++	const bool _secret = false;
+@@ -142,1 +148,2 @@
+-: _history(history) {
++: _history(history)
++, _secret(history->peer->isSecretChat()) {
+@@ -162,1 +169,3 @@
+-	_showItemRequests.fire_copy(static_cast<Row*>(row.get())->fullId());
++	_showItemRequests.fire_copy(_secret
++		? FullMsgId{ _history->peer->id, MsgId(row->id()) }
++		: static_cast<Row*>(row.get())->fakeRow()->item()->fullId());
+@@ -174,0 +184,7 @@
++	if (_secret) {
++		static_cast<SecretSearchRecordRow*>(row.get())->paint(
++			p,
++			QRect(0, 0, outerWidth, st::dialogsRowHeight),
++			selected);
++		return;
++	}
+@@ -197,0 +214,3 @@
++	if (_secret) {
++		return;
++	}
+@@ -231,0 +251,5 @@
++	const auto secret
++		= _secret ? _history->peer->asSecretChat() : nullptr;
++	const auto chat = secret
++		? owner.session().secretChats().chatByRawId(secret->rawId())
++		: nullptr;
+@@ -232,0 +257,21 @@
++		if (_secret && chat) {
++			const auto &records = chat->records();
++			const auto i = ranges::find(
++				records,
++				id.msg.bare,
++				&SecretChats::HistoryRecord::msgId);
++			if (i != end(records)) {
++				auto row
++					= std::make_unique<
++						SecretSearchRecordRow>(
++					_history->peer,
++					MsgId(i->msgId),
++					i->text.isEmpty()
++						? u"[media]"_q
++						: i->text,
++					i->date,
++					i->out);
++				delegate()->peerListAppendRow(std::move(row));
++			}
++			continue;
++		}
+@@ -945,1 +990,2 @@
+-		const QString &query);
++		const QString &query,
++		Fn<void(MsgId)> materializeForJump);
+@@ -984,0 +1031,1 @@
++	Fn<void(MsgId)> _materializeForJump;
+@@ -996,1 +1043,2 @@
+-	const QString &query)
++	const QString &query,
++	Fn<void(MsgId)> materializeForJump)
+@@ -998,0 +1047,1 @@
++, _materializeForJump(std::move(materializeForJump))
+@@ -1098,0 +1148,3 @@
++		if (_materializeForJump) {
++			_materializeForJump(messages[index].msg);
++		}
+@@ -1263,2 +1315,9 @@
+-	const QString &query)
+-: _inner(std::make_unique<Inner>(parent, window, history, from, query)) {
++	const QString &query,
++	Fn<void(MsgId)> materializeForJump)
++: _inner(std::make_unique<Inner>(
++	parent,
++	window,
++	history,
++	from,
++	query,
++	std::move(materializeForJump))) {
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_secret_section.cpp b/Telegram/SourceFiles/history/view/history_view_secret_section.cpp
+@@ -62,0 +63,1 @@
++		not_null<SecretChatData*> secret,
+@@ -66,0 +68,13 @@
++	auto aroundMsg = MsgId(1);
++	if (aroundId == Data::MaxMessagePosition
++		|| aroundId == Data::UnreadMessagePosition) {
++		aroundMsg = MsgId(0x7FFFFFFFFFFFFFFF);
++	} else if (aroundId != Data::MinMessagePosition) {
++		aroundMsg = aroundId.fullId.msg;
++	}
++	const auto window = history->owner().session().secretChats()
++		.materializeAround(
++		secret,
++		aroundMsg,
++		limitBefore,
++		limitAfter);
+@@ -73,0 +88,1 @@
++	const auto outside = window.fullCount - count;
+@@ -96,3 +111,3 @@
+-	result.fullCount = count;
+-	result.skippedBefore = from;
+-	result.skippedAfter = count - till;
++	result.fullCount = window.fullCount;
++	result.skippedBefore = outside + from;
++	result.skippedAfter = outside + (count - till);
+@@ -145,3 +159,0 @@
+-	if (const auto secret = _peer->asSecretChat()) {
+-		session().secretChats().ensureFullyMaterialized(secret);
+-	}
+@@ -786,0 +799,8 @@
++	const auto secret = _peer->asSecretChat();
++	auto materialize = [=](MsgId msgId) {
++		session().secretChats().materializeAround(
++			secret,
++			msgId,
++			30,
++			30);
++	};
+@@ -792,1 +812,2 @@
+-		query);
++		query,
++		std::move(materialize));
+@@ -966,0 +988,1 @@
++	const auto secret = _peer->asSecretChat();
+@@ -978,2 +1000,1 @@
+-	) | rpl::map(
+-		[=] {
++	) | rpl::map([=] {
+@@ -980,0 +1002,1 @@
++			secret,
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -133,0 +134,1 @@
++	_ttlTimer.setCallback([=] { destroyExpiredRecords(); });
+@@ -161,0 +163,1 @@
++	scheduleTtlCheck();
+@@ -584,15 +586,19 @@
+-	const auto itemReplyTo = recordReplyTo(_history.back());
+-	history()->addNewLocalMessage(
+-		{
+-			.id = MsgId(msgId),
+-			.flags = NewMessageFlags(_peer)
+-				| MessageFlag::HasFromId
+-				| (itemReplyTo
+-					? MessageFlag::HasReplyInfo
+-					: MessageFlag()),
+-			.from = session().userPeerId(),
+-			.replyTo = itemReplyTo,
+-			.date = date,
+-		},
+-		document,
+-		tr::marked());
++	if (arrivalWindowed()) {
++		materializeArrived(int(_history.size()) - 1);
++	} else {
++		const auto itemReplyTo = recordReplyTo(_history.back());
++		history()->addNewLocalMessage(
++			{
++				.id = MsgId(msgId),
++				.flags = NewMessageFlags(_peer)
++					| MessageFlag::HasFromId
++					| (itemReplyTo
++						? MessageFlag::HasReplyInfo
++						: MessageFlag()),
++				.from = session().userPeerId(),
++				.replyTo = itemReplyTo,
++				.date = date,
++			},
++			document,
++			tr::marked());
++	}
+@@ -700,0 +707,4 @@
++	if (arrivalWindowed()) {
++		materializeArrived(int(_history.size()) - 1);
++		return;
++	}
+@@ -752,0 +763,4 @@
++	if (arrivalWindowed()) {
++		materializeArrived(int(_history.size()) - 1);
++		return;
++	}
+@@ -808,0 +823,1 @@
++	_windowLo = _windowHi = -1;
+@@ -1101,2 +1116,3 @@
+-auto Chat::tryDecrypt(const QByteArray &key, bytes::const_span sealed) const
+--> std::optional<Decrypted> {
++std::optional<Chat::Decrypted> Chat::tryDecrypt(
++		const QByteArray &key,
++		bytes::const_span sealed) const {
+@@ -1527,0 +1544,4 @@
++	if (arrivalWindowed()) {
++		materializeArrived(int(_history.size()) - 1);
++		return;
++	}
+@@ -1665,12 +1685,3 @@
+-void Chat::materializeStartupItems() {
+-	if (_history.empty()) {
+-		_fullyMaterialized = true;
+-		return;
+-	}
+-	const auto lastMsgId = _history.back().msgId;
+-	const auto neededWhileClosed = [&](const HistoryRecord &record) {
+-		const auto shownInDialogsRow = (record.msgId == lastMsgId);
+-		const auto selfDestructTicking = (record.destroyAt > 0);
+-		return shownInDialogsRow || selfDestructTicking;
+-	};
+-	auto materialized = 0;
++void Chat::scheduleTtlCheck() {
++	auto nearest = TimeId(0);
++	const auto now = base::unixtime::now();
+@@ -1678,3 +1689,3 @@
+-		if (neededWhileClosed(record)) {
+-			materializeRecord(record);
+-			++materialized;
++		if (record.destroyAt > 0
++			&& (!nearest || record.destroyAt < nearest)) {
++			nearest = record.destroyAt;
+@@ -1683,16 +1694,2 @@
+-	applyHistoryCounts();
+-	if (materialized == int(_history.size())) {
+-		_fullyMaterialized = true;
+-	}
+-}
+-
+-void Chat::materializeFullHistory() {
+-	for (const auto &record : _history) {
+-		materializeRecord(record);
+-	}
+-	applyHistoryCounts();
+-	_fullyMaterialized = true;
+-}
+-
+-void Chat::ensurePreviewMaterialized() {
+-	if (_fullyMaterialized || _history.empty()) {
++	if (!nearest) {
++		_ttlTimer.cancel();
+@@ -1701,5 +1698,4 @@
+-	const auto &last = _history.back();
+-	if (!session().data().message(_peer->id, MsgId(last.msgId))) {
+-		materializeRecord(last);
+-		applyHistoryCounts();
+-	}
++	_ttlTimer.callOnce(
++		std::max(
++			crl::time(1),
++			crl::time(std::max(nearest - now, 1)) * 1000));
+@@ -1708,12 +1704,7 @@
+-void Chat::ensureFullyMaterialized() {
+-	if (_fullyMaterialized) {
+-		return;
+-	}
+-	dematerializeHistory();
+-	materializeFullHistory();
+-}
+-
+-void Chat::dematerializeHistory() {
+-	const auto history = session().data().historyLoaded(_peer);
+-	if (!history) {
+-		return;
++void Chat::destroyExpiredRecords() {
++	const auto now = base::unixtime::now();
++	auto expired = std::vector<int64>();
++	for (const auto &record : _history) {
++		if (record.destroyAt > 0 && record.destroyAt <= now) {
++			expired.push_back(record.msgId);
++		}
+@@ -1721,4 +1712,17 @@
+-	auto items = std::vector<not_null<HistoryItem*>>();
+-	for (const auto &block : history->blocks) {
+-		for (const auto &view : block->messages) {
+-			items.push_back(view->data());
++	for (const auto msgId : expired) {
++		if (const auto item = session().data().message(
++				_peer->id,
++				MsgId(msgId))) {
++			item->destroy();
++		} else {
++			const auto i = ranges::find(
++				_history,
++				msgId,
++				&HistoryRecord::msgId);
++			if (i != end(_history)) {
++				_randomIdToMsgId.remove(i->randomId);
++				scrubRecordMedia(*i);
++				WipeRecord(*i);
++				_history.erase(i);
++				logRemove(msgId);
++			}
+@@ -1727,3 +1731,3 @@
+-	_dematerializing = true;
+-	for (const auto item : items) {
+-		item->destroy();
++	if (!expired.empty()) {
++		ensurePreviewMaterialized();
++		applyHistoryCounts();
+@@ -1731,1 +1735,1 @@
+-	_dematerializing = false;
++	scheduleTtlCheck();
+@@ -1856,0 +1861,1 @@
++	scheduleTtlCheck();
+@@ -2092,0 +2098,1 @@
++	auto updates = std::vector<Storage::details::SecretChatLogOp>();
+@@ -2107,1 +2113,6 @@
+-			logUpdate(record);
++			updates.push_back({
++				.type = Storage::details::SecretChatLogOp::
++					Type::Update,
++				.key = record.msgId,
++				.payload = SerializeRecord(record),
++			});
+@@ -2111,0 +2123,2 @@
++	// A single log write with one sync instead of one write per record.
++	_owner->logHistoryBatch(_state.id(), updates);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -10,0 +11,1 @@
++#include "base/timer.h"
+@@ -12,0 +14,1 @@
++#include "secret_chats/secret_chats_chat_window.h"
+@@ -42,0 +45,4 @@
++	static constexpr auto kFullMaterializeLimit = 2000;
++
++	using WindowBounds = SecretChats::WindowBounds;
++
+@@ -106,0 +113,4 @@
++	void materializeAround(MsgId around, int before, int after);
++	[[nodiscard]] WindowBounds materializedWindow() const {
++		return { _windowLo, _windowHi };
++	}
+@@ -217,1 +227,1 @@
+-	[[nodiscard]] auto tryDecrypt(
++	[[nodiscard]] std::optional<Decrypted> tryDecrypt(
+@@ -219,1 +229,1 @@
+-		bytes::const_span sealed) const -> std::optional<Decrypted>;
++		bytes::const_span sealed) const;
+@@ -322,0 +333,1 @@
++	[[nodiscard]] bool arrivalWindowed() const;
+@@ -325,0 +337,9 @@
++	void buildWindow(int from, int till);
++	void rematerializeSuffix(int suffix);
++	[[nodiscard]] bool itemExistsAt(int index) const;
++	[[nodiscard]] int materializedSuffixLo() const;
++	[[nodiscard]] int recordIndexByMsgId(MsgId around) const;
++	void materializeArrived(int index);
++	void trimMaterializedSuffix();
++	void scheduleTtlCheck();
++	void destroyExpiredRecords();
+@@ -363,0 +384,4 @@
++	int _windowLo = -1;
++	int _windowHi = -1;
++	bool _materializing = false;
++	base::Timer _ttlTimer;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_window.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_window.cpp
+@@ -0,0 +1,237 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "secret_chats/secret_chats_chat_window.h"
++
++#include "data/data_secret_chat.h"
++#include "data/data_session.h"
++#include "history/view/history_view_element.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_chat.h"
++
++namespace SecretChats {
++
++void Chat::materializeStartupItems() {
++	if (_history.empty()) {
++		return;
++	}
++	ensurePreviewMaterialized();
++	applyHistoryCounts();
++}
++
++bool Chat::arrivalWindowed() const {
++	return !_fullyMaterialized
++		|| int(_history.size()) > kFullMaterializeLimit;
++}
++
++void Chat::materializeFullHistory() {
++	for (const auto &record : _history) {
++		materializeRecord(record);
++	}
++	applyHistoryCounts();
++	_fullyMaterialized = true;
++	if (!_history.empty()) {
++		_windowLo = 0;
++		_windowHi = int(_history.size()) - 1;
++	}
++}
++
++void Chat::ensurePreviewMaterialized() {
++	if (_fullyMaterialized || _history.empty()) {
++		return;
++	}
++	const auto &last = _history.back();
++	if (!session().data().message(_peer->id, MsgId(last.msgId))) {
++		materializeRecord(last);
++		applyHistoryCounts();
++	}
++}
++
++void Chat::ensureFullyMaterialized() {
++	if (_fullyMaterialized) {
++		return;
++	}
++	dematerializeHistory();
++	materializeFullHistory();
++}
++
++void Chat::dematerializeHistory() {
++	const auto history = session().data().historyLoaded(_peer);
++	if (!history) {
++		return;
++	}
++	auto items = std::vector<not_null<HistoryItem*>>();
++	for (const auto &block : history->blocks) {
++		for (const auto &view : block->messages) {
++			items.push_back(view->data());
++		}
++	}
++	_dematerializing = true;
++	for (const auto item : items) {
++		item->destroy();
++	}
++	_dematerializing = false;
++	_windowLo = _windowHi = -1;
++}
++
++constexpr auto kMaterializedWindowCap = 400;
++
++void Chat::buildWindow(int from, int till) {
++	dematerializeHistory();
++	for (auto i = from; i <= till; ++i) {
++		materializeRecord(_history[i]);
++	}
++	_windowLo = from;
++	_windowHi = till;
++}
++
++void Chat::rematerializeSuffix(int suffix) {
++	const auto total = int(_history.size());
++	for (auto i = suffix; i < total; ++i) {
++		materializeRecord(_history[i]);
++	}
++}
++
++bool Chat::itemExistsAt(int index) const {
++	return session().data().message(
++		_peer->id,
++		MsgId(_history[index].msgId)) != nullptr;
++}
++
++int Chat::materializedSuffixLo() const {
++	auto i = int(_history.size()) - 1;
++	while (i >= 0 && itemExistsAt(i)) {
++		--i;
++	}
++	return i + 1;
++}
++
++int Chat::recordIndexByMsgId(MsgId around) const {
++	const auto total = int(_history.size());
++	if (total <= 0 || around <= 0) {
++		return 0;
++	}
++	const auto i = ranges::lower_bound(
++		_history,
++		around.bare,
++		ranges::less(),
++		&HistoryRecord::msgId);
++	return (i == end(_history)) ? (total - 1) : int(i - begin(_history));
++}
++
++void Chat::materializeArrived(int index) {
++	const auto adjacent = (_windowHi >= 0) && (index == _windowHi + 1);
++	if (!adjacent && (index == 0 || !itemExistsAt(index - 1))) {
++		materializeRecord(_history[index]);
++		trimMaterializedSuffix();
++		return;
++	}
++	materializeRecord(_history[index]);
++	if (adjacent) {
++		_windowHi = index;
++	} else {
++		trimMaterializedSuffix();
++	}
++}
++
++void Chat::trimMaterializedSuffix() {
++	constexpr auto kSuffixCap = 100;
++	const auto total = int(_history.size());
++	auto suffix = materializedSuffixLo();
++	while (total - suffix > kSuffixCap) {
++		if (const auto item = session().data().message(
++				_peer->id,
++				MsgId(_history[suffix].msgId))) {
++			item->destroy();
++		}
++		++suffix;
++	}
++}
++
++void Chat::materializeAround(MsgId around, int before, int after) {
++	if (_materializing) {
++		return;
++	}
++	_materializing = true;
++	const auto guard = gsl::finally([&] { _materializing = false; });
++	const auto total = int(_history.size());
++	if (total > kFullMaterializeLimit) {
++		_fullyMaterialized = false;
++	}
++	if (total <= kFullMaterializeLimit) {
++		ensureFullyMaterialized();
++		return;
++	}
++	const auto idx = recordIndexByMsgId(around);
++	auto from = std::clamp(idx - before, 0, total - 1);
++	auto till = std::clamp(idx + after, 0, total - 1);
++	const auto sameGroup = [&](int a, int b) {
++		const auto grouped = _history[a].groupedId;
++		return grouped && (grouped == _history[b].groupedId);
++	};
++	while (from > 0 && sameGroup(from - 1, from)) {
++		--from;
++	}
++	while (till + 1 < total && sameGroup(till, till + 1)) {
++		++till;
++	}
++	if (till - from + 1 > kMaterializedWindowCap) {
++		if (idx - from >= till - idx) {
++			till = from + kMaterializedWindowCap - 1;
++		} else {
++			from = till - kMaterializedWindowCap + 1;
++		}
++	}
++	if (_windowLo >= 0 && from >= _windowLo && till <= _windowHi) {
++		return;
++	}
++	const auto suffix = materializedSuffixLo();
++	if (till >= suffix) {
++		const auto overlap = (_windowLo >= 0)
++			&& (from <= _windowHi + 1)
++			&& (till >= _windowLo);
++		auto lo = overlap ? std::min(from, _windowLo) : from;
++		lo = std::max(lo, total - kMaterializedWindowCap + 1);
++		lo = std::min(lo, idx);
++		buildWindow(lo, total - 1);
++		return;
++	}
++	const auto downNeeded = (_windowLo < 0) || (from < _windowLo);
++	const auto upNeeded = (_windowLo < 0) || (till > _windowHi);
++	if (downNeeded) {
++		// Rebuild the window to insert older records.
++		auto hi = std::max(_windowHi, till);
++		hi = std::min(hi, from + kMaterializedWindowCap - 1);
++		hi = std::max(hi, till);
++		buildWindow(from, hi);
++		rematerializeSuffix(suffix);
++	} else if (upNeeded) {
++		if (till + 1 >= suffix) {
++			for (auto i = _windowHi + 1; i <= till; ++i) {
++				materializeRecord(_history[i]);
++			}
++		} else {
++			for (auto i = suffix; i < total; ++i) {
++				auto &data = session().data();
++				if (const auto item = data.message(
++						_peer->id,
++						MsgId(_history[i].msgId))) {
++					item->destroy();
++				}
++			}
++			for (auto i = _windowHi + 1; i <= till; ++i) {
++				materializeRecord(_history[i]);
++			}
++			rematerializeSuffix(suffix);
++		}
++		_windowHi = till;
++	}
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_window.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat_window.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++namespace SecretChats {
++
++struct WindowBounds {
++	int from = 0;
++	int till = 0;
++};
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -622,0 +623,17 @@
++SecretMaterializedWindow Instance::materializeAround(
++		not_null<SecretChatData*> peer,
++		MsgId around,
++		int before,
++		int after) {
++	if (const auto chat = chatByRawId(peer->rawId())) {
++		chat->materializeAround(around, before, after);
++		const auto bounds = chat->materializedWindow();
++		return {
++			.fullCount = int(chat->records().size()),
++			.from = bounds.from,
++			.till = bounds.till,
++		};
++	}
++	return {};
++}
++
+@@ -672,0 +690,8 @@
++void Instance::logHistoryBatch(
++		SecretChatId id,
++		const std::vector<Storage::details::SecretChatLogOp> &ops) {
++	if (!ops.empty()) {
++		_session->local().writeSecretChatHistoryBatch(id, ops);
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -38,0 +39,6 @@
++struct SecretMaterializedWindow {
++	int fullCount = 0;
++	int from = 0;
++	int till = 0;
++};
++
+@@ -103,0 +110,5 @@
++	SecretMaterializedWindow materializeAround(
++		not_null<SecretChatData*> peer,
++		MsgId around,
++		int before,
++		int after);
+@@ -122,0 +134,3 @@
++	void logHistoryBatch(
++		SecretChatId id,
++		const std::vector<Storage::details::SecretChatLogOp> &ops);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -11,0 +12,1 @@
++#include "base/openssl_help.h"
+@@ -14,0 +16,8 @@
++#include <QtCore/QFileInfo>
++
++#ifdef Q_OS_WIN
++#include <windows.h>
++#else // Q_OS_WIN
++#include <fcntl.h>
++#include <unistd.h>
++#endif // Q_OS_WIN
+@@ -23,0 +33,8 @@
++constexpr auto kLogFormatVersion = qint32(1);
++constexpr auto kHeaderSize = int64(32);
++constexpr auto kMacSize = int64(32);
++constexpr auto kChainSaltSize = int64(32);
++constexpr auto kAnchorBodySize = int64(8) + kMacSize; // seq + mac
++constexpr auto kJournalEntrySize = kAnchorBodySize + kMacSize; // + tag
++constexpr auto kJournalMaxEntries = 256;
++
+@@ -27,0 +45,2 @@
++	qint64 seq = 0;
++	qint64 reserved = 0;
+@@ -30,1 +49,2 @@
+-static_assert(sizeof(FrameHeader) == kBlockSize);
++static_assert(sizeof(FrameHeader) == kHeaderSize);
++
+@@ -35,0 +56,12 @@
++[[nodiscard]] QString AnchorPath(const QString &path) {
++	return path + 'a';
++}
++
++[[nodiscard]] QString JournalPath(const QString &path) {
++	return path + 'j';
++}
++
++[[nodiscard]] QString CorruptPath(const QString &path) {
++	return path + u".corrupt"_q;
++}
++
+@@ -37,1 +69,1 @@
+-	const auto raw = int64(payloadSize) + sizeof(qint32);
++	const auto raw = int64(payloadSize) + sizeof(qint32) + kMacSize;
+@@ -40,0 +73,35 @@
++[[nodiscard]] bytes::const_span ConstSpan(const QByteArray &value) {
++	return bytes::const_span(
++		reinterpret_cast<const bytes::type*>(value.constData()),
++		value.size());
++}
++
++[[nodiscard]] QByteArray HmacSha256(
++		bytes::const_span key,
++		bytes::const_span data) {
++	const auto mac = openssl::HmacSha256(key, data);
++	return QByteArray(
++		reinterpret_cast<const char*>(mac.data()),
++		mac.size());
++}
++
++// HKDF-Expand (RFC 5869) with the account key as PRK and a label per role.
++[[nodiscard]] QByteArray DeriveKey(
++		const EncryptionKey &key,
++		const QByteArray &label) {
++	const auto info = label;
++	auto result = QByteArray();
++	result.reserve(kMacSize * 2);
++	auto block = QByteArray();
++	auto counter = char(1);
++	while (result.size() < int(kMacSize)) {
++		auto data = block;
++		data.append(info);
++		data += counter;
++		block = HmacSha256(key.data(), ConstSpan(data));
++		result.append(block);
++		++counter;
++	}
++	return result.left(kMacSize);
++}
++
+@@ -50,0 +118,53 @@
++[[nodiscard]] QByteArray FrameMac(
++		const QByteArray &macKey,
++		const SecretChatLogChain &chain,
++		const FrameHeader &header,
++		const QByteArray &body,
++		int payloadAndCrcSize) {
++	auto data = QByteArray();
++	data.reserve(chain.prev.size() + kHeaderSize + body.size());
++	data.append(chain.prev);
++	data.append(reinterpret_cast<const char*>(&header), sizeof(header));
++	data.append(body.constData(), payloadAndCrcSize);
++	data.append(
++		body.constData() + payloadAndCrcSize + kMacSize,
++		int(body.size() - payloadAndCrcSize - kMacSize));
++	return HmacSha256(ConstSpan(macKey), ConstSpan(data));
++}
++
++[[nodiscard]] bool SyncPathToDisk(const QString &path) {
++	auto file = QFile(path);
++	if (!file.open(QIODevice::ReadWrite)) {
++		return false;
++	}
++#ifdef Q_OS_WIN
++	return FlushFileBuffers(reinterpret_cast<HANDLE>(file.handle())) != 0;
++#else // Q_OS_WIN
++	return ::fsync(file.handle()) == 0;
++#endif // Q_OS_WIN
++}
++
++[[nodiscard]] bool SyncDirectoryToDisk(const QString &path) {
++#ifdef Q_OS_WIN
++	return true;
++#else // Q_OS_WIN
++	const auto dir = QFileInfo(path).absolutePath().toUtf8();
++	const auto fd = ::open(dir.constData(), O_RDONLY | O_DIRECTORY);
++	if (fd < 0) {
++		return false;
++	}
++	const auto result = (::fsync(fd) == 0);
++	::close(fd);
++	return result;
++#endif // Q_OS_WIN
++}
++
++[[nodiscard]] bool SyncFile(QFile &file) {
++	file.flush();
++#ifdef Q_OS_WIN
++	return FlushFileBuffers(reinterpret_cast<HANDLE>(file.handle())) != 0;
++#else // Q_OS_WIN
++	return ::fsync(file.handle()) == 0;
++#endif // Q_OS_WIN
++}
++
+@@ -63,1 +183,4 @@
+-SecretChatLog::SecretChatLog(const QString &path, EncryptionKey key)
++SecretChatLog::SecretChatLog(
++	const QString &path,
++	EncryptionKey key,
++	const QByteArray &role)
+@@ -65,1 +188,8 @@
+-, _key(std::move(key)) {
++, _key(std::move(key))
++, _macKey(DeriveKey(
++	_key,
++	"tprivate secret chat log frame mac v2 " + role))
++, _anchorKey(DeriveKey(
++	_key,
++	"tprivate secret chat log anchor v2 " + role))
++, _journalTag(kMacSize, char(0)) {
+@@ -93,0 +224,6 @@
++	if (_tornTail) {
++		LOG(("SecretChats Error: could not rebuild torn tail of "
++			"'%1', "
++			"dropping the batch.").arg(_path));
++		return;
++	}
+@@ -96,1 +232,1 @@
+-		if (!WriteFrame(_file, op)) {
++		if (!WriteFrame(_file, op, _chain)) {
+@@ -108,0 +245,7 @@
++	if (!SyncPathToDisk(_path)) {
++		LOG(("SecretChats Error: could not sync log '%1' to disk."
++			).arg(_path));
++	}
++	if (_chain.seq > _journalSeq) {
++		appendJournalEntry();
++	}
+@@ -136,0 +280,27 @@
++	_freshGeneration = false;
++	readFloor();
++	readJournal();
++	if (_hadFloor
++		&& _hadJournal
++		&& (_floor.seq == _journalSeq)
++		&& (_floor.mac != _journalMac)) {
++		LOG(
++			("SecretChats Error: history log '%1' anchor and "
++				"journal "
++			"disagree at %2, quarantining.").arg(
++			_path).arg(
++			_floor.seq));
++		resetAnchor();
++		_hadFloor = false;
++		_hadJournal = false;
++		if (!quarantineCurrent()) {
++			_file.close();
++			_opened = false;
++			_detached = true;
++			return std::nullopt;
++		}
++	} else if (_hadJournal
++		&& (!_hadFloor || (_journalSeq > _floor.seq))) {
++		_floor = { .seq = _journalSeq, .mac = _journalMac };
++		_hadFloor = true;
++	}
+@@ -149,0 +320,35 @@
++	if (_hadFloor
++		&& !_freshGeneration
++		&& ((_chain.seq < _floor.seq)
++			|| ((_chain.seq == _floor.seq)
++				&& (_chain.prev != _floor.mac)))) {
++		LOG(
++			("SecretChats Error: history log '%1' truncated "
++				"behind the "
++			"anchor (floor %2, file %3), quarantining."
++			).arg(
++				_path
++			).arg(
++				_floor.seq
++			).arg(_chain.seq));
++		if (!quarantineCurrent()) {
++			_file.close();
++			_opened = false;
++			_detached = true;
++			return std::nullopt;
++		}
++		replayed = ReplayResult{ .frames = _chain.seq };
++	}
++	if (!_hadFloor
++		&& !_freshGeneration
++		&& (_chain.seq > 1)) {
++		LOG(("SecretChats Error: history log '%1' lost its anchor, "
++			"quarantining.").arg(_path));
++		if (!quarantineCurrent()) {
++			_file.close();
++			_opened = false;
++			_detached = true;
++			return std::nullopt;
++		}
++		replayed = ReplayResult{ .frames = _chain.seq };
++	}
+@@ -152,0 +358,15 @@
++	if (_freshGeneration
++		|| !_hadFloor
++		|| (_chain.seq > _floor.seq)) {
++		if (!storeAnchor()) {
++			LOG(
++				("SecretChats Error: could not store the "
++					"anchor of '%1'."
++				).arg(_path));
++		}
++	}
++	if (_tornTail && !_compacting) {
++		_compacting = true;
++		compact(std::move(*replayed));
++		_compacting = false;
++	}
+@@ -159,0 +380,1 @@
++	const auto existed = QFile::exists(_path);
+@@ -161,0 +383,1 @@
++		_freshGeneration = !existed || (_file.size() == 0);
+@@ -172,1 +394,7 @@
+-	QFile::remove(_path);
++	if (existed) {
++		QFile::remove(CorruptPath(_path));
++		QFile::rename(_path, CorruptPath(_path));
++	} else {
++		QFile::remove(_path);
++	}
++	_freshGeneration = true;
+@@ -181,0 +410,11 @@
++	if (_file.size() == 0) {
++		resetAnchor();
++		auto chain = SecretChatLogChain{};
++		if (!writeFormatFrame(_file, chain)) {
++			return std::nullopt;
++		}
++		_chain = chain;
++		_tornTail = false;
++		result.frames = _chain.seq;
++		return result;
++	}
+@@ -184,0 +424,3 @@
++	auto torn = false;
++	auto outcome = Outcome::Ok;
++	auto chain = std::optional<SecretChatLogChain>();
+@@ -187,0 +430,9 @@
++	const auto failTamper
++		= [&] {
++		LOG(
++			("SecretChats Error: history log '%1' failed the "
++				"frame seal, "
++			"quarantining.").arg(_path));
++		outcome = Outcome::Tamper;
++	};
++
+@@ -195,0 +447,1 @@
++			torn = true;
+@@ -198,0 +451,4 @@
++		if (!chain && (header.op != qint32(Type::Format))) {
++			failTamper();
++			break;
++		}
+@@ -205,1 +461,1 @@
+-		const auto sane = known
++		const auto sane = (known || (type == Type::Format))
+@@ -208,1 +464,4 @@
+-			&& (emptyOp == !header.size);
++			&& (header.seq > 0)
++			&& (header.reserved == 0)
++			&& (emptyOp == !header.size)
++			&& ((type != Type::Format) || !chain.has_value());
+@@ -210,5 +469,1 @@
+-		if (!sane
+-			|| (frameStart
+-				+ int64(
+-				sizeof(header))
+-				+ bodySize > size)) {
++		if (!sane) {
+@@ -217,0 +473,12 @@
++			if (frameStart + kHeaderSize >= size) {
++				torn = true;
++				break;
++			}
++			failTamper();
++			break;
++		}
++		if (frameStart + kHeaderSize + bodySize > size) {
++			if (!rollbackToTail(frameStart)) {
++				return std::nullopt;
++			}
++			torn = true;
+@@ -224,0 +492,1 @@
++			torn = true;
+@@ -227,0 +496,1 @@
++		const auto first = !chain.has_value();
+@@ -231,2 +500,1 @@
+-			body.constData()
+-				+ header.size,
++			body.constData() + header.size,
+@@ -233,0 +502,8 @@
++		auto storedMac
++			= QByteArray(
++			body.constData()
++				+ header.size
++				+ sizeof(storedChecksum),
++			kMacSize);
++		const auto atTail
++			= (frameStart + kHeaderSize + bodySize == size);
+@@ -237,0 +514,42 @@
++			if (atTail) {
++				torn = true;
++				break;
++			}
++			failTamper();
++			break;
++		}
++		if (first) {
++			auto version = qint32();
++			if (header.size != sizeof(version) + kChainSaltSize) {
++				failTamper();
++				break;
++			}
++			memcpy(
++				&version,
++				payload.constData(),
++				sizeof(version));
++			if (version != kLogFormatVersion) {
++				failTamper();
++				break;
++			}
++			chain = SecretChatLogChain{
++				.prev = HmacSha256(
++					ConstSpan(_macKey),
++					ConstSpan(
++						payload.mid(
++						sizeof(version),
++						kChainSaltSize))),
++				.seq = header.seq,
++			};
++		}
++		if (storedMac != FrameMac(
++			_macKey,
++			*chain,
++			header,
++			body,
++				header.size + sizeof(storedChecksum))) {
++			failTamper();
++			break;
++		}
++		if (!first && (header.seq != chain->seq + 1)) {
++			failTamper();
+@@ -239,0 +558,2 @@
++		chain->prev = storedMac;
++		chain->seq = header.seq;
+@@ -241,0 +562,2 @@
++		case Type::Format:
++			break;
+@@ -267,0 +590,12 @@
++	if (!chain) {
++		outcome = Outcome::Tamper;
++	}
++	if (outcome != Outcome::Ok) {
++		if (!quarantineCurrent()) {
++			return std::nullopt;
++		}
++		result = ReplayResult{ .frames = _chain.seq };
++		return result;
++	}
++	_chain = *chain;
++	_tornTail = torn;
+@@ -271,4 +605,83 @@
+-bool SecretChatLog::WriteFrame(File &file, const SecretChatLogOp &op) {
+-	if (op.payload.size() > kMaxPayloadSize) {
+-		LOG(("SecretChats Error: oversized history log frame (%1)."
+-			).arg(op.payload.size()));
++bool SecretChatLog::restartFresh() {
++	_file.close();
++	QFile::remove(_path);
++	QFile::remove(CompactPath(_path));
++	resetAnchor();
++	_freshGeneration = true;
++	if (!openFile()) {
++		_detached = true;
++		return false;
++	}
++	auto chain = SecretChatLogChain{};
++	if (!writeFormatFrame(_file, chain)) {
++		_detached = true;
++		return false;
++	}
++	_file.flush();
++	if (!SyncPathToDisk(_path)) {
++		LOG(
++			("SecretChats Error: could not sync fresh log '%1' "
++				"to disk."
++			).arg(_path));
++	}
++	_chain = chain;
++	_tornTail = false;
++	return true;
++}
++
++bool SecretChatLog::quarantineCurrent() {
++	// Windows can't rename an open file: release it first.
++	_file.close();
++	_opened = false;
++	QFile::remove(CorruptPath(_path));
++	if (QFile::exists(
++		_path)
++		&& !QFile::rename(
++		_path,
++		CorruptPath(
++		_path))) {
++		LOG(
++			("SecretChats Error: could not quarantine '%1'.").arg(
++			_path));
++		return false;
++	}
++	return restartFresh();
++}
++
++bool SecretChatLog::writeFormatFrame(File &file, SecretChatLogChain &chain) {
++	auto salt = QByteArray(kChainSaltSize, Qt::Uninitialized);
++	{
++		auto random = bytes::vector(kChainSaltSize);
++		bytes::set_random(random);
++		memcpy(salt.data(), random.data(), kChainSaltSize);
++	}
++	chain.prev = HmacSha256(ConstSpan(_macKey), ConstSpan(salt));
++	auto payload = QByteArray();
++	payload.reserve(sizeof(kLogFormatVersion) + kChainSaltSize);
++	payload.append(
++		reinterpret_cast<const char*>(&kLogFormatVersion),
++		sizeof(kLogFormatVersion));
++	payload.append(salt);
++	return WriteFrame(
++		file,
++		{
++			.type = SecretChatLogOp::Type::Format,
++			.key = 0,
++			.payload = payload
++		},
++		chain);
++}
++
++bool SecretChatLog::WriteFrame(
++		File &file,
++		const SecretChatLogOp &op,
++		SecretChatLogChain &chain) {
++	const auto emptyOp = (op.type == SecretChatLogOp::Type::Remove)
++		|| (op.type == SecretChatLogOp::Type::Clear);
++	if (op.payload.size() > kMaxPayloadSize
++		|| (op.payload.isEmpty() != emptyOp)) {
++		LOG(("SecretChats Error: bad history log frame (size %1, op "
++			"%2)."
++			).arg(
++				op.payload.size()
++			).arg(int(op.type)));
+@@ -280,0 +694,1 @@
++		.seq = chain.seq + 1,
+@@ -283,9 +697,8 @@
+-	const auto frameSize = sizeof(header) + BodySize(header.size);
+-	auto frame = QByteArray();
+-	frame.reserve(frameSize);
+-	frame.append(reinterpret_cast<const char*>(&header), sizeof(header));
+-	frame.append(op.payload);
+-	frame.append(
+-		reinterpret_cast<const char*>(&checksum),
+-		sizeof(checksum));
+-	if (const auto pad = int(frameSize) - int(frame.size())) {
++	const auto bodySize = BodySize(header.size);
++	const auto frameSize = kHeaderSize + bodySize;
++	auto body = QByteArray();
++	body.resize(bodySize);
++	const auto payloadAndCrcSize = int(header.size) + sizeof(checksum);
++	memcpy(body.data(), op.payload.constData(), header.size);
++	memcpy(body.data() + header.size, &checksum, sizeof(checksum));
++	if (const auto pad = bodySize - payloadAndCrcSize - kMacSize) {
+@@ -294,3 +707,3 @@
+-		frame.append(
+-			reinterpret_cast<const char*>(
+-			random.data()),
++		memcpy(
++			body.data() + payloadAndCrcSize + kMacSize,
++			random.data(),
+@@ -298,0 +712,16 @@
++	const auto mac = FrameMac(
++		_macKey,
++		chain,
++		header,
++		body,
++		payloadAndCrcSize);
++	memcpy(
++		body.data() + header.size + sizeof(checksum),
++		mac.constData(),
++		kMacSize);
++	chain.prev = mac;
++	chain.seq = header.seq;
++	auto frame = QByteArray();
++	frame.reserve(frameSize);
++	frame.append(reinterpret_cast<const char*>(&header), sizeof(header));
++	frame.append(body);
+@@ -308,0 +738,1 @@
++	case SecretChatLogOp::Type::Format:
+@@ -328,0 +759,1 @@
++	QFile::remove(ready);
+@@ -339,0 +771,6 @@
++	auto chain = _chain;
++	if (!writeFormatFrame(fresh, chain)) {
++		fresh.close();
++		QFile::remove(ready);
++		return;
++	}
+@@ -349,1 +786,1 @@
+-		if (!WriteFrame(fresh, op)) {
++		if (!WriteFrame(fresh, op, chain)) {
+@@ -359,0 +797,4 @@
++	if (!SyncPathToDisk(ready)) {
++		LOG(("SecretChats Error: could not sync log '%1' to disk."
++			).arg(ready));
++	}
+@@ -365,0 +807,2 @@
++	} else {
++		SyncDirectoryToDisk(_path);
+@@ -377,0 +821,190 @@
++void SecretChatLog::readFloor() {
++	_hadFloor = false;
++	_floor = {};
++	auto file = QFile(AnchorPath(_path));
++	if (!file.open(QIODevice::ReadOnly)) {
++		return;
++	}
++	const auto data = file.readAll();
++	if (data.size() != kAnchorBodySize + kMacSize) {
++		return;
++	}
++	const auto tag = data.mid(kAnchorBodySize);
++	if (tag != HmacSha256(
++			ConstSpan(_anchorKey),
++			ConstSpan(data.left(kAnchorBodySize)))) {
++		LOG(
++			("SecretChats Error: history log '%1' anchor "
++				"damaged, ignoring."
++			).arg(_path));
++		return;
++	}
++	memcpy(&_floor.seq, data.constData(), sizeof(_floor.seq));
++	_floor.mac = data.mid(sizeof(_floor.seq), kMacSize);
++	_hadFloor = true;
++}
++
++void SecretChatLog::resetAnchor() {
++	_hadFloor = false;
++	_floor = {};
++	QFile::remove(AnchorPath(_path));
++	QFile::remove(JournalPath(_path));
++	_hadJournal = false;
++	_journalSeq = 0;
++	_journalCount = 0;
++	_journalTag = QByteArray(kMacSize, char(0));
++}
++
++void SecretChatLog::readJournal() {
++	_hadJournal = false;
++	_journalSeq = 0;
++	_journalCount = 0;
++	_journalMac = {};
++	_journalTag = QByteArray(kMacSize, char(0));
++	auto file = QFile(JournalPath(_path));
++	if (!file.open(QIODevice::ReadOnly)) {
++		return;
++	}
++	auto seq = int64();
++	auto mac = QByteArray();
++	while (true) {
++		const auto entry = file.read(kJournalEntrySize);
++		if (entry.size() != kJournalEntrySize) {
++			break; // torn tail: the entries before it still stand
++		}
++		const auto body = entry.left(kAnchorBodySize);
++		const auto tag = HmacSha256(
++			ConstSpan(_journalTag),
++			ConstSpan(body));
++		if (entry.mid(kAnchorBodySize) != tag) {
++			break;
++		}
++		memcpy(&seq, body.constData(), sizeof(seq));
++		if (seq <= _journalSeq) {
++			break;
++		}
++		mac = body.mid(sizeof(seq), kMacSize);
++		_journalTag = tag;
++		_journalSeq = seq;
++		_journalMac = mac;
++		++_journalCount;
++	}
++	if (_journalCount > 0) {
++		_hadJournal = true;
++	}
++	if (_journalCount > kJournalMaxEntries) {
++		compactJournal();
++	}
++}
++
++void SecretChatLog::appendJournalEntry() {
++	auto file = QFile(JournalPath(_path));
++	if (!file.open(QIODevice::Append)) {
++		LOG(
++			("SecretChats Error: could not append to the journal "
++				"of '%1'."
++			).arg(_path));
++		return;
++	}
++	auto entry = QByteArray();
++	entry.resize(kJournalEntrySize);
++	memcpy(entry.data(), &_chain.seq, sizeof(_chain.seq));
++	memcpy(
++		entry.data() + sizeof(_chain.seq),
++		_chain.prev.constData(),
++		kMacSize);
++	const auto tag = HmacSha256(
++		ConstSpan(_journalTag),
++		ConstSpan(entry.left(kAnchorBodySize)));
++	memcpy(entry.data() + kAnchorBodySize, tag.constData(), kMacSize);
++	if (file.write(entry) != entry.size()) {
++		LOG(("SecretChats Error: could not write the journal of '%1'."
++			).arg(_path));
++		return;
++	}
++	_journalTag = tag;
++	_journalSeq = _chain.seq;
++	_journalMac = _chain.prev;
++	++_journalCount;
++	_hadJournal = true;
++}
++
++void SecretChatLog::compactJournal() {
++	const auto target = JournalPath(_path);
++	const auto temp = target + QLatin1Char('t');
++	{
++		auto file = QFile(temp);
++		if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++			return;
++		}
++		auto entry = QByteArray();
++		entry.resize(kJournalEntrySize);
++		auto seq = _journalSeq;
++		memcpy(entry.data(), &seq, sizeof(seq));
++		memcpy(
++			entry.data() + sizeof(seq),
++			_journalMac.constData(),
++			kMacSize);
++		auto tag = QByteArray(kMacSize, char(0));
++		const auto next = HmacSha256(
++			ConstSpan(tag),
++			ConstSpan(entry.left(kAnchorBodySize)));
++		memcpy(
++			entry.data() + kAnchorBodySize,
++			next.constData(),
++			kMacSize);
++		if (file.write(entry) != entry.size() || !SyncFile(file)) {
++			file.remove();
++			return;
++		}
++		file.close();
++	}
++	QFile::remove(target);
++	if (!QFile::rename(temp, target)) {
++		QFile::remove(temp);
++		return;
++	}
++	SyncDirectoryToDisk(_path);
++	_journalTag = QByteArray(kMacSize, char(0));
++	_journalCount = 1;
++}
++
++bool SecretChatLog::storeAnchor() {
++	const auto target = AnchorPath(_path);
++	const auto temp = target + QLatin1Char('t');
++	{
++		auto file = QFile(temp);
++		if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++			return false;
++		}
++		auto data = QByteArray();
++		data.resize(kAnchorBodySize + kMacSize);
++		memcpy(data.data(), &_chain.seq, sizeof(_chain.seq));
++		memcpy(
++			data.data() + sizeof(_chain.seq),
++			_chain.prev.constData(),
++			kMacSize);
++		const auto tag = HmacSha256(
++			ConstSpan(_anchorKey),
++			ConstSpan(data.left(kAnchorBodySize)));
++		memcpy(
++			data.data() + kAnchorBodySize,
++			tag.constData(),
++			kMacSize);
++		if (file.write(data) != data.size() || !SyncFile(file)) {
++			file.remove();
++			return false;
++		}
++		file.close();
++	}
++	QFile::remove(target);
++	if (!QFile::rename(temp, target)) {
++		QFile::remove(temp);
++		return false;
++	}
++	SyncDirectoryToDisk(_path);
++	_hadFloor = true;
++	_floor = { .seq = _chain.seq, .mac = _chain.prev };
++	return true;
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h
+@@ -19,0 +20,1 @@
++		Format = 5,
+@@ -26,0 +28,10 @@
++struct SecretChatLogAnchor {
++	int64 seq = 0;
++	QByteArray mac;
++};
++
++struct SecretChatLogChain {
++	QByteArray prev;
++	int64 seq = 0;
++};
++
+@@ -29,1 +40,4 @@
+-	SecretChatLog(const QString &path, EncryptionKey key);
++	SecretChatLog(
++		const QString &path,
++		EncryptionKey key,
++		const QByteArray &role = {});
+@@ -43,0 +58,5 @@
++	enum class Outcome {
++		Ok,
++		Tamper,
++	};
++
+@@ -48,2 +67,8 @@
+-	[[nodiscard]] static bool WriteFrame(
+-		File &file, const SecretChatLogOp &op);
++	[[nodiscard]] bool restartFresh();
++	[[nodiscard]] bool quarantineCurrent();
++	[[nodiscard]] bool writeFormatFrame(
++		File &file, SecretChatLogChain &chain);
++	[[nodiscard]] bool WriteFrame(
++		File &file,
++		const SecretChatLogOp &op,
++		SecretChatLogChain &chain);
+@@ -53,0 +79,6 @@
++	void readFloor();
++	void readJournal();
++	void appendJournalEntry();
++	void compactJournal();
++	void resetAnchor();
++	[[nodiscard]] bool storeAnchor();
+@@ -56,0 +88,2 @@
++	QByteArray _macKey;
++	QByteArray _anchorKey;
+@@ -57,0 +91,9 @@
++	SecretChatLogChain _chain;
++	SecretChatLogAnchor _floor;
++	bool _hadFloor = false;
++	bool _freshGeneration = false;
++	QByteArray _journalTag;
++	QByteArray _journalMac;
++	int64 _journalSeq = 0;
++	int64 _journalCount = 0;
++	bool _hadJournal = false;
+@@ -61,0 +104,2 @@
++	bool _tornTail = false;
++	bool _compacting = false;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -316,0 +317,2 @@
++				result.emplace(name + 'a');
++				result.emplace(name + 'j');
+@@ -3532,1 +3534,2 @@
+-			EncryptionKey(bytes::make_vector(_localKey->data())));
++			EncryptionKey(bytes::make_vector(_localKey->data())),
++			"history:" + QByteArray::number(id.bare));
+@@ -3550,1 +3553,2 @@
+-			EncryptionKey(bytes::make_vector(_localKey->data())));
++			EncryptionKey(bytes::make_vector(_localKey->data())),
++			"outbox:" + QByteArray::number(id.bare));
+@@ -3554,0 +3559,10 @@
++void Account::writeSecretChatHistoryBatch(
++		SecretChatId id,
++		const std::vector<details::SecretChatLogOp> &ops) {
++	const auto i = _secretChatsMap.find(id);
++	if (i == _secretChatsMap.cend()) {
++		return;
++	}
++	secretChatLog(id, i->second)->write(ops);
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -272,0 +273,3 @@
++	void writeSecretChatHistoryBatch(
++		SecretChatId id,
++		const std::vector<Storage::details::SecretChatLogOp> &ops);
+

@@ -1,0 +1,57 @@
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -31,0 +32,1 @@
++#include "settings.h"
+@@ -61,0 +63,10 @@
++
++[[nodiscard]] std::unique_ptr<SecretChatKeystore> CreateAccountKeystore(
++		const QString &basePath) {
++#ifdef Q_OS_WIN
++	if (cPortable()) {
++		return nullptr;
++	}
++#endif // Q_OS_WIN
++	return CreateOsKeystore(basePath);
++}
+@@ -3739,1 +3750,1 @@
+-			CreateOsKeystore(_basePath),
++			CreateAccountKeystore(_basePath),
+@@ -3787,1 +3798,1 @@
+-		CreateOsKeystore(_basePath),
++		CreateAccountKeystore(_basePath),
+@@ -3818,1 +3829,1 @@
+-		CreateOsKeystore(_basePath),
++		CreateAccountKeystore(_basePath),
+@@ -3820,1 +3831,1 @@
+-	if (!master.loadOrCreate(passcodeSecret, false)) {
++	if (!master.loadOrCreate(passcodeSecret, false, true)) {
+@@ -3839,1 +3850,1 @@
+-		CreateOsKeystore(_basePath),
++		CreateAccountKeystore(_basePath),
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -1059,1 +1058,0 @@
+-	const auto appLock = !keepOpenWrap || appLockEnabled();
+@@ -1062,1 +1061,1 @@
+-	if (appLock && !secretChatsAddPasscodeWrapper(secretChatsSecret)) {
++	if (!secretChatsAddPasscodeWrapper(secretChatsSecret)) {
+@@ -1093,7 +1092,4 @@
+-	if (!secretChatsRefreshWrappers(
+-			appLock ? secretChatsSecret : QByteArray())) {
+-		LOG(
+-			("SecretChats Warning: could not drop the %1 "
+-				"passcode wrapper, "
+-			"the next open will retry."
+-			).arg(appLock ? u"previous"_q : u"stale"_q));
++	if (!secretChatsRefreshWrappers(secretChatsSecret)) {
++		LOG(("SecretChats Warning: could not drop the previous "
++			"passcode "
++			"wrapper, the next open will retry."));
+@@ -1215,0 +1212,7 @@
++	if (!secretChatsRefreshWrappers(QByteArray())) {
++		LOG(("SecretChats Warning: could not drop the passcode "
++			"wrappers "
++			"after the passcode was dropped, the next removal "
++			"will retry."));
++	}
++
+

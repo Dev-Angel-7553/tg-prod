@@ -1,0 +1,194 @@
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -638,0 +639,1 @@
++		session().secretChats().abortOnLostUpdates();
+
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+@@ -4538,1 +4538,3 @@
+-	if (loadedAtTop() || !loadedAtBottom()) {
++	if (peer->isSecretChat()) {
++		return false;
++	} else if (loadedAtTop() || !loadedAtBottom()) {
+
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -108,0 +109,1 @@
++#include "ui/arc_angles.h"
+@@ -1376,1 +1377,4 @@
+-		const auto ttl = media ? media->ttlSeconds() : crl::time();
++		const auto secretTtl = SecretChats::TimedMediaTtl(_message);
++		const auto ttl = secretTtl
++			? secretTtl
++			: (media ? media->ttlSeconds() : crl::time());
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -110,0 +111,1 @@
++				chat->ensureUserLoaded();
+@@ -117,0 +119,9 @@
++
++	for (const auto &[rawId, deleteHistory]
++		: _session->local().secretChatTombstones()) {
++		LOG(
++			("SecretChats Info: resuming discard of chat "
++				"%1.").arg(
++			rawId));
++		sendTombstonedDiscard(rawId, deleteHistory);
++	}
+@@ -178,10 +188,1 @@
+-			using Flag = MTPmessages_DiscardEncryption::Flag;
+-			_session->api().request(
+-				MTPmessages_DiscardEncryption(
+-				MTP_flags(
+-					revokeHistory
+-						? Flag::f_delete_history
+-						: Flag(
+-					0)),
+-				MTP_int(peer->rawId())
+-			)).send();
++			discardWithTombstone(peer->rawId(), revokeHistory);
+@@ -188,0 +190,1 @@
++		i->second->wipePlaintext();
+@@ -195,0 +198,25 @@
++void Instance::discardWithTombstone(int32 rawId, bool deleteHistory) {
++	_session->local().addSecretChatTombstone(rawId, deleteHistory);
++	sendTombstonedDiscard(rawId, deleteHistory);
++}
++
++void Instance::sendTombstonedDiscard(int32 rawId, bool deleteHistory) {
++	using Flag = MTPmessages_DiscardEncryption::Flag;
++	const auto flags = MTP_flags(
++		deleteHistory ? Flag::f_delete_history : Flag(0));
++	_session->api().request(
++		MTPmessages_DiscardEncryption(
++			flags,
++			MTP_int(rawId))).done([=] {
++		_session->local().removeSecretChatTombstone(rawId);
++	}).fail([=](const MTP::Error &error) {
++		LOG(("SecretChats Error: discardEncryption for %1 failed: %2."
++			).arg(
++				rawId
++			).arg(error.type()));
++		if (!error.type().startsWith(u"FLOOD_WAIT"_q)) {
++			_session->local().removeSecretChatTombstone(rawId);
++		}
++	}).send();
++}
++
+@@ -230,0 +258,11 @@
++int32 TimedMediaTtl(not_null<HistoryItem*> item) {
++	const auto history = item->history();
++	if (const auto secret = history->peer->asSecretChat()) {
++		const auto chat
++			= history->session().secretChats().chatByRawId(
++			secret->rawId());
++		return chat ? chat->mediaTtl(item->id) : 0;
++	}
++	return 0;
++}
++
+@@ -607,0 +646,13 @@
++void Instance::abortOnLostUpdates() {
++	LOG(("SecretChats Error: difference too long, discarding %1 chats."
++		).arg(_chats.size()));
++	for (const auto &[id, chat] : _chats) {
++		chat->abortLostUpdates();
++	}
++	_pendingMessages.clear();
++	_qtsGapTimer.cancel();
++	_qts = -1;
++	_ackedQts = -1;
++	_session->local().writeSecretChatsQts(-1);
++}
++
+@@ -639,0 +691,9 @@
++void Instance::releaseFileSecret(uint64 fileId) {
++	const auto i = _fileSecrets.find(fileId);
++	if (i != end(_fileSecrets)) {
++		WipeAndClear(i->second.key);
++		WipeAndClear(i->second.iv);
++		_fileSecrets.erase(i);
++	}
++}
++
+@@ -736,4 +796,1 @@
+-		_session->api().request(
+-			MTPmessages_DiscardEncryption(
+-				MTP_flags(0),
+-				MTP_int(rawId))).send();
++		discardWithTombstone(rawId, false);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -3575,0 +3576,11 @@
++void Account::addSecretChatTombstone(int32 rawId, bool deleteHistory) {
++	_secretChatsTombstones[rawId] = deleteHistory;
++	writeSecretChatsIndex();
++}
++
++void Account::removeSecretChatTombstone(int32 rawId) {
++	if (_secretChatsTombstones.remove(rawId)) {
++		writeSecretChatsIndex();
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -275,0 +276,7 @@
++	[[nodiscard]] auto secretChatTombstones() const
++		-> const base::flat_map<int32, bool> & {
++		return _secretChatsTombstones;
++	}
++	void addSecretChatTombstone(int32 rawId, bool deleteHistory);
++	void removeSecretChatTombstone(int32 rawId);
++
+@@ -410,0 +418,1 @@
++	base::flat_map<int32, bool> _secretChatsTombstones;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp
+@@ -83,1 +83,2 @@
+-		|| version != kSecretChatsIndexVersion
++		|| version < 1
++		|| version > kSecretChatsIndexVersion
+@@ -110,0 +112,21 @@
++	auto tombstones = base::flat_map<int32, bool>();
++	if (version >= 2) {
++		auto tombstoneCount = qint32(0);
++		index.stream >> tombstoneCount;
++		if (!CheckStreamStatus(index.stream) || tombstoneCount < 0) {
++			LOG(("App Error: could not parse secret chats "
++				"tombstones."));
++			return;
++		}
++		for (auto i = 0; i != tombstoneCount; ++i) {
++			auto rawId = qint32(0);
++			auto deleteHistory = qint32(0);
++			index.stream >> rawId >> deleteHistory;
++			if (!CheckStreamStatus(index.stream)) {
++				LOG(("App Error: could not parse secret "
++					"chats tombstones."));
++				return;
++			}
++			tombstones[rawId] = (deleteHistory == 1);
++		}
++	}
+@@ -111,0 +134,1 @@
++	_secretChatsTombstones = std::move(tombstones);
+@@ -116,1 +139,3 @@
+-	if (_secretChatsMap.empty() && _secretChatsQts < 0) {
++	if (_secretChatsMap.empty()
++		&& _secretChatsTombstones.empty()
++		&& _secretChatsQts < 0) {
+@@ -129,2 +154,3 @@
+-	const auto size = sizeof(qint32) * 3
+-		+ _secretChatsMap.size() * sizeof(quint64) * 3;
++	const auto size = sizeof(qint32) * 4
++		+ _secretChatsMap.size() * sizeof(quint64) * 3
++		+ _secretChatsTombstones.size() * sizeof(qint32) * 2;
+@@ -141,0 +168,4 @@
++	data.stream << qint32(_secretChatsTombstones.size());
++	for (const auto &[rawId, deleteHistory] : _secretChatsTombstones) {
++		data.stream << qint32(rawId) << qint32(deleteHistory ? 1 : 0);
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h
+@@ -7,1 +7,1 @@
+-constexpr auto kSecretChatsIndexVersion = qint32(1);
++constexpr auto kSecretChatsIndexVersion = qint32(2);
+

@@ -1,0 +1,699 @@
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+@@ -1936,0 +1937,6 @@
++	const auto database = entry.database;
++	const auto chatId = id;
++	database->statsOnMain(
++	) | rpl::on_next([=](Storage::Cache::details::Stats &&stats) {
++		updateSecretChatCacheStats(chatId, std::move(stats));
++	}, entry.lifetime);
+@@ -1939,0 +1946,31 @@
++void Session::updateSecretChatCacheStats(
++		SecretChatId id,
++		Storage::Cache::details::Stats &&stats) {
++	const auto i = _secretChatCaches.find(id);
++	if (i == _secretChatCaches.cend()) {
++		return;
++	}
++	i->second.stats = std::move(stats);
++	recomputeSecretChatCacheStats();
++}
++
++void Session::recomputeSecretChatCacheStats() {
++	auto total = Storage::Cache::details::Stats();
++	for (const auto &[id, cache] : _secretChatCaches) {
++		total.full.count += cache.stats.full.count;
++		total.full.totalSize += cache.stats.full.totalSize;
++		total.clearing = total.clearing || cache.stats.clearing;
++		for (const auto &[tag, summary] : cache.stats.tagged) {
++			auto &to = total.tagged[tag];
++			to.count += summary.count;
++			to.totalSize += summary.totalSize;
++		}
++	}
++	_secretChatCachesStats = std::move(total);
++}
++
++auto Session::secretChatMediaCacheStatsOnMain() const
++-> rpl::producer<Storage::Cache::details::Stats> {
++	return _secretChatCachesStats.value();
++}
++
+@@ -1967,0 +2005,1 @@
++	recomputeSecretChatCacheStats();
+@@ -1985,0 +2024,8 @@
++void Session::clearSecretChatMediaCaches(uint8 tag) {
++	for (const auto id : _session->local().secretChatsIds()) {
++		if (const auto database = secretChatCache(id)) {
++			database->clearByTag(tag);
++		}
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/data/data_session.h b/Telegram/SourceFiles/data/data_session.h
+@@ -285,0 +286,3 @@
++	void clearSecretChatMediaCaches(uint8 tag);
++	[[nodiscard]] auto secretChatMediaCacheStatsOnMain() const
++		-> rpl::producer<Storage::Cache::details::Stats>;
+@@ -1248,0 +1252,2 @@
++		Storage::Cache::details::Stats stats;
++		rpl::lifetime lifetime;
+@@ -1249,0 +1255,4 @@
++	void updateSecretChatCacheStats(
++		SecretChatId id,
++		Storage::Cache::details::Stats &&stats);
++	void recomputeSecretChatCacheStats();
+@@ -1250,0 +1260,1 @@
++	rpl::variable<Storage::Cache::details::Stats> _secretChatCachesStats;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -1010,0 +1011,1 @@
++		WipeAndClear(pending.sealed);
+@@ -1070,1 +1071,3 @@
+-				envelope.file);
++				envelope.file,
++				fingerprint,
++				sealed);
+@@ -1086,1 +1089,3 @@
+-				envelope.file);
++				envelope.file,
++				fingerprint,
++				sealed);
+@@ -1106,1 +1111,3 @@
+-				envelope.file);
++				envelope.file,
++				fingerprint,
++				sealed);
+@@ -1183,1 +1190,3 @@
+-		const EnvelopeFile &file) {
++		const EnvelopeFile &file,
++		uint64 keyFingerprint,
++		bytes::const_span sealed) {
+@@ -1293,0 +1303,4 @@
++		.sealed = QByteArray(
++			reinterpret_cast<const char*>(sealed.data()),
++			sealed.size()),
++		.keyFingerprint = keyFingerprint,
+@@ -1320,0 +1334,1 @@
++		WipeAndClear(message.object);
+@@ -1332,2 +1346,12 @@
+-		auto next = std::move(_state.pendingInbound.begin()->second);
+-		_state.pendingInbound.erase(_state.pendingInbound.begin());
++		auto i = _state.pendingInbound.begin();
++		if (!decryptPending(i->second)) {
++			LOG(
++				("SecretChats Error: could not decrypt "
++					"queued message %1 "
++				"in chat %2.").arg(
++				i->first).arg(
++				_state.rawId));
++			return;
++		}
++		auto next = std::move(i->second);
++		_state.pendingInbound.erase(i);
+@@ -1337,0 +1362,31 @@
++bool Chat::decryptPending(PendingInbound &message) const {
++	if (message.object.isEmpty() && !message.sealed.isEmpty()) {
++		const auto key = [&]() -> const QByteArray* {
++			if (message.keyFingerprint == _state.keyFingerprint) {
++				return &_state.key;
++			} else if (!_state.oldKey.isEmpty()
++				&& message.keyFingerprint
++					== _state.oldKeyFingerprint) {
++				return &_state.oldKey;
++			} else if (_state.rekeyState == RekeyState::Accepted
++				&& message.keyFingerprint
++					== _state.rekeyKeyFingerprint) {
++				return &_state.rekeyKey;
++			}
++			return nullptr;
++		}();
++		if (!key) {
++			return false;
++		}
++		const auto decrypted = tryDecrypt(
++			*key,
++			bytes::make_span(message.sealed));
++		if (!decrypted) {
++			return false;
++		}
++		message.object = decrypted->object;
++		message.version = decrypted->version;
++	}
++	return !message.object.isEmpty();
++}
++
+@@ -1338,0 +1394,7 @@
++	if (!decryptPending(message)) {
++		LOG(
++			("SecretChats Error: could not decrypt a queued "
++				"message in "
++			"chat %1.").arg(_state.rawId));
++		return;
++	}
+@@ -2018,7 +2079,0 @@
+-	if (!record.file.valid()) {
+-		return;
+-	}
+-	const auto media = ParseMedia(record.mediaTl);
+-	if (!media) {
+-		return;
+-	}
+@@ -2027,1 +2082,12 @@
+-	if (cache) {
++	const auto item = data.message(_peer->id, MsgId(record.msgId));
++	const auto view = item ? item->media() : nullptr;
++	const auto liveDocument = view ? view->document() : nullptr;
++	const auto livePhoto = view ? view->photo() : nullptr;
++	const auto envelopeDocument = record.file.valid()
++		? data.document(record.file.id).get()
++		: nullptr;
++	const auto envelopePhoto = record.file.valid()
++		? data.photo(record.file.id).get()
++		: nullptr;
++
++	if (cache && record.file.valid()) {
+@@ -2038,3 +2104,5 @@
+-	if (MediaIsPhoto(*media)) {
+-		const auto photo = data.photo(record.file.id);
+-		photo->cancel();
++	if (liveDocument) {
++		liveDocument->cancel();
++		if (const auto active = liveDocument->activeMediaView()) {
++			active->setBytes(QByteArray());
++		}
+@@ -2042,11 +2110,3 @@
+-			// The wire thumbnail key comes from its bytes.
+-			const auto thumb = MediaThumbBytes(*media);
+-			if (!thumb.isEmpty()) {
+-				const auto pair = inMemoryKey(
+-					InMemoryLocation{ thumb });
+-				cache->remove(
+-					Storage::Cache::Key{
+-						pair.first,
+-						pair.second
+-					});
+-			}
++			cache->remove(liveDocument->secretFileCacheKey());
++			cache->remove(liveDocument->cacheKey());
++			cache->remove(liveDocument->goodThumbnailCacheKey());
+@@ -2054,4 +2114,4 @@
+-	} else {
+-		const auto document = data.document(record.file.id);
+-		document->cancel();
+-		if (const auto active = document->activeMediaView()) {
++	}
++	if (envelopeDocument && envelopeDocument != liveDocument) {
++		envelopeDocument->cancel();
++		if (const auto active = envelopeDocument->activeMediaView()) {
+@@ -2060,0 +2121,2 @@
++			cache->remove(envelopeDocument->secretFileCacheKey());
++			cache->remove(envelopeDocument->cacheKey());
+@@ -2062,3 +2124,1 @@
+-				Data::DocumentThumbCacheKey(
+-					record.file.dcId,
+-					record.file.id));
++				envelopeDocument->goodThumbnailCacheKey());
+@@ -2067,1 +2127,11 @@
+-	_owner->releaseFileSecret(record.file.id);
++	if (livePhoto) {
++		livePhoto->cancel();
++		livePhoto->clearLocalCache();
++	}
++	if (envelopePhoto && envelopePhoto != livePhoto) {
++		envelopePhoto->cancel();
++		envelopePhoto->clearLocalCache();
++	}
++	if (record.file.valid()) {
++		_owner->releaseFileSecret(record.file.id);
++	}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -125,1 +125,30 @@
+-		if (!ApplyStateKeys(*state, keysRead.data)) {
++		if (keysRead.generation > state->keysGeneration) {
++			auto recovered = DeserializeState(keysRead.snapshot);
++			if (!recovered || recovered->rawId != state->rawId) {
++				LOG(
++					("SecretChats Error: chat %1 is "
++						"quarantined: the key "
++					"file is newer than the state but "
++					"has no usable "
++					"snapshot.").arg(state->rawId));
++				continue;
++			}
++			LOG(
++				("SecretChats Info: chat %1 recovered state "
++					"%2 from key "
++				"generation %3.").arg(
++					state->rawId
++				).arg(
++					int(recovered->state)
++				).arg(keysRead.generation));
++			recovered->keysGeneration = keysRead.generation;
++			state = std::move(recovered);
++		} else if (keysRead.generation < state->keysGeneration) {
++			LOG(
++				("SecretChats Error: chat %1 is quarantined: "
++					"its state is "
++				"newer than its key file.").arg(
++				state->rawId));
++			continue;
++		}
++		if (!ApplyStateKeys(*state, keysRead.keys)) {
+@@ -616,0 +646,14 @@
++bool Instance::updatesAllowed() {
++	if (_session->local().secretChatsProtection()
++		!= Storage::Account::SecretChatsProtection::Locked) {
++		return true;
++	}
++	if (!_lockedUpdatesLogged) {
++		_lockedUpdatesLogged = true;
++		LOG(("SecretChats Error: master key locked, ignoring secret "
++			"chat "
++			"updates until the keystore returns."));
++	}
++	return false;
++}
++
+@@ -617,0 +661,3 @@
++	if (!updatesAllowed()) {
++		return;
++	}
+@@ -632,0 +679,3 @@
++	if (!updatesAllowed()) {
++		return;
++	}
+@@ -656,0 +706,3 @@
++	if (!updatesAllowed()) {
++		return;
++	}
+@@ -662,0 +715,3 @@
++	if (!updatesAllowed()) {
++		return;
++	}
+@@ -749,1 +804,1 @@
+-bool Instance::saveState(const ChatState &state) {
++bool Instance::saveState(ChatState &state) {
+@@ -751,1 +806,2 @@
+-	if (!local.writeSecretChatKeys(
++	const auto snapshot = SerializeState(state);
++	const auto generation = local.writeSecretChatKeys(
+@@ -753,2 +809,3 @@
+-		SerializeStateKeys(
+-		state))) {
++		SerializeStateKeys(state),
++		snapshot);
++	if (!generation) {
+@@ -760,0 +818,1 @@
++	state.keysGeneration = *generation;
+@@ -931,0 +990,3 @@
++	if (!updatesAllowed()) {
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_local_storage.cpp b/Telegram/SourceFiles/settings/sections/settings_local_storage.cpp
+@@ -1494,1 +1494,4 @@
+-		update(std::move(pending->stats), std::move(pending->statsBig));
++		update(
++			std::move(pending->stats),
++			std::move(pending->statsBig),
++			std::move(pending->statsSecret));
+@@ -1523,1 +1526,2 @@
+-		Database::Stats &&statsBig) {
++		Database::Stats &&statsBig,
++		Database::Stats &&statsSecret) {
+@@ -1527,0 +1532,1 @@
++			.statsSecret = std::move(statsSecret),
+@@ -1532,0 +1538,10 @@
++	_statsSecret = std::move(statsSecret);
++	for (const auto &[tag, summary] : _statsSecret.tagged) {
++		const auto i = _stats.tagged.find(tag);
++		if (i == _stats.tagged.end()) {
++			_stats.tagged.emplace(tag, summary);
++		} else {
++			i->second.count += summary.count;
++			i->second.totalSize += summary.totalSize;
++		}
++	}
+@@ -1737,0 +1753,2 @@
++	result.count += _statsSecret.full.count;
++	result.totalSize += _statsSecret.full.totalSize;
+@@ -1772,1 +1788,0 @@
+-	auto secretCleared = false;
+@@ -1778,4 +1793,0 @@
+-		if (tag != Data::kStickerCacheTag && !secretCleared) {
+-			_session->data().clearSecretChatMediaCaches();
+-			secretCleared = true;
+-		}
+@@ -1783,0 +1796,1 @@
++			_session->data().clearSecretChatMediaCaches();
+@@ -1785,0 +1799,5 @@
++			if (tag != Data::kStickerCacheTag) {
++				_session->data().clearSecretChatMediaCaches(
++					uint8(
++					tag));
++			}
+@@ -1795,1 +1813,2 @@
+-		|| _statsBig.clearing) {
++		|| _statsBig.clearing
++		|| _statsSecret.clearing) {
+@@ -1833,1 +1852,2 @@
+-		_dbBig->statsOnMain()
++		_dbBig->statsOnMain(),
++		_session->data().secretChatMediaCacheStatsOnMain()
+@@ -1836,2 +1856,6 @@
+-			Database::Stats &&statsBig) {
+-		update(std::move(stats), std::move(statsBig));
++			Database::Stats &&statsBig,
++			Database::Stats &&statsSecret) {
++		update(
++			std::move(stats),
++			std::move(statsBig),
++			std::move(statsSecret));
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -116,0 +117,3 @@
++constexpr auto kSecretChatsIndexVersion = qint32(8);
++constexpr auto kSecretChatsIndexVersionWithMediaCache = qint32(7);
++
+@@ -120,0 +124,63 @@
++constexpr auto kKeysPayloadVersion = qint32(1);
++constexpr auto kKeysPayloadMagicSize = 4;
++
++[[nodiscard]] QByteArray FrameSecretChatKeysPayload(
++		quint64 generation,
++		const QByteArray &snapshot,
++		FileKey mediaCache,
++		const QByteArray &keys) {
++	auto body = QByteArray();
++	{
++		auto buffer = QBuffer(&body);
++		buffer.open(QIODevice::WriteOnly);
++		auto stream = QDataStream(&buffer);
++		stream.setVersion(QDataStream::Qt_5_1);
++		stream
++			<< kKeysPayloadVersion
++			<< quint64(generation)
++			<< snapshot
++			<< quint64(mediaCache)
++			<< keys;
++	}
++	auto result = QByteArray("TSCF", kKeysPayloadMagicSize);
++	result.append(body);
++	return result;
++}
++
++struct SecretChatKeysPayload {
++	quint64 generation = 0;
++	QByteArray snapshot;
++	FileKey mediaCache = 0;
++	QByteArray keys;
++};
++
++[[nodiscard]] bool ParseSecretChatKeysPayload(
++		const QByteArray &data,
++		SecretChatKeysPayload &result) {
++	if (!data.startsWith(QByteArray("TSCF", kKeysPayloadMagicSize))) {
++		// A payload written before the generation/snapshot framing.
++		result.keys = data;
++		return !data.isEmpty();
++	} else if (data.size() <= kKeysPayloadMagicSize) {
++		return false;
++	}
++	auto version = qint32();
++	auto generation = quint64();
++	auto snapshot = QByteArray();
++	auto mediaCache = quint64();
++	auto keys = QByteArray();
++	auto stream = QDataStream(data.mid(kKeysPayloadMagicSize));
++	stream.setVersion(QDataStream::Qt_5_1);
++	stream >> version >> generation >> snapshot >> mediaCache >> keys;
++	if (stream.status() != QDataStream::Ok
++		|| version != kKeysPayloadVersion
++		|| keys.isEmpty()) {
++		return false;
++	}
++	result.generation = generation;
++	result.snapshot = std::move(snapshot);
++	result.mediaCache = FileKey(mediaCache);
++	result.keys = std::move(keys);
++	return true;
++}
++
+@@ -655,0 +722,1 @@
++	auto indexReadable = true;
+@@ -657,1 +724,1 @@
+-		readSecretChats();
++		indexReadable = readSecretChats();
+@@ -659,1 +726,2 @@
+-	{
++	auto sweepSkipped = !indexReadable;
++	if (indexReadable) {
+@@ -662,3 +730,13 @@
+-		for (const auto &[id, keys] : _secretChatsMap) {
+-			if (keys.mediaCache) {
+-				alive.emplace(keys.mediaCache);
++		if (!ensureSecretChatMaster()) {
++			sweepSkipped = true;
++		} else {
++			for (const auto &[id, keys] : _secretChatsMap) {
++				const auto read = readSecretChatKeys(id);
++				if (read.status
++					!= details::FileReadStatus::Ok) {
++					sweepSkipped = true;
++					break;
++				}
++				if (read.mediaCache) {
++					alive.emplace(read.mediaCache);
++				}
+@@ -667,1 +745,8 @@
+-		SweepSecretMediaCaches(_basePath, alive);
++		if (!sweepSkipped) {
++			SweepSecretMediaCaches(_basePath, alive);
++		}
++	}
++	if (sweepSkipped) {
++		LOG(("SecretChats Error: skipping the media cache sweep: the "
++			"index or the key files of secret chats could not be "
++			"read."));
+@@ -908,0 +994,2 @@
++	_secretChatKeysSnapshot.clear();
++	_secretChatKeysGeneration.clear();
+@@ -3584,1 +3671,1 @@
+-bool Account::writeSecretChatKeys(
++std::optional<quint64> Account::writeSecretChatKeys(
+@@ -3586,1 +3673,2 @@
+-		const QByteArray &serialized) {
++		const QByteArray &keys,
++		const QByteArray &stateSnapshot) {
+@@ -3594,1 +3682,1 @@
+-		return false;
++		return std::nullopt;
+@@ -3596,3 +3684,3 @@
+-	auto &keys = ensureSecretChatEntry(id);
+-	if (!keys.keysFile) {
+-		keys.keysFile = GenerateKey(_basePath);
++	auto &entry = ensureSecretChatEntry(id);
++	if (!entry.keysFile) {
++		entry.keysFile = GenerateKey(_basePath);
+@@ -3602,3 +3690,15 @@
+-	if (i != _secretChatKeysWritten.cend() && i->second == serialized) {
+-		return true;
+-	}
++	if (i != _secretChatKeysWritten.cend() && i->second == keys) {
++		const auto generation = _secretChatKeysGeneration.find(id);
++		return (generation != _secretChatKeysGeneration.cend())
++			? std::make_optional(generation->second)
++			: std::make_optional(quint64(0));
++	}
++	const auto previous = _secretChatKeysGeneration.find(id);
++	const auto generation = (previous != _secretChatKeysGeneration.cend())
++		? (previous->second + 1)
++		: quint64(1);
++	const auto payload = FrameSecretChatKeysPayload(
++		generation,
++		stateSnapshot,
++		entry.mediaCache,
++		keys);
+@@ -3606,1 +3706,1 @@
+-		_basePath + ToFilePart(keys.keysFile),
++		_basePath + ToFilePart(entry.keysFile),
+@@ -3609,1 +3709,11 @@
+-	if (!file.write(serialized)) {
++	if (!file.write(payload)) {
++		return std::nullopt;
++	}
++	_secretChatKeysWritten[id] = keys;
++	_secretChatKeysSnapshot[id] = stateSnapshot;
++	_secretChatKeysGeneration[id] = generation;
++	return generation;
++}
++
++bool Account::writeSecretChatMediaCacheKey(SecretChatId id) {
++	if (!ensureSecretChatMaster()) {
+@@ -3612,2 +3722,24 @@
+-	_secretChatKeysWritten[id] = serialized;
+-	return true;
++	const auto i = _secretChatsMap.find(id);
++	if (i == _secretChatsMap.cend() || !i->second.keysFile) {
++		return false;
++	}
++	const auto keys = _secretChatKeysWritten.find(id);
++	if (keys == _secretChatKeysWritten.cend() || keys->second.isEmpty()) {
++		return false;
++	}
++	const auto snapshot = _secretChatKeysSnapshot.find(id);
++	const auto generation = _secretChatKeysGeneration.find(id);
++	const auto payload = FrameSecretChatKeysPayload(
++		(generation != _secretChatKeysGeneration.cend())
++			? generation->second
++			: quint64(0),
++		(snapshot != _secretChatKeysSnapshot.cend())
++			? snapshot->second
++			: QByteArray(),
++		i->second.mediaCache,
++		keys->second);
++	auto file = details::SecretChatKeysFile(
++		_basePath + ToFilePart(i->second.keysFile),
++		*_secretChatMaster,
++		id.bare);
++	return file.write(payload);
+@@ -3616,1 +3748,1 @@
+-details::FileReadResult Account::readSecretChatKeys(SecretChatId id) {
++Account::SecretChatKeysRead Account::readSecretChatKeys(SecretChatId id) {
+@@ -3630,3 +3762,18 @@
+-	auto result = file.read();
+-	if (result.status == Status::Ok) {
+-		_secretChatKeysWritten[id] = result.data;
++	const auto result = file.read();
++	if (result.status != Status::Ok) {
++		return { .status = result.status };
++	}
++	auto payload = SecretChatKeysPayload();
++	if (!ParseSecretChatKeysPayload(result.data, payload)) {
++		LOG(("SecretChats Error: key file of chat %1 has a bad "
++			"payload."
++			).arg(rawIdFromSecretChatId(id)));
++		return { .status = Status::Damaged };
++	}
++	_secretChatKeysWritten[id] = payload.keys;
++	_secretChatKeysSnapshot[id] = payload.snapshot;
++	_secretChatKeysGeneration[id] = payload.generation;
++	if (payload.mediaCache) {
++		i->second.mediaCache = payload.mediaCache;
++	} else if (i->second.mediaCache) {
++		(void)writeSecretChatMediaCacheKey(id);
+@@ -3634,1 +3781,9 @@
+-	return result;
++	return {
++		.status = Status::Ok,
++		.keys = std::move(payload.keys),
++		.snapshot = std::move(payload.snapshot),
++		.generation = payload.generation,
++		.mediaCache = payload.mediaCache
++			? payload.mediaCache
++			: i->second.mediaCache,
++	};
+@@ -3777,1 +3932,4 @@
+-		writeSecretChatsIndex();
++		if (!writeSecretChatMediaCacheKey(id)) {
++			i->second.mediaCache = 0;
++			return {};
++		}
+@@ -3813,0 +3972,2 @@
++		QFile::remove(
++			_basePath + ToFilePart(i->second.keysFile) + 't');
+@@ -3822,0 +3983,2 @@
++	_secretChatKeysSnapshot.erase(id);
++	_secretChatKeysGeneration.erase(id);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -275,0 +276,12 @@
++
++	struct SecretChatKeysRead {
++		details::
++			FileReadStatus status = details::
++			FileReadStatus::
++			Missing;
++		QByteArray keys;
++		QByteArray snapshot;
++		quint64 generation = 0;
++		FileKey mediaCache = 0;
++	};
++
+@@ -286,1 +298,1 @@
+-	[[nodiscard]] bool writeSecretChatKeys(
++	[[nodiscard]] std::optional<quint64> writeSecretChatKeys(
+@@ -288,2 +300,3 @@
+-		const QByteArray &serialized);
+-	[[nodiscard]] details::FileReadResult readSecretChatKeys(
++		const QByteArray &keys,
++		const QByteArray &stateSnapshot);
++	[[nodiscard]] SecretChatKeysRead readSecretChatKeys(
+@@ -290,0 +304,1 @@
++	[[nodiscard]] bool writeSecretChatMediaCacheKey(SecretChatId id);
+@@ -414,1 +428,1 @@
+-	void readSecretChats();
++	bool readSecretChats();
+@@ -468,0 +483,2 @@
++	base::flat_map<SecretChatId, QByteArray> _secretChatKeysSnapshot;
++	base::flat_map<SecretChatId, quint64> _secretChatKeysGeneration;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp
+@@ -14,0 +15,1 @@
++
+@@ -78,1 +79,4 @@
+-void Account::readSecretChats() {
++bool Account::readSecretChats() {
++	if (!_secretChatsIndexKey) {
++		return true;
++	}
+@@ -86,4 +90,1 @@
+-		ClearKey(_secretChatsIndexKey, _basePath);
+-		_secretChatsIndexKey = 0;
+-		writeMapDelayed();
+-		return;
++		return false;
+@@ -96,1 +97,2 @@
+-		|| version != kSecretChatsIndexVersion
++		|| version < kSecretChatsIndexVersionWithMediaCache
++		|| version > kSecretChatsIndexVersion
+@@ -99,1 +101,1 @@
+-		return;
++		return false;
+@@ -114,2 +116,4 @@
+-			>> keysKey
+-			>> mediaCacheKey;
++			>> keysKey;
++		if (version < kSecretChatsIndexVersion) {
++			index.stream >> mediaCacheKey;
++		}
+@@ -120,1 +124,1 @@
+-			return;
++			return false;
+@@ -141,1 +145,1 @@
+-		return;
++		return false;
+@@ -150,1 +154,1 @@
+-			return;
++			return false;
+@@ -158,1 +162,1 @@
+-		return;
++		return false;
+@@ -163,0 +168,1 @@
++	return true;
+@@ -184,1 +189,1 @@
+-		+ _secretChatsMap.size() * sizeof(quint64) * 6
++		+ _secretChatsMap.size() * sizeof(quint64) * 5
+@@ -198,2 +203,1 @@
+-			<< quint64(keys.keysFile)
+-			<< quint64(keys.mediaCache);
++			<< quint64(keys.keysFile);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h
+@@ -7,1 +7,2 @@
+-constexpr auto kSecretChatsIndexVersion = qint32(7);
++constexpr auto kSecretChatsIndexVersion = qint32(8);
++constexpr auto kSecretChatsIndexVersionWithMediaCache = qint32(7);
+

@@ -1,0 +1,517 @@
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -724,0 +725,8 @@
++	const auto peer = message.action.history->peer;
++	if (const auto secret = peer->asSecretChat()) {
++		peer->session().secretChats().sendExistingDocument(
++			secret,
++			document,
++			message.textWithTags);
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -4803,1 +4803,1 @@
+-	if (album) {
++	if (album && !action.history->peer->isSecretChat()) {
+
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_ttl_box.cpp b/Telegram/SourceFiles/boxes/secret_chat_ttl_box.cpp
+@@ -0,0 +1,174 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "boxes/secret_chat_ttl_box.h"
++
++#include "base/event_filter.h"
++#include "lang/lang_keys.h"
++#include "ui/layers/generic_box.h"
++#include "ui/widgets/vertical_drum_picker.h"
++#include "ui/ui_utility.h"
++
++#include "styles/style_chat_helpers.h"
++#include "styles/style_layers.h"
++
++namespace {
++
++[[nodiscard]] not_null<Ui::VerticalDrumPicker*> CreateWheel(
++		not_null<Ui::RpWidget*> parent,
++		int count,
++		int startIndex,
++		const QString &unit) {
++	const auto itemHeight = st::historyMessagesTTLPickerItemHeight;
++	auto paint = [=](QPainter &p, QRectF rect, int index) {
++		p.drawText(
++			rect,
++			QString::number(
++			index)
++			+ unit,
++			style::al_center);
++	};
++	const auto result = Ui::CreateChild<Ui::VerticalDrumPicker>(
++		parent,
++		Ui::VerticalDrumPicker::DefaultPaintCallback(
++			st::boxTextFont,
++			itemHeight,
++			std::move(paint)),
++		count,
++		itemHeight,
++		startIndex);
++	result->setAttribute(Qt::WA_TransparentForMouseEvents);
++	return result;
++}
++
++} // namespace
++
++void SecretChatTtlBox(
++		not_null<Ui::GenericBox*> box,
++		TimeId current,
++		Fn<void(TimeId)> save) {
++	box->setTitle(tr::lng_secret_chat_ttl_title());
++	box->setWidth(st::boxWideWidth);
++
++	const auto content = box->addRow(
++		object_ptr<Ui::FixedHeightWidget>(
++			box,
++			st::historyMessagesTTLPickerHeight));
++
++	const auto hours = CreateWheel(
++		content,
++		24,
++		(current / 3600) % 24,
++		u"h"_q);
++	const auto minutes = CreateWheel(
++		content,
++		60,
++		(current / 60) % 60,
++		u"m"_q);
++	const auto seconds = CreateWheel(content, 60, current % 60, u"s"_q);
++
++	content->sizeValue(
++	) | rpl::on_next(
++		[=](const QSize &s) {
++		const auto third = s.width() / 3;
++		hours->setGeometry(0, 0, third, s.height());
++		minutes->setGeometry(third, 0, third, s.height());
++		seconds->setGeometry(
++			2 * third,
++			0,
++			s.width() - 2 * third,
++			s.height());
++	},
++		content->lifetime());
++
++	const auto itemHeight = st::historyMessagesTTLPickerItemHeight;
++	content->paintRequest(
++	) | rpl::on_next(
++		[=](const QRect &clip) {
++		auto p = QPainter(content);
++		p.fillRect(clip, Qt::transparent);
++		const auto lineRect = QRect(
++			0,
++			content->height() / 2,
++			content->width(),
++			st::defaultInputField.borderActive);
++		p.fillRect(
++			lineRect.translated(0, itemHeight / 2),
++			st::activeLineFg);
++		p.fillRect(
++			lineRect.translated(0, -itemHeight / 2),
++			st::activeLineFg);
++	},
++		content->lifetime());
++
++	struct State {
++		Ui::VerticalDrumPicker *active = nullptr;
++	};
++	const auto state = box->lifetime().make_state<State>();
++	const auto pickerAt = [=](int x) {
++		return (x < minutes->x())
++			? hours
++			: (x < seconds->x())
++			? minutes
++			: seconds;
++	};
++	base::install_event_filter(
++		content,
++		[=](not_null<QEvent*> e) {
++		const auto type = e->type();
++		if (type == QEvent::Wheel) {
++			const auto w = static_cast<QWheelEvent*>(e.get());
++			pickerAt(int(w->position().x()))->handleWheelEvent(w);
++		} else if (type == QEvent::MouseButtonPress) {
++			const auto m = static_cast<QMouseEvent*>(e.get());
++			state->active = pickerAt(int(m->position().x()));
++			state->active->handleMouseEvent(m);
++		} else if (type == QEvent::MouseMove
++			|| type == QEvent::MouseButtonRelease) {
++			const auto m = static_cast<QMouseEvent*>(e.get());
++			const auto picker = state->active
++				? state->active
++				: pickerAt(int(m->position().x())).get();
++			picker->handleMouseEvent(m);
++			if (type == QEvent::MouseButtonRelease) {
++				state->active = nullptr;
++			}
++		}
++		return base::EventFilterResult::Continue;
++	});
++	base::install_event_filter(
++		box,
++		[=](not_null<QEvent*> e) {
++		if (e->type() == QEvent::KeyPress) {
++			hours->handleKeyEvent(
++				static_cast<QKeyEvent*>(
++				e.get()));
++		}
++		return base::EventFilterResult::Continue;
++	});
++
++	box->addButton(
++		tr::lng_settings_save(),
++		[=] {
++		const auto ttl = hours->index() * 3600
++			+ minutes->index() * 60
++			+ seconds->index();
++		const auto onstack = save;
++		box->closeBox();
++		onstack(ttl);
++	});
++	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
++	if (current > 0) {
++		box->addLeftButton(
++			tr::lng_manage_messages_ttl_disable(),
++			[=] {
++			const auto onstack = save;
++			box->closeBox();
++			onstack(0);
++		});
++	}
++}
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_ttl_box.h b/Telegram/SourceFiles/boxes/secret_chat_ttl_box.h
+@@ -0,0 +1,17 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++namespace Ui {
++class GenericBox;
++} // namespace Ui
++
++void SecretChatTtlBox(
++	not_null<Ui::GenericBox*> box,
++	TimeId current,
++	Fn<void(TimeId)> save);
+diff --git a/Telegram/SourceFiles/data/data_auto_download.cpp b/Telegram/SourceFiles/data/data_auto_download.cpp
+@@ -51,1 +51,1 @@
+-	if (peer->isUser()) {
++	if (peer->isUser() || peer->isSecretChat()) {
+
+diff --git a/Telegram/SourceFiles/data/data_histories.cpp b/Telegram/SourceFiles/data/data_histories.cpp
+@@ -224,0 +225,4 @@
++	if (const auto secret = history->peer->asSecretChat()) {
++		secret->session().secretChats().readHistoryTill(secret, item);
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_ttl_button.cpp b/Telegram/SourceFiles/history/view/controls/history_view_ttl_button.cpp
+@@ -9,0 +10,1 @@
++#include "boxes/secret_chat_ttl_box.h"
+@@ -16,0 +18,2 @@
++#include "ui/layers/generic_box.h"
++#include "ui/layers/show.h"
+@@ -23,17 +25,0 @@
+-namespace {
+-
+-constexpr auto kSecretChatTTLSecondsMax = 30;
+-
+-[[nodiscard]] std::vector<TimeId> SecretChatTTLValues() {
+-	auto result = std::vector<TimeId>();
+-	for (auto i = 1; i <= kSecretChatTTLSecondsMax; ++i) {
+-		result.push_back(i);
+-	}
+-	result.push_back(60);
+-	result.push_back(3600);
+-	result.push_back(86400);
+-	result.push_back(7 * 86400);
+-	return result;
+-}
+-
+-} // namespace
+@@ -45,1 +31,2 @@
+-: _peer(peer)
++: _show(show)
++, _peer(peer)
+@@ -49,1 +36,1 @@
+-		_button.setClickedCallback([=] { showSecretChatMenu(); });
++		_button.setClickedCallback([=] { showSecretChatTtlBox(); });
+@@ -70,1 +57,1 @@
+-			: QString());
++			: tr::lng_secret_chat_ttl_off(tr::now));
+@@ -74,1 +61,1 @@
+-void TTLButton::showSecretChatMenu() {
++void TTLButton::showSecretChatTtlBox() {
+@@ -79,1 +65,0 @@
+-	_menu = base::make_unique_q<Ui::PopupMenu>(&_button);
+@@ -85,7 +71,1 @@
+-	_menu->addAction(
+-		tr::lng_manage_messages_ttl_disable(tr::now),
+-		[=] { set(0); });
+-	for (const auto period : SecretChatTTLValues()) {
+-		_menu->addAction(Ui::FormatTTL(period), [=] { set(period); });
+-	}
+-	_menu->popup(QCursor::pos());
++	_show->showBox(Box(SecretChatTtlBox, secretChat->messagesTTL(), set));
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_ttl_button.h b/Telegram/SourceFiles/history/view/controls/history_view_ttl_button.h
+@@ -10,1 +9,0 @@
+-#include "base/unique_qptr.h"
+@@ -15,1 +13,0 @@
+-class PopupMenu;
+@@ -41,1 +39,1 @@
+-	void showSecretChatMenu();
++	void showSecretChatTtlBox();
+@@ -42,0 +41,1 @@
++	const std::shared_ptr<Ui::Show> _show;
+@@ -45,1 +43,0 @@
+-	base::unique_qptr<Ui::PopupMenu> _menu;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -14,0 +15,3 @@
++#include "data/data_document.h"
++#include "data/data_document_media.h"
++#include "data/data_file_origin.h"
+@@ -24,0 +28,1 @@
++#include "storage/file_download.h"
+@@ -29,0 +34,2 @@
++#include <QtCore/QDir>
++
+@@ -40,0 +47,8 @@
++struct Instance::ExistingDocumentSend {
++	not_null<SecretChatData*> peer;
++	not_null<DocumentData*> document;
++	std::shared_ptr<Data::DocumentMedia> media;
++	TextWithTags caption;
++	QString tempPath;
++};
++
+@@ -74,0 +89,18 @@
++
++	auto &data = _session->data();
++	if (!data.chatsListLoaded()) {
++		LOG(("SecretChats Info: deferring %1 chats until dialogs "
++			"load."
++			).arg(_chats.size()));
++		data.chatsListLoadedEvents(
++		) | rpl::filter([](Data::Folder *folder) {
++			return (folder == nullptr);
++		}) | rpl::take(1) | rpl::on_next([=] {
++			LOG(("SecretChats Info: dialogs loaded, "
++				"revealing %1 chats."
++				).arg(_chats.size()));
++			for (const auto &[id, chat] : _chats) {
++				chat->showInChatList();
++			}
++		}, _lifetime);
++	}
+@@ -187,1 +219,2 @@
+-		std::shared_ptr<FilePrepareResult> file) {
++		std::shared_ptr<FilePrepareResult> file,
++		DocumentData *previewDocument) {
+@@ -258,0 +292,2 @@
++	const auto album = file->album.lock();
++	const auto groupedId = album ? album->groupId : uint64(0);
+@@ -264,1 +299,3 @@
+-		previewMedia);
++		previewMedia,
++		previewDocument,
++		groupedId);
+@@ -267,0 +305,129 @@
++void Instance::sendSticker(
++		not_null<SecretChatData*> peer,
++		const MTPDocument &document) {
++	const auto chat = chatByRawId(peer->rawId());
++	if (!chat || chat->state().state != State::Ready) {
++		LOG(("SecretChats Error: sendSticker into a not-ready chat "
++			"%1."
++			).arg(peer->rawId()));
++		return;
++	}
++	const auto media = BuildExternalDocument(document);
++	if (!media) {
++		LOG(("SecretChats Error: bad sticker for chat "
++			"%1.").arg(peer->rawId()));
++		return;
++	}
++	chat->sendSticker(_session->data().processDocument(document), *media);
++}
++
++void Instance::sendSticker(
++		not_null<SecretChatData*> peer,
++		not_null<DocumentData*> document) {
++	const auto chat = chatByRawId(peer->rawId());
++	if (!chat || chat->state().state != State::Ready) {
++		LOG(("SecretChats Error: sendSticker into a not-ready chat "
++			"%1."
++			).arg(peer->rawId()));
++		return;
++	}
++	const auto media = BuildExternalDocument(document);
++	if (!media) {
++		LOG(("SecretChats Error: bad sticker for chat "
++			"%1.").arg(peer->rawId()));
++		return;
++	}
++	chat->sendSticker(document, *media);
++}
++
++void Instance::sendExistingDocument(
++		not_null<SecretChatData*> peer,
++		not_null<DocumentData*> document,
++		TextWithTags caption) {
++	if (const auto sticker
++		= document->sticker(); sticker
++		&& sticker->set) {
++		sendSticker(peer, document);
++		return;
++	}
++	const auto chat = chatByRawId(peer->rawId());
++	if (!chat || chat->state().state != State::Ready) {
++		LOG(
++			("SecretChats Error: sendExistingDocument into a "
++				"not-ready "
++			"chat %1.").arg(peer->rawId()));
++		return;
++	}
++
++	auto send = std::make_unique<ExistingDocumentSend>(
++		ExistingDocumentSend{
++			.peer = peer,
++			.document = document,
++			.media = document->createMediaView(),
++			.caption = std::move(caption),
++		});
++	if (!_existingDocumentTracking) {
++		_existingDocumentTracking = true;
++		_session->downloaderTaskFinished(
++		) | rpl::on_next([=] {
++			checkExistingDocumentSends();
++		}, _lifetime);
++	}
++	const auto raw = send.get();
++	_existingDocumentSends.push_back(std::move(send));
++	if (document->size > Storage::kMaxFileInMemory) {
++		raw->tempPath = QDir::temp().filePath(
++			u"tdesktop_secret_send_%1"_q.arg(
++				base::RandomValue<uint64>()));
++		document->save(document->stickerOrGifOrigin(), raw->tempPath);
++	} else {
++		document->save(document->stickerOrGifOrigin(), QString());
++	}
++	checkExistingDocumentSends();
++}
++
++void Instance::checkExistingDocumentSends() {
++	for (auto i = begin(_existingDocumentSends)
++		; i != end(_existingDocumentSends);) {
++		if (tryFinishExistingDocumentSend(**i)) {
++			i = _existingDocumentSends.erase(i);
++		} else {
++			++i;
++		}
++	}
++}
++
++bool Instance::tryFinishExistingDocumentSend(ExistingDocumentSend &send) {
++	const auto document = send.document;
++	auto plain = send.media->bytes();
++	if (plain.isEmpty()) {
++		const auto path = document->filepath(true);
++		if (!path.isEmpty()) {
++			auto disk = QFile(path);
++			if (disk.open(QIODevice::ReadOnly)) {
++				plain = disk.readAll();
++			}
++		}
++	}
++	if (plain.isEmpty()) {
++		if (document->loading()) {
++			return false;
++		}
++		LOG(("SecretChats Error: could not load document %1 to send."
++			).arg(document->id));
++	} else {
++		sendFile(
++			send.peer,
++			PrepareExistingDocument(
++				document,
++				plain,
++				std::move(
++				send.caption)),
++			document);
++	}
++	if (!send.tempPath.isEmpty()) {
++		QFile(send.tempPath).remove();
++	}
++	return true;
++}
++
+@@ -344,0 +511,8 @@
++void Instance::readHistoryTill(
++		not_null<SecretChatData*> peer,
++		not_null<HistoryItem*> till) {
++	if (const auto chat = chatByRawId(peer->rawId())) {
++		chat->readHistoryTill(till);
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -13,0 +14,2 @@
++class DocumentData;
++class HistoryItem;
+@@ -16,0 +19,1 @@
++struct TextWithTags;
+@@ -61,1 +64,12 @@
+-		std::shared_ptr<FilePrepareResult> file);
++		std::shared_ptr<FilePrepareResult> file,
++		DocumentData *previewDocument = nullptr);
++	void sendSticker(
++		not_null<SecretChatData*> peer,
++		const MTPDocument &document);
++	void sendSticker(
++		not_null<SecretChatData*> peer,
++		not_null<DocumentData*> document);
++	void sendExistingDocument(
++		not_null<SecretChatData*> peer,
++		not_null<DocumentData*> document,
++		TextWithTags caption);
+@@ -72,0 +87,3 @@
++	void readHistoryTill(
++		not_null<SecretChatData*> peer,
++		not_null<HistoryItem*> till);
+@@ -108,0 +126,2 @@
++	struct ExistingDocumentSend;
++
+@@ -113,0 +133,4 @@
++	void checkExistingDocumentSends();
++	[[nodiscard]] bool tryFinishExistingDocumentSend(
++		ExistingDocumentSend &send);
++
+@@ -129,0 +153,5 @@
++	std::vector<
++		std::unique_ptr<
++		ExistingDocumentSend>> _existingDocumentSends;
++	bool _existingDocumentTracking = false;
++
+@@ -136,0 +165,2 @@
++	rpl::lifetime _lifetime;
++
+

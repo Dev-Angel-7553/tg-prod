@@ -1,0 +1,1513 @@
+diff --git a/Telegram/SourceFiles/chat_helpers/emoji_picker_navigation.cpp b/Telegram/SourceFiles/chat_helpers/emoji_picker_navigation.cpp
+@@ -0,0 +1,108 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "chat_helpers/emoji_picker_navigation.h"
++
++#include "chat_helpers/emoji_picker_overlay.h"
++#include "chat_helpers/tabbed_selector_shortcuts.h"
++#include "ui/controls/tabbed_search.h"
++
++#include <QtGui/QKeyEvent>
++#include <QtWidgets/QApplication>
++#include <QtWidgets/QTextEdit>
++
++namespace ChatHelpers {
++
++PanelKeyTargets EmojiPickerOverlay::keyTargets() {
++	return { this, _search ? _search->rawTextEdit().get() : nullptr };
++}
++
++bool EmojiPickerOverlay::eventFilter(QObject *object, QEvent *event) {
++	const auto type = event->type();
++	if (type == QEvent::MouseButtonPress && IsPanelDescendant(this, object)) {
++		clearCursor();
++	} else if (type == QEvent::KeyPress || type == QEvent::ShortcutOverride) {
++		const auto handle = [=](QKeyEvent *key, bool search) {
++			return handleKey(key, search);
++		};
++		return keyTargets().filter(object, event, 0, handle);
++	}
++	return false;
++}
++
++bool EmojiPickerOverlay::handleKey(QKeyEvent *event, bool search) {
++	const auto key = event->key();
++	if (!search
++		&& expanded()
++		&& _search->isHidden()
++		&& _stripIndex < 0
++		&& IsGridMoveKey(key, true)) {
++		_expandAnim.stop();
++		applyExpandProgress();
++		search = true;
++	}
++	const auto focus = search ? PickerFocus::Search
++		: (_gridIndex >= 0) ? PickerFocus::Grid : PickerFocus::Strip;
++	const auto typing = !event->text().isEmpty()
++		&& event->text().front().isPrint();
++	const auto action = PickerKeyAction(
++		focus,
++		key,
++		event->modifiers(),
++		typing,
++		expanded(),
++		inFirstRow());
++	switch (action) {
++	case PickerAction::Ignore:
++		return false;
++	case PickerAction::Submit:
++		if (!event->isAutoRepeat()) {
++			_submitRequests.fire({});
++		}
++		break;
++	case PickerAction::Collapse:
++		if (!_query.empty()) {
++			_search->cancel();
++			_search->stealFocus();
++		} else {
++			setExpanded(false);
++		}
++		break;
++	case PickerAction::Strip:
++		moveStrip(key);
++		break;
++	case PickerAction::Grid:
++		moveGrid(IsGridMoveKey(key, false) ? key : Qt::Key_Down);
++		break;
++	case PickerAction::Type:
++	case PickerAction::Search:
++		if (!_search) {
++			return false;
++		}
++		clearCursor();
++		setExpanded(true);
++		if (action == PickerAction::Type && _search->isHidden()) {
++			_expandAnim.stop();
++			applyExpandProgress();
++		}
++		if (!_search->isHidden()) {
++			_search->stealFocus();
++		}
++		if (action == PickerAction::Type) {
++			return keyTargets().forwardToSearch(event);
++		}
++		break;
++	case PickerAction::Toggle:
++		if (!event->isAutoRepeat()) {
++			toggleCursor();
++		}
++		break;
++	}
++	return true;
++}
++
++} // namespace ChatHelpers
+diff --git a/Telegram/SourceFiles/chat_helpers/emoji_picker_overlay.cpp b/Telegram/SourceFiles/chat_helpers/emoji_picker_overlay.cpp
+@@ -11,0 +12,1 @@
++#include "chat_helpers/tabbed_grid_navigation.h"
+@@ -26,0 +28,1 @@
++#include <QtWidgets/QApplication>
+@@ -64,0 +67,2 @@
++	friend class EmojiPickerOverlay;
++
+@@ -95,0 +100,2 @@
++	friend class EmojiPickerOverlay;
++
+@@ -107,0 +114,1 @@
++	std::vector<GridRow> _rows;
+@@ -239,0 +247,1 @@
++	_owner->drawCursor(p, this);
+@@ -276,0 +285,3 @@
++	if (newWidth == width()) {
++		return height();
++	}
+@@ -292,0 +304,1 @@
++	_rows.clear();
+@@ -295,0 +308,8 @@
++		if (!col) {
++			const auto start = int(_cells.size());
++			_rows.push_back({
++				.start = start,
++				.count = std::min(_columns, int(_emojis.size()) - start),
++				.y = row * (item + skip),
++			});
++		}
+@@ -346,0 +367,1 @@
++	_owner->drawCursor(p, this);
+@@ -440,0 +462,1 @@
++			drawCursor(p, _expandButton);
+@@ -455,0 +478,7 @@
++	shownValue() | rpl::on_next([=](bool shown) {
++		if (shown) {
++			qApp->installEventFilter(this);
++		} else {
++			qApp->removeEventFilter(this);
++		}
++	}, lifetime());
+@@ -543,0 +573,4 @@
++	if (_gridIndex >= 0) {
++		clearCursor();
++		_search->stealFocus();
++	}
+@@ -555,1 +587,0 @@
+-	startExpandAnimation(expanded);
+@@ -556,0 +589,1 @@
++	startExpandAnimation(expanded);
+@@ -562,0 +596,1 @@
++		focusStrip();
+@@ -665,8 +699,72 @@
+-void EmojiPickerOverlay::keyPressEvent(QKeyEvent *e) {
+-	if (e->key() == Qt::Key_Escape && _expanded.current()) {
+-		if (!_query.empty()) {
+-			_search->cancel();
+-		} else {
+-			setExpanded(false);
+-		}
+-		e->accept();
++rpl::producer<> EmojiPickerOverlay::submitRequests() const {
++	return _submitRequests.events();
++}
++
++void EmojiPickerOverlay::focusStrip() {
++	moveStrip(0);
++}
++
++void EmojiPickerOverlay::clearCursor() {
++	_cursor.animation.stop();
++	_cursor.target = {};
++	_stripIndex = _gridIndex = -1;
++	_strip->update();
++	if (_grid) {
++		_grid->update();
++		_expandButton->update();
++	}
++}
++
++void EmojiPickerOverlay::drawCursor(QPainter &p, QWidget *widget) const {
++	if (!hasFocus()) {
++		return;
++	}
++	const auto button = _stripIndex >= int(_strip->_cells.size());
++	const auto owner = (_gridIndex >= 0)
++		? static_cast<QWidget*>(_grid)
++		: button ? static_cast<QWidget*>(_expandButton) : _strip;
++	if (owner != widget || _cursor.target.isEmpty()) {
++		return;
++	}
++	const auto line = st::lineWidth;
++	p.setBrush(Qt::NoBrush);
++	p.setPen(QPen(st::windowActiveTextFg->c, 2 * line));
++	p.drawEllipse(_cursor.current().adjusted(line, line, -line, -line));
++}
++
++void EmojiPickerOverlay::moveStrip(int key) {
++	const auto count = int(_strip->_cells.size());
++	const auto last = count - (_expandButton ? 0 : 1);
++	if (last < 0) {
++		return;
++	}
++	const auto step = (key == Qt::Key_Right) - (key == Qt::Key_Left);
++	const auto next = (key == Qt::Key_Home) ? 0
++		: (key == Qt::Key_End) ? last
++		: std::clamp(_stripIndex + step, 0, last);
++	if (_gridIndex >= 0 || (_stripIndex == count) != (next == count)) {
++		clearCursor();
++	}
++	setFocus();
++	_stripIndex = next;
++	_strip->_hover = -1;
++	const auto button = next == count;
++	const auto widget = button
++		? static_cast<QWidget*>(_expandButton)
++		: _strip;
++	const auto rect = button ? widget->rect() : _strip->_cells[next].rect;
++	_cursor.moveTo(rect, [=](QRect area) { widget->update(area); });
++}
++
++void EmojiPickerOverlay::moveGrid(int key) {
++	const auto current = (_gridIndex < 0)
++		? std::nullopt
++		: std::make_optional(GridCell{ .index = _gridIndex });
++	const auto next = MoveGridSelection(
++		key,
++		_grid->_rows,
++		current,
++		_scroll->scrollTop(),
++		_scroll->height(),
++		false);
++	if (!next) {
+@@ -675,1 +773,34 @@
+-	RpWidget::keyPressEvent(e);
++	if (!current) {
++		clearCursor();
++	}
++	setFocus();
++	_gridIndex = next->index;
++	_grid->_hover = -1;
++	const auto rect = _grid->_cells[_gridIndex].rect;
++	_cursor.moveTo(rect, [grid = _grid](QRect area) { grid->update(area); });
++	_scroll->scrollToY(rect.top(), rect.bottom() + 1);
++}
++
++bool EmojiPickerOverlay::inFirstRow() const {
++	return _grid && _gridIndex < _grid->_columns;
++}
++
++void EmojiPickerOverlay::toggleCursor() {
++	if (_gridIndex >= 0) {
++		toggleEmoji(_grid->_cells[_gridIndex].emoji, false);
++	} else if (_stripIndex < 0) {
++		focusStrip();
++	} else if (_stripIndex >= int(_strip->_cells.size())) {
++		clearCursor();
++		setExpanded(!expanded());
++	} else {
++		const auto emoji = _strip->_cells[_stripIndex].emoji;
++		toggleEmoji(emoji, false);
++		for (auto i = 0; i != int(_strip->_cells.size()); ++i) {
++			if (_strip->_cells[i].emoji == emoji) {
++				_stripIndex = i;
++				break;
++			}
++		}
++		focusStrip();
++	}
+
+diff --git a/Telegram/SourceFiles/chat_helpers/gifs_list_video.cpp b/Telegram/SourceFiles/chat_helpers/gifs_list_video.cpp
+@@ -0,0 +1,537 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "chat_helpers/gifs_list_video.h"
++
++#include "ui/gl/gl_surface.h"
++#include "ui/qt_object_factory.h"
++#include "ui/rp_widget.h"
++
++#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) \
++	&& !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
++#include "ui/rhi/rhi_renderer.h"
++#include "ui/rhi/rhi_shader.h"
++
++#include <QRhiWidget>
++#include <QtCore/QEvent>
++#include <rhi/qrhi.h>
++
++extern "C" {
++#include <libavutil/frame.h>
++#include <libavutil/imgutils.h>
++#include <libavutil/pixfmt.h>
++}
++#endif
++
++namespace ChatHelpers {
++
++#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) \
++	&& !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
++namespace {
++
++using Binding = QRhiShaderResourceBinding;
++
++using Vertex = std::array<float, 19>;
++
++struct Tile {
++	QRect rect;
++	std::weak_ptr<const AVFrame> last;
++	int position = -1;
++};
++
++class Renderer final : public Ui::GL::Renderer, public Ui::Rhi::Renderer {
++public:
++	Renderer(Fn<GifVideoScene()> scene, Fn<void()> failed);
++
++	void initialize(
++		QRhi *rhi,
++		QRhiRenderTarget *target,
++		QRhiCommandBuffer *cb) override;
++	void render(
++		QRhi *rhi,
++		QRhiRenderTarget *target,
++		QRhiCommandBuffer *cb) override;
++	void releaseResources() override;
++
++private:
++	[[nodiscard]] bool ensureAtlas(
++		QRhi *rhi,
++		const std::vector<GifVideoFrame> &frames);
++	[[nodiscard]] bool prepare(
++		Tile &tile,
++		const std::shared_ptr<const AVFrame> &frame);
++
++	Fn<GifVideoScene()> _scene;
++	Fn<void()> _failed;
++	std::unique_ptr<QRhiSampler> _sampler;
++	std::unique_ptr<QRhiShaderResourceBindings> _layout;
++	std::unique_ptr<QRhiGraphicsPipeline> _pipeline;
++	std::unique_ptr<QRhiBuffer> _buffer;
++	std::unique_ptr<QRhiTexture> _texture;
++	std::unique_ptr<QRhiShaderResourceBindings> _bindings;
++	QImage _atlas;
++	std::vector<Tile> _tiles;
++	std::vector<Vertex> _vertices;
++
++};
++
++Renderer::Renderer(Fn<GifVideoScene()> scene, Fn<void()> failed)
++: _scene(std::move(scene))
++, _failed(std::move(failed)) {
++}
++
++void Renderer::initialize(
++		QRhi *rhi,
++		QRhiRenderTarget *target,
++		QRhiCommandBuffer *cb) {
++	if (_pipeline && _pipeline->rhi() == rhi) {
++		return;
++	}
++	releaseResources();
++	if (rhi->driverInfo().deviceType == QRhiDriverInfo::CpuDevice
++		|| !rhi->isTextureFormatSupported(QRhiTexture::R8)) {
++		_failed();
++		return;
++	}
++	_sampler.reset(
++		rhi->newSampler(
++			QRhiSampler::Linear,
++			QRhiSampler::Linear,
++			QRhiSampler::None,
++			QRhiSampler::ClampToEdge,
++			QRhiSampler::ClampToEdge));
++	_layout.reset(rhi->newShaderResourceBindings());
++	const auto stage = Binding::FragmentStage;
++	_layout->setBindings({
++		Binding::sampledTexture(0, stage, nullptr, nullptr),
++	});
++	if (!_sampler->create() || !_layout->create()) {
++		_failed();
++		return;
++	}
++	auto input = QRhiVertexInputLayout();
++	input.setBindings({ { sizeof(Vertex) } });
++	input.setAttributes({
++		{ 0, 0, QRhiVertexInputAttribute::Float4, 0 },
++		{ 0, 1, QRhiVertexInputAttribute::Float4, 4 * sizeof(float) },
++		{ 0, 2, QRhiVertexInputAttribute::Float4, 8 * sizeof(float) },
++		{ 0, 3, QRhiVertexInputAttribute::Float4, 12 * sizeof(float) },
++		{ 0, 4, QRhiVertexInputAttribute::Float3, 16 * sizeof(float) },
++	});
++	_pipeline.reset(rhi->newGraphicsPipeline());
++	_pipeline->setTopology(QRhiGraphicsPipeline::Triangles);
++	_pipeline->setVertexInputLayout(input);
++	_pipeline->setShaderResourceBindings(_layout.get());
++	_pipeline->setRenderPassDescriptor(target->renderPassDescriptor());
++	_pipeline->setShaderStages({
++		{ QRhiShaderStage::Vertex, Ui::Rhi::ShaderFromFile(
++			u":/shaders/gifs_list.vert.qsb"_q) },
++		{ QRhiShaderStage::Fragment, Ui::Rhi::ShaderFromFile(
++			u":/shaders/gifs_list.frag.qsb"_q) },
++	});
++	if (!_pipeline->create()) {
++		_pipeline.reset();
++		_failed();
++	}
++}
++
++[[nodiscard]] QSize TileSize(const GifVideoFrame &item) {
++	const auto w = item.data->width;
++	const auto h = item.data->height;
++	if (item.data->format == AV_PIX_FMT_BGRA) {
++		return QSize(w, 4 * h);
++	}
++	const auto rows = (item.data->format == AV_PIX_FMT_YUV422P)
++		? h
++		: (h + 1) / 2;
++	return QSize(w + (w % 2), h + rows);
++}
++
++[[nodiscard]] QSize ArrangeTiles(
++		const std::vector<GifVideoFrame> &frames,
++		std::vector<Tile> &tiles,
++		int limit) {
++	tiles.resize(frames.size());
++	const auto layout = [&](int width, bool apply) {
++		auto height = 0;
++		auto x = 0;
++		auto y = 0;
++		for (auto i = 0; i != frames.size(); ++i) {
++			const auto part = TileSize(frames[i]);
++			if (x + part.width() > width) {
++				x = 0;
++				y = height;
++			}
++			if (apply) {
++				auto &tile = tiles[i];
++				const auto rect = QRect(QPoint(x, y), part);
++				if (tile.rect != rect) {
++					tile.rect = rect;
++					tile.last.reset();
++				}
++			}
++			x += part.width();
++			height = std::max(height, y + part.height());
++		}
++		return height;
++	};
++	const auto score = [](QSize extent) {
++		return std::pair(
++			int64(extent.width()) * extent.height(),
++			std::abs(extent.width() - extent.height()));
++	};
++	auto widest = 0;
++	auto total = int64(0);
++	for (const auto &item : frames) {
++		const auto width = TileSize(item).width();
++		widest = std::max(widest, width);
++		total += width;
++	}
++	constexpr auto kAlignment = 256;
++	const auto first = ((widest + kAlignment - 1) / kAlignment) * kAlignment;
++	auto wanted = QSize();
++	for (auto width = first; width <= limit; width += kAlignment) {
++		const auto test = QSize(width, layout(width, false));
++		if (test.height() <= limit
++			&& (!wanted.isValid() || score(test) < score(wanted))) {
++			wanted = test;
++		}
++		if (width >= total) {
++			break;
++		}
++	}
++	if (wanted.isValid()) {
++		layout(wanted.width(), true);
++	}
++	return wanted;
++}
++
++bool Renderer::ensureAtlas(
++		QRhi *rhi,
++		const std::vector<GifVideoFrame> &frames) {
++	if (_tiles.size() < frames.size()) {
++		_tiles.resize(frames.size());
++	}
++	for (auto i = 0; i != frames.size(); ++i) {
++		const auto position = frames[i].position;
++		if (position >= 0 && _tiles[i].position != position) {
++			const auto it = ranges::find(_tiles, position, &Tile::position);
++			if (it != _tiles.end()) {
++				std::swap(*it, _tiles[i]);
++			}
++		}
++	}
++	auto fits = true;
++	for (auto i = 0; i != frames.size(); ++i) {
++		if (_tiles[i].rect.size() != TileSize(frames[i])) {
++			fits = false;
++			break;
++		}
++	}
++	if (fits) {
++		return true;
++	}
++	const auto wanted = ArrangeTiles(
++		frames,
++		_tiles,
++		rhi->resourceLimit(QRhi::TextureSizeMax));
++	if (!wanted.isValid()) {
++		return false;
++	}
++	if (_atlas.size() == wanted) {
++		return true;
++	}
++	for (auto &tile : _tiles) {
++		tile.last.reset();
++	}
++	_atlas = QImage(wanted, QImage::Format_Grayscale8);
++	if (_atlas.isNull()) {
++		return false;
++	}
++	_atlas.fill(0);
++	_bindings.reset();
++	_texture.reset(rhi->newTexture(QRhiTexture::R8, wanted));
++	if (!_texture->create()) {
++		return false;
++	}
++	_bindings.reset(rhi->newShaderResourceBindings());
++	_bindings->setBindings({
++		Binding::sampledTexture(
++			0,
++			Binding::FragmentStage,
++			_texture.get(),
++			_sampler.get()),
++	});
++	return _bindings->create();
++}
++
++bool Renderer::prepare(
++		Tile &tile,
++		const std::shared_ptr<const AVFrame> &frame) {
++	const auto w = frame->width;
++	const auto h = frame->height;
++	const auto cw = (w + 1) / 2;
++	const auto ch = tile.rect.height() - h;
++	const auto stride = int(_atlas.bytesPerLine());
++	const auto start = _atlas.scanLine(tile.rect.y()) + tile.rect.x();
++	const auto copy = [&](int i, int x, int y, int width, int height) {
++		av_image_copy_plane(
++			start + y * stride + x,
++			stride,
++			frame->data[i],
++			frame->linesize[i],
++			width,
++			height);
++	};
++	if (frame->format == AV_PIX_FMT_BGRA) {
++		for (auto y = 0; y != h; ++y) {
++			const auto src = frame->data[0] + y * frame->linesize[0];
++			const auto red = start + y * stride;
++			const auto green = red + h * stride;
++			const auto blue = red + 2 * h * stride;
++			const auto alpha = blue + h * stride;
++			for (auto x = 0; x != w; ++x) {
++				red[x] = src[4 * x + 2];
++				green[x] = src[4 * x + 1];
++				blue[x] = src[4 * x];
++				alpha[x] = src[4 * x + 3];
++			}
++		}
++	} else if (frame->format == AV_PIX_FMT_NV12) {
++		copy(0, 0, 0, w, h);
++		for (auto y = 0; y != ch; ++y) {
++			const auto src = frame->data[1] + y * frame->linesize[1];
++			const auto dest = start + (h + y) * stride;
++			for (auto x = 0; x != cw; ++x) {
++				dest[x] = src[2 * x];
++				dest[cw + x] = src[2 * x + 1];
++			}
++		}
++	} else if (frame->format == AV_PIX_FMT_YUV420P
++		|| frame->format == AV_PIX_FMT_YUV422P) {
++		copy(0, 0, 0, w, h);
++		copy(1, 0, h, cw, ch);
++		copy(2, cw, h, cw, ch);
++	} else {
++		return false;
++	}
++	tile.last = frame;
++	return true;
++}
++
++void Renderer::render(
++		QRhi *rhi,
++		QRhiRenderTarget *target,
++		QRhiCommandBuffer *cb) {
++	if (!_pipeline) {
++		cb->beginPass(target, Qt::transparent, { 1.f, 0 });
++		cb->endPass();
++		return;
++	}
++	const auto scene = _scene();
++	_vertices.clear();
++	if (scene.frames.empty()) {
++		cb->beginPass(target, scene.background, { 1.f, 0 });
++		cb->endPass();
++		return;
++	}
++	if (!ensureAtlas(rhi, scene.frames)) {
++		_pipeline.reset();
++		_failed();
++		return;
++	}
++	const auto needed = int(6 * sizeof(Vertex) * scene.frames.size());
++	if (!_buffer || _buffer->size() < needed) {
++		_buffer.reset(
++			rhi->newBuffer(
++				QRhiBuffer::Dynamic,
++				QRhiBuffer::VertexBuffer,
++				needed));
++		if (!_buffer->create()) {
++			_pipeline.reset();
++			_failed();
++			return;
++		}
++	}
++	const auto batch = rhi->nextResourceUpdateBatch();
++	const auto output = target->pixelSize();
++	const auto flip = rhi->isYUpInNDC() ? -1.f : 1.f;
++	auto changed = false;
++	const auto &bg = scene.imageBackground;
++	const auto &alpha = scene.alphaBackground;
++	const auto ratio = scene.devicePixelRatio;
++	const auto resample = (scene.framePixelRatio != ratio);
++	const auto offset = scene.origin * ratio;
++	for (auto i = 0; i != scene.frames.size(); ++i) {
++		const auto &item = scene.frames[i];
++		const auto &frame = item.data;
++		auto &tile = _tiles[i];
++		tile.position = item.position;
++		if (tile.last.lock() != frame) {
++			if (!prepare(tile, frame)) {
++				batch->release();
++				_pipeline.reset();
++				_failed();
++				return;
++			}
++			changed = true;
++		}
++		const auto size = item.scaled;
++		const auto scaled = size * scene.framePixelRatio;
++		const auto unscaled = (frame->format != AV_PIX_FMT_YUV422P)
++			&& (scaled == QSize(frame->width, frame->height));
++		const auto w = item.outer.width();
++		const auto h = item.outer.height();
++		const auto dx = (w - size.width()) / 2;
++		const auto dy = (h - size.height()) / 2;
++		for (auto corner : { 0, 1, 2, 2, 1, 3 }) {
++			const auto x = (corner & 1) ? w : 0;
++			const auto y = (corner & 2) ? h : 0;
++			const auto position = item.outer.topLeft() + QPoint(x, y);
++			const auto pixel = (position + scene.origin) * ratio - offset;
++			_vertices.push_back({
++				2.f * pixel.x() / output.width() - 1.f,
++				flip * (2.f * pixel.y() / output.height() - 1.f),
++				float(x - dx) / size.width(),
++				float(y - dy) / size.height(),
++				float(bg.redF()),
++				float(bg.greenF()),
++				float(bg.blueF()),
++				unscaled ? 0.f : float(scaled.width()),
++				float(frame->width),
++				float(frame->height),
++				float(tile.rect.x()),
++				float(tile.rect.y()),
++				1.f / _atlas.width(),
++				1.f / _atlas.height(),
++				(frame->format == AV_PIX_FMT_BGRA)
++					? 0.f
++					: float(tile.rect.height() - frame->height),
++				resample ? float(scaled.height()) : 0.f,
++				float(alpha.redF()),
++				float(alpha.greenF()),
++				float(alpha.blueF()),
++			});
++		}
++	}
++	if (changed) {
++		batch->uploadTexture(_texture.get(), _atlas);
++	}
++	batch->updateDynamicBuffer(_buffer.get(), 0, needed, _vertices.data());
++	cb->beginPass(target, scene.background, { 1.f, 0 }, batch);
++	cb->setGraphicsPipeline(_pipeline.get());
++	cb->setViewport({ 0, 0, float(output.width()), float(output.height()) });
++	const auto input = QRhiCommandBuffer::VertexInput(_buffer.get(), 0);
++	cb->setVertexInput(0, 1, &input);
++	cb->setShaderResources(_bindings.get());
++	cb->draw(_vertices.size());
++	cb->endPass();
++}
++
++void Renderer::releaseResources() {
++	_pipeline.reset();
++	_tiles.clear();
++	_bindings.reset();
++	_texture.reset();
++	_atlas = QImage();
++	_buffer.reset();
++	_layout.reset();
++	_sampler.reset();
++}
++
++class PixelSizeTracker final : public QObject {
++public:
++	explicit PixelSizeTracker(not_null<QRhiWidget*> widget);
++
++private:
++	bool eventFilter(QObject *watched, QEvent *event) override;
++	void watchParents(not_null<QWidget*> from, bool install);
++
++	const not_null<QRhiWidget*> _widget;
++
++};
++
++PixelSizeTracker::PixelSizeTracker(not_null<QRhiWidget*> widget)
++: QObject(widget)
++, _widget(widget) {
++	_widget->installEventFilter(this);
++	watchParents(_widget, true);
++}
++
++void PixelSizeTracker::watchParents(not_null<QWidget*> from, bool install) {
++	for (auto p = from->parentWidget();
++			p && !p->isWindow();
++			p = p->parentWidget()) {
++		if (install) {
++			p->installEventFilter(this);
++		} else {
++			p->removeEventFilter(this);
++		}
++	}
++}
++
++bool PixelSizeTracker::eventFilter(QObject *watched, QEvent *event) {
++	const auto type = event->type();
++	if (type == QEvent::ParentAboutToChange) {
++		watchParents(static_cast<QWidget*>(watched), false);
++		return false;
++	} else if (type == QEvent::ParentChange) {
++		watchParents(static_cast<QWidget*>(watched), true);
++	} else if (type != QEvent::Move
++		&& type != QEvent::Resize
++		&& type != QEvent::Show
++		&& type != QEvent::DevicePixelRatioChange) {
++		return false;
++	}
++	const auto ratio = _widget->devicePixelRatioF();
++	auto size = QSize();
++	const auto fractional = (ratio != std::floor(ratio));
++	if (fractional && !_widget->size().isEmpty()) {
++		const auto origin = _widget->mapTo(_widget->window(), QPoint());
++		const auto end = origin + QPoint(_widget->width(), _widget->height());
++		const auto pixels = end * ratio - origin * ratio;
++		size = QSize(pixels.x(), pixels.y());
++	}
++	if (_widget->fixedColorBufferSize() != size) {
++		_widget->setFixedColorBufferSize(size);
++	} else if (fractional && type == QEvent::Move) {
++		_widget->update();
++	}
++	return false;
++}
++
++} // namespace
++#endif
++
++std::unique_ptr<Ui::RpWidgetWrap> CreateGifVideoSurface(
++		QWidget *parent,
++		Fn<GifVideoScene()> scene,
++		Fn<void()> failed) {
++#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) \
++	&& !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
++	if (!Ui::GL::WidgetsRhiSupported() || !Ui::GL::WindowUsesRhi(parent)) {
++		return nullptr;
++	}
++	auto result = Ui::GL::CreateSurfaceRhi(
++		parent,
++		std::make_unique<Renderer>(std::move(scene), failed));
++	const auto widget = static_cast<QRhiWidget*>(result->rpWidget());
++	widget->setAttribute(Qt::WA_TransparentForMouseEvents);
++	widget->setFocusPolicy(Qt::NoFocus);
++	Ui::CreateChild<PixelSizeTracker>(widget);
++	QObject::connect(
++		widget,
++		&QRhiWidget::renderFailed,
++		parent,
++		std::move(failed));
++	return result;
++#else
++	return nullptr;
++#endif
++}
++
++} // namespace ChatHelpers
+diff --git a/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp
+@@ -12,0 +13,1 @@
++#include "chat_helpers/gifs_list_widget_video.h"
+@@ -28,1 +28,0 @@
+-#include "layout/layout_position.h"
+@@ -107,1 +107,1 @@
+-, _updateInlineItems([=] { updateInlineItems(); })
++, _updateInlineItems([=] { scheduleRepaint(); })
+@@ -153,0 +154,1 @@
++		updateVideoSurface();
+@@ -260,0 +262,1 @@
++	updateVideoSurface();
+@@ -276,1 +278,2 @@
+-	return _mosaic.countDesiredHeight(newWidth);
++	_contentHeight = _mosaic.countDesiredHeight(newWidth);
++	return _contentHeight;
+@@ -362,0 +366,15 @@
++	if (_video) {
++		if (_video->paused() != paused()) {
++			_video->widget()->update();
++		}
++		if (e->rect().bottom() >= _contentHeight) {
++			auto p = QPainter(this);
++			p.fillRect(
++				0,
++				_contentHeight,
++				width(),
++				height() - _contentHeight,
++				st().bg);
++		}
++		return;
++	}
+@@ -364,2 +382,2 @@
+-	auto clip = e->rect();
+-	p.fillRect(clip, st().bg);
++	paintContents(p, e->rect());
++}
+@@ -366,0 +385,1 @@
++void GifsListWidget::paintContents(QPainter &p, QRect clip) {
+@@ -387,0 +407,7 @@
++	const auto videoLayer = _video
++		&& qFuzzyCompare(
++			p.deviceTransform().m11(),
++			p.device()->devicePixelRatioF());
++	if (!videoLayer) {
++		p.fillRect(clip, st().bg);
++	}
+@@ -399,0 +426,1 @@
++	context.videoLayer = videoLayer;
+@@ -674,7 +700,0 @@
+-void GifsListWidget::processPanelHideFinished() {
+-	clearHeavyData();
+-	if (_footer) {
+-		_footer->clearHeavyData();
+-	}
+-}
+-
+@@ -681,0 +702,1 @@
++	_video.reset();
+@@ -727,0 +749,1 @@
++	_video.reset();
+@@ -862,0 +885,1 @@
++		_video.reset();
+@@ -893,1 +916,1 @@
+-	auto position = layout->position();
++	const auto position = layout->position();
+@@ -897,9 +920,3 @@
+-
+-	const auto &[row, column] = Layout::IndexToPosition(position);
+-	auto top = 0;
+-	for (auto i = 0; i != row; ++i) {
+-		top += _mosaic.rowHeightAt(i);
+-	}
+-
+-	return (top < getVisibleBottom())
+-		&& (top + _mosaic.itemAt(row, column)->height() > getVisibleTop());
++	const auto rect = _mosaic.findRect(position);
++	return (rect.top() < getVisibleBottom())
++		&& (rect.bottom() >= getVisibleTop());
+@@ -1122,1 +1139,3 @@
+-	const auto now = crl::now();
++	_repaintAll = true;
++	scheduleRepaint();
++}
+@@ -1124,3 +1143,5 @@
+-	const auto delay = std::max(
+-		_lastScrolledAt + kMinAfterScrollDelay - now,
+-		_lastUpdatedAt + kMinRepaintDelay - now);
++void GifsListWidget::scheduleRepaint() {
++	const auto now = crl::now();
++	const auto next = _lastUpdatedAt + kMinRepaintDelay;
++	const auto afterScroll = _lastScrolledAt + kMinAfterScrollDelay;
++	const auto delay = std::max(afterScroll, next) - now;
+@@ -1128,1 +1149,6 @@
+-		repaintItems(now);
++		if (_video && !_repaintAll) {
++			_lastUpdatedAt = (now - next < kMinRepaintDelay) ? next : now;
++			_video->widget()->update();
++		} else {
++			repaintItems(now);
++		}
+@@ -1131,1 +1157,3 @@
+-		_updateInlineItems.callOnce(std::max(delay, kMinRepaintDelay));
++		_updateInlineItems.callOnce(_video
++			? delay
++			: std::max(delay, kMinRepaintDelay));
+@@ -1136,0 +1165,2 @@
++	_repaintAll = false;
++	updateVideoSurface();
+
+diff --git a/Telegram/SourceFiles/chat_helpers/gifs_list_widget_video.cpp b/Telegram/SourceFiles/chat_helpers/gifs_list_widget_video.cpp
+@@ -0,0 +1,137 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "chat_helpers/gifs_list_widget_video.h"
++
++#include "chat_helpers/gifs_list_video.h"
++#include "inline_bots/inline_bot_layout_internal.h"
++#include "ui/gl/gl_surface.h"
++#include "ui/style/style_core_scale.h"
++#include "ui/rp_widget.h"
++
++#include "styles/style_chat_helpers.h"
++
++#include <QtGui/QPainter>
++
++namespace ChatHelpers {
++
++bool GifsListWidget::inlineVideoEnabled() {
++	return !_videoFailed
++		&& _mosaic.rowsCount() > 1
++		&& Ui::GL::WidgetsRhiSupported()
++		&& Ui::GL::WindowUsesRhi(this);
++}
++
++void GifsListWidget::inlineVideoFrame(
++		const LayoutItem *item,
++		bool repaint) {
++	if (!_video) {
++		if (!inlineItemVisible(item)) {
++			return;
++		}
++		updateVideoSurface(true);
++	}
++	if (repaint || !_video) {
++		updateInlineItems();
++	} else {
++		scheduleRepaint();
++	}
++}
++
++void GifsListWidget::updateVideoSurface(bool create) {
++	if ((!create && !_video) || _videoFailed || !isVisible()) {
++		return;
++	}
++	const auto top = getVisibleTop();
++	const auto bottom = std::min(getVisibleBottom(), _contentHeight);
++	const auto area = QRect(0, top, width(), std::max(bottom - top, 0));
++	if (_video) {
++		_video->widget()->setGeometry(area);
++		_video->widget()->update();
++	} else if (create && !area.isEmpty()) {
++		_video = std::make_unique<Video>(this);
++		if (const auto widget = _video->widget()) {
++			widget->setGeometry(area);
++			widget->show();
++		} else {
++			_video.reset();
++		}
++	}
++}
++
++GifsListWidget::Video::Video(not_null<GifsListWidget*> owner)
++: _owner(owner) {
++	const auto failed = [=] {
++		if (owner->_videoFailed) {
++			return;
++		}
++		owner->_videoFailed = true;
++		crl::on_main(owner.get(), [=] {
++			owner->clearHeavyData();
++			owner->update();
++		});
++	};
++	_surface = CreateGifVideoSurface(owner, [=] { return scene(); }, failed);
++	if (!_surface) {
++		failed();
++		return;
++	}
++	const auto surface = widget();
++	surface->lower();
++	const auto overlay = Ui::CreateChild<Ui::RpWidget>(surface);
++	owner->shownValue(
++	) | rpl::on_next([=] {
++		owner->updateVideoSurface();
++	}, overlay->lifetime());
++	_surface->sizeValue(
++	) | rpl::on_next([=](QSize size) {
++		overlay->resize(size);
++	}, overlay->lifetime());
++	overlay->paintRequest(
++	) | rpl::on_next([=](QRect clip) {
++		auto p = QPainter(overlay);
++		p.translate(-surface->pos());
++		owner->paintContents(p, clip.translated(surface->pos()));
++	}, overlay->lifetime());
++	overlay->show();
++}
++
++QWidget *GifsListWidget::Video::widget() const {
++	return _surface ? _surface->rpWidget() : nullptr;
++}
++
++GifVideoScene GifsListWidget::Video::scene() {
++	using Gif = InlineBots::Layout::internal::Gif;
++	const auto area = widget()->geometry();
++	_paused = _owner->paused();
++	const auto now = _paused ? 0 : crl::now();
++	auto result = GifVideoScene{
++		_owner->devicePixelRatioF(),
++		qreal(style::DevicePixelRatio()),
++		_owner->st().bg->c,
++		st::imageBg->c,
++		widget()->mapTo(_owner->window(), QPoint()),
++		st::imageBgTransparent->c,
++	};
++	auto paint = [&](not_null<LayoutItem*> item, QPoint point) {
++		const auto gif = dynamic_cast<Gif*>(item.get());
++		auto scaled = QSize();
++		if (auto data = gif ? gif->takeVideoFrame(now, scaled) : nullptr) {
++			const auto size = QSize(item->width(), st::inlineMediaHeight);
++			result.frames.push_back({
++				QRect(point - area.topLeft(), size),
++				scaled,
++				std::move(data),
++				item->position(),
++			});
++		}
++	};
++	_owner->_mosaic.paint(std::move(paint), area);
++	return result;
++}
++
++} // namespace ChatHelpers
+diff --git a/Telegram/SourceFiles/chat_helpers/gifs_list_widget_video.h b/Telegram/SourceFiles/chat_helpers/gifs_list_widget_video.h
+@@ -0,0 +1,34 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "chat_helpers/gifs_list_widget.h"
++
++namespace ChatHelpers {
++
++struct GifVideoScene;
++
++class GifsListWidget::Video final {
++public:
++	explicit Video(not_null<GifsListWidget*> owner);
++
++	[[nodiscard]] QWidget *widget() const;
++	[[nodiscard]] bool paused() const {
++		return _paused;
++	}
++
++private:
++	[[nodiscard]] GifVideoScene scene();
++
++	const not_null<GifsListWidget*> _owner;
++	bool _paused = false;
++	std::unique_ptr<Ui::RpWidgetWrap> _surface;
++
++};
++
++} // namespace ChatHelpers
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_voice_record_bar.cpp b/Telegram/SourceFiles/history/view/controls/history_view_voice_record_bar.cpp
+@@ -25,0 +26,1 @@
++#include "history/view/controls/history_view_voice_draft.h"
+@@ -761,1 +762,4 @@
+-		Fn<void(VoiceLiveText::Trim, bool)> trimChanged);
++		Fn<void(VoiceLiveText::Trim, bool)> trimChanged,
++		Storage::VoiceDraftOptions options = {});
++
++	[[nodiscard]] Storage::VoiceDraftOptions draftOptions() const;
+@@ -809,1 +813,2 @@
+-		const QRect &trimRect) const;
++		const QRect &trimRect,
++		TrimBoundaries bounds) const;
+@@ -890,1 +895,2 @@
+-	Fn<void(VoiceLiveText::Trim, bool)> trimChanged)
++	Fn<void(VoiceLiveText::Trim, bool)> trimChanged,
++	Storage::VoiceDraftOptions options)
+@@ -907,2 +912,0 @@
+-, _duration(FormatTrimDuration(_data->duration))
+-, _durationWidth(_durationFont->width(_duration))
+@@ -915,0 +920,2 @@
++, _trimLeftProgress(options.left)
++, _trimRightProgress(options.right)
+@@ -917,0 +924,1 @@
++	updateDurationText();
+@@ -920,0 +928,4 @@
++Storage::VoiceDraftOptions ListenWrap::draftOptions() const {
++	return { .left = _trimLeftProgress, .right = _trimRightProgress };
++}
++
+@@ -1001,1 +1012,3 @@
+-			: computeTrimGeometry(bgCenterRect);
++			: computeTrimGeometry(
++				bgCenterRect,
++				{ _trimLeftProgress, _trimRightProgress });
+@@ -1677,1 +1690,2 @@
+-		const QRect &trimRect) const {
++		const QRect &trimRect,
++		TrimBoundaries bounds) const {
+@@ -1697,5 +1711,2 @@
+-	const auto leftProgress = std::clamp(_trimLeftProgress, 0., 1.);
+-	const auto rightProgress = std::clamp(
+-		_trimRightProgress,
+-		leftProgress,
+-		1.);
++	const auto leftProgress = std::clamp(bounds.left, 0., 1.);
++	const auto rightProgress = std::clamp(bounds.right, leftProgress, 1.);
+@@ -1832,13 +1843,9 @@
+-	const auto minDelta = minimumTrimProgress();
+-	if ((_trimRightProgress - _trimLeftProgress) < minDelta) {
+-		const auto center = (_trimLeftProgress + _trimRightProgress) / 2.;
+-		const auto half = minDelta / 2.;
+-		auto left = center - half;
+-		auto right = center + half;
+-		if (left < 0.) {
+-			right = std::min(1., right - left);
+-			left = 0.;
+-		}
+-		if (right > 1.) {
+-			left = std::max(0., left - (right - 1.));
+-			right = 1.;
++	auto bounds = TrimBoundaries{ _trimLeftProgress, _trimRightProgress };
++	const auto minimum = minimumTrimProgress();
++	if ((bounds.right - bounds.left) < minimum) {
++		const auto left = (bounds.left + bounds.right - minimum) / 2.;
++		bounds.left = std::clamp(left, 0., 1. - minimum);
++		bounds.right = bounds.left + minimum;
++		if (_video) {
++			_trimLeftProgress = bounds.left;
++			_trimRightProgress = bounds.right;
+@@ -1846,2 +1852,0 @@
+-		_trimLeftProgress = left;
+-		_trimRightProgress = right;
+@@ -1849,1 +1854,3 @@
+-	const auto geometry = computeTrimGeometry(_waveformBgFinalCenterRect);
++	const auto geometry = computeTrimGeometry(
++		_waveformBgFinalCenterRect,
++		bounds);
+@@ -2109,0 +2117,1 @@
++	void setProgress(float64 progress);
+@@ -2129,1 +2136,0 @@
+-	void setProgress(float64 progress);
+@@ -2541,1 +2548,1 @@
+-	if (isActive()) {
++	if (isActive() && !detachVoiceDraft()) {
+@@ -2741,0 +2749,5 @@
++			const auto capture = ::Media::Capture::instance();
++			if (_restored && (!capture->available() || capture->started())) {
++				_errors.fire_copy(Error::AudioInit);
++				return;
++			}
+@@ -2792,0 +2805,4 @@
++		if (_restored) {
++			pauseCallback(1.);
++			return;
++		}
+@@ -2807,0 +2824,1 @@
++				_ttlButton->addClickHandler([=] { saveVoiceDraft(); });
+@@ -2879,0 +2897,1 @@
++			discardVoiceDraft();
+@@ -2889,0 +2908,1 @@
++		discardVoiceDraft();
+@@ -2899,0 +2919,1 @@
++	_restored = false;
+@@ -2918,0 +2939,1 @@
++		saveVoiceDraft(true);
+@@ -2984,0 +3006,1 @@
++		Fn<Data::DraftKey()> draftKey,
+@@ -2987,0 +3010,1 @@
++	_draftKey = std::move(draftKey);
+@@ -3015,0 +3039,3 @@
++	if (_draft && isHidden()) {
++		return true;
++	}
+@@ -3092,1 +3118,1 @@
+-	if (isRecording() || _showAnimation.animating()) {
++	if (isActive() || _showAnimation.animating()) {
+@@ -3124,1 +3150,4 @@
+-		_resumeTailLost = false;
++		_draft = (!_recordingVideo && _textOnlyRefusal.isEmpty())
++			? createVoiceDraft(false)
++			: nullptr;
++		_resume.tailLost = false;
+@@ -3153,0 +3183,2 @@
++			} else if (base::take(_restored)) {
++				resumeVoiceDraft();
+@@ -3155,2 +3186,2 @@
+-				const auto merged = !_resumePrefixData.content.isEmpty()
+-					&& (_data.duration != _resumePrefixData.duration);
++				const auto merged = !_resume.prefix.content.isEmpty()
++					&& (_data.duration != _resume.prefix.duration);
+@@ -3162,1 +3193,1 @@
+-						: (_resumePrefixData.duration - _resumeRawDuration);
++						: (_resume.prefix.duration - _resume.rawDuration);
+@@ -3169,1 +3200,1 @@
+-						_resumePrefixWaveforms = {
++						_resume.waveforms = {
+@@ -3173,2 +3204,2 @@
+-						_resumePrefixWaveforms.push_back(
+-							base::take(_resumeTailWaveform));
++						_resume.waveforms.push_back(
++							base::take(_resume.tailWaveform));
+@@ -3444,0 +3476,3 @@
++	_afterPause = nullptr;
++	_voicePauseRequested = false;
++	_draft = nullptr;
+@@ -3482,0 +3517,1 @@
++		_draft = nullptr;
+@@ -3485,1 +3520,1 @@
+-	const auto active = isActive();
++	const auto active = isActive() && !_restored && !detachVoiceDraft();
+@@ -3503,1 +3538,1 @@
+-	_resumePrefixData = {};
++	_resume.prefix = {};
+@@ -3506,3 +3541,3 @@
+-	_resumeRawDuration = 0;
+-	_resumePrefixWaveforms.clear();
+-	_resumeTailWaveform = {};
++	_resume.rawDuration = 0;
++	_resume.waveforms.clear();
++	_resume.tailWaveform = {};
+@@ -3518,4 +3553,4 @@
+-	_resumePrefixData = _data;
+-	_resumePrefixSamples = samplesFromDuration(_resumePrefixData.duration);
+-	_resumeRawDuration = _pausedRawDuration;
+-	_resumeRawSamples = samplesFromDuration(_resumeRawDuration);
++	_resume.prefix = _data;
++	_resumePrefixSamples = samplesFromDuration(_resume.prefix.duration);
++	_resume.rawDuration = _pausedRawDuration;
++	_resumeRawSamples = samplesFromDuration(_resume.rawDuration);
+@@ -3529,3 +3564,4 @@
+-Ui::RoundVideoResult VoiceRecordBar::mergeWithResumePrefix(
+-		Ui::RoundVideoResult data) {
+-	if (_recordingVideo || _resumePrefixData.content.isEmpty()) {
++Ui::RoundVideoResult VoiceRecordBar::Resume::merge(
++		::Media::Capture::Result &&raw) {
++	auto data = ToRoundVideoResult(std::move(raw));
++	if (prefix.content.isEmpty()) {
+@@ -3535,2 +3571,2 @@
+-		_resumeTailLost = true;
+-		return _resumePrefixData;
++		tailLost = true;
++		return prefix;
+@@ -3538,5 +3574,2 @@
+-	const auto tail = (_resumeRawDuration > 0)
+-		? ::Media::TrimAudioToRange(
+-			data.content,
+-			_resumeRawDuration,
+-			data.duration)
++	const auto tail = (rawDuration > 0)
++		? ::Media::TrimAudioToRange(data.content, rawDuration, data.duration)
+@@ -3544,3 +3577,3 @@
+-	if ((_resumeRawDuration > 0) && tail.content.isEmpty()) {
+-		_resumeTailLost = true;
+-		return _resumePrefixData;
++	if ((rawDuration > 0) && tail.content.isEmpty()) {
++		tailLost = true;
++		return prefix;
+@@ -3549,2 +3582,2 @@
+-		_resumePrefixData.content,
+-		(_resumeRawDuration > 0) ? tail.content : data.content);
++		prefix.content,
++		(rawDuration > 0) ? tail.content : data.content);
+@@ -3552,2 +3585,2 @@
+-		_resumeTailLost = true;
+-		return _resumePrefixData;
++		tailLost = true;
++		return prefix;
+@@ -3555,1 +3588,1 @@
+-	const auto tailDuration = (_resumeRawDuration > 0)
++	const auto tailDuration = (rawDuration > 0)
+@@ -3560,3 +3593,3 @@
+-		: (_resumePrefixData.duration + tailDuration);
+-	_resumeTailWaveform = {
+-		(_resumeRawDuration > 0) ? tail.waveform : data.waveform,
++		: (prefix.duration + tailDuration);
++	tailWaveform = {
++		(rawDuration > 0) ? tail.waveform : data.waveform,
+@@ -3565,2 +3598,2 @@
+-	auto parts = _resumePrefixWaveforms;
+-	parts.push_back(_resumeTailWaveform);
++	auto parts = waveforms;
++	parts.push_back(tailWaveform);
+@@ -3575,1 +3608,1 @@
+-		.videoSource = _resumePrefixData.videoSource,
++		.videoSource = prefix.videoSource,
+@@ -3578,0 +3612,46 @@
++Storage::VoiceDraftOptions VoiceRecordBar::draftOptions() const {
++	auto options = _listen->draftOptions();
++	options.once = peekTTLState();
++	return options;
++}
++
++void VoiceRecordBar::showVoicePreview(Storage::VoiceDraftOptions options) {
++	if (_restored) {
++		_ttlButton = nullptr;
++		_fullRecord = (_recordingSamples >= kMaxSamples);
++		_lock->setRecordingVideo(false);
++		show();
++		_lockShowing = true;
++		_lock->setProgress(1.);
++		if (_ttlButton) {
++			_ttlButton->setDisabled(!options.once);
++		}
++		if (_fullRecord) {
++			_lockShowing = false;
++		}
++	}
++	_listen = std::make_unique<ListenWrap>(
++		this,
++		_st,
++		_send,
++		&_show->session(),
++		&_data,
++		true,
++		false,
++		_cancelFont,
++		[=](VoiceLiveText::Trim trim, bool dragging) {
++			if (_liveText) {
++				_liveText->setTrim(trim, dragging);
++			}
++			if (!dragging) {
++				saveVoiceDraft();
++			}
++		},
++		options);
++	_paused = true;
++	if (_liveText) {
++		_liveText->pause();
++	}
++	_listenChanges.fire({});
++}
++
+@@ -3582,0 +3662,4 @@
++		if (_restored) {
++			crl::on_main(this, [=] { _cancelRequests.fire({}); });
++			return;
++		}
+@@ -3637,0 +3721,5 @@
++			if (_voicePauseRequested) {
++				return;
++			}
++			_voicePauseRequested = true;
++			const auto recording = _deleted;
+@@ -3639,3 +3727,2 @@
+-			instance()->pause(true, crl::guard(&_resultGuard, [=](
+-					Result &&data) {
+-				if (isHidden()) {
++			const auto done = [=](Result &&data) {
++				if (isHidden() || recording != _deleted || *recording) {
+@@ -3643,0 +3731,1 @@
++				_voicePauseRequested = false;
+@@ -3645,2 +3733,1 @@
+-				auto combined = mergeWithResumePrefix(
+-					ToRoundVideoResult(std::move(data)));
++				auto combined = _resume.merge(std::move(data));
+@@ -3649,1 +3736,6 @@
+-					stop(false);
++					if (auto callback = base::take(_afterPause)) {
++						dismiss();
++						crl::on_main(this, std::move(callback));
++					} else {
++						stop(false);
++					}
+@@ -3656,1 +3747,0 @@
+-				_paused = true;
+@@ -3659,18 +3750,3 @@
+-				window()->raise();
+-				window()->activateWindow();
+-				_listen = std::make_unique<ListenWrap>(
+-					this,
+-					_st,
+-					_send,
+-					&_show->session(),
+-					&_data,
+-					true,
+-					_recordingVideo,
+-					_cancelFont,
+-					[=](VoiceLiveText::Trim trim, bool dragging) {
+-						if (_liveText) {
+-							_liveText->setTrim(trim, dragging);
+-						}
+-					});
+-				if (_liveText) {
+-					_liveText->pause();
++				if (!_afterPause) {
++					window()->raise();
++					window()->activateWindow();
+@@ -3678,2 +3754,4 @@
+-				_listenChanges.fire({});
+-			}));
++				showVoicePreview({});
++				saveVoiceDraft(true);
++			};
++			instance()->pause(true, crl::guard(&_resultGuard, done));
+@@ -3714,0 +3793,1 @@
++		const auto clear = _draft ? _draft->clearCallback() : nullptr;
+@@ -3720,2 +3799,1 @@
+-			auto combined = mergeWithResumePrefix(
+-				ToRoundVideoResult(std::move(data)));
++			auto combined = _resume.merge(std::move(data));
+@@ -3743,1 +3821,2 @@
+-				.transcription = ((resolve && !_resumeTailLost)
++				.clearVoiceDraft = clear,
++				.transcription = ((resolve && !_resume.tailLost)
+@@ -3857,1 +3936,1 @@
+-		const auto liveText = _resumeTailLost ? nullptr : _liveText.get();
++		const auto liveText = _resume.tailLost ? nullptr : _liveText.get();
+@@ -3865,0 +3945,1 @@
++			.clearVoiceDraft = _draft ? _draft->clearCallback() : nullptr,
+@@ -4106,0 +4187,1 @@
++			discardVoiceDraft();
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -380,0 +381,1 @@
++		.section = this,
+@@ -2574,0 +2576,3 @@
++	if (data.clearVoiceDraft) {
++		data.clearVoiceDraft();
++	}
+@@ -4291,8 +4295,2 @@
+-bool ChatWidget::preventsLock(Fn<void()> &&continueCallback) const {
+-	return _composeControls->preventsClose(std::move(continueCallback));
+-}
+-
+-bool ChatWidget::preventsClose(Fn<void()> &&continueCallback) const {
+-	if (preventsLock(base::duplicate(continueCallback))) {
+-		return true;
+-	} else if (!_newTopicDiscarded
++bool ChatWidget::confirmDiscard(Fn<void()> continueCallback) const {
++	if (!_newTopicDiscarded
+@@ -6869,1 +6867,3 @@
+-	} else if (!preventsClose(crl::guard(this, [=] { searchInTopic(); }))) {
++	} else if (!preventsClose(
++			crl::guard(this, [=] { searchInTopic(); }),
++			Window::SectionCloseReason::KeepSection)) {
+@@ -6979,1 +6979,1 @@
+-		if (!preventsClose(search)) {
++		if (!preventsClose(search, Window::SectionCloseReason::KeepSection)) {
+
+diff --git a/Telegram/SourceFiles/mainwidget.cpp b/Telegram/SourceFiles/mainwidget.cpp
+@@ -2478,2 +2478,5 @@
+-bool MainWidget::preventsCloseSection(Fn<void()> callback) const {
+-	if (Core::App().passcodeLocked()) {
++bool MainWidget::preventsCloseSection(
++		Fn<void()> callback,
++		Window::SectionCloseReason reason) const {
++	if (reason != Window::SectionCloseReason::Window
++		&& Core::App().passcodeLocked()) {
+@@ -2482,3 +2485,5 @@
+-	auto copy = callback;
+-	return (_mainSection && _mainSection->preventsClose(std::move(copy)))
+-		|| (_history && _history->preventsClose(std::move(callback)));
++	if (_mainSection
++		&& _mainSection->preventsClose(base::duplicate(callback), reason)) {
++		return true;
++	}
++	return _history && _history->preventsClose(std::move(callback), reason);
+@@ -2495,8 +2499,0 @@
+-bool MainWidget::preventsLock(Fn<void()> callback) const {
+-	const auto chat = dynamic_cast<HistoryView::ChatWidget*>(
+-		_mainSection.data());
+-	return chat
+-		? chat->preventsLock(std::move(callback))
+-		: preventsCloseSection(std::move(callback));
+-}
+-
+

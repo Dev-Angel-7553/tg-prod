@@ -1,0 +1,3172 @@
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -73,0 +74,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -392,0 +394,3 @@
++	if (qts > 0) {
++		session().secretChats().seedQts(qts);
++	}
+@@ -602,0 +607,3 @@
++		session().secretChats().applyDifference(
++			d.vnew_encrypted_messages().v,
++			s.vqts().v);
+@@ -620,0 +628,3 @@
++		session().secretChats().applyDifference(
++			d.vnew_encrypted_messages().v,
++			d.vstate().c_updates_state().vqts().v);
+@@ -813,0 +824,1 @@
++	const auto secretChatsQts = session().secretChats().qts();
+@@ -820,1 +831,1 @@
+-		MTP_int(_updatesQts),
++		MTP_int((secretChatsQts >= 0) ? secretChatsQts : _updatesQts),
+@@ -2473,0 +2485,2 @@
++		session().secretChats().handleUpdate(
++			update.c_updateNewEncryptedMessage());
+@@ -2476,0 +2490,2 @@
++		session().secretChats().handleUpdate(
++			update.c_updateEncryptedChatTyping());
+@@ -2479,0 +2495,2 @@
++		session().secretChats().handleUpdate(
++			update.c_updateEncryption());
+@@ -2482,0 +2500,2 @@
++		session().secretChats().handleUpdate(
++			update.c_updateEncryptedMessagesRead());
+
+diff --git a/Telegram/SourceFiles/data/data_peer.cpp b/Telegram/SourceFiles/data/data_peer.cpp
+@@ -32,0 +33,1 @@
++#include "data/data_secret_chat.h"
+@@ -435,0 +437,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->userpicCloudImage(view);
++	}
+@@ -468,0 +473,3 @@
++	} else if (const auto user = secretChatUser()) {
++		user->prepareUserpic(view, size, shape);
++		return;
+@@ -488,0 +496,4 @@
++	if (const auto user = secretChatUser()) {
++		user->loadUserpic();
++		return;
++	}
+@@ -492,0 +504,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->hasUserpic();
++	}
+@@ -496,0 +511,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->activeUserpicView();
++	}
+@@ -500,0 +518,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->createUserpicView();
++	}
+@@ -515,0 +536,2 @@
++	} else if (const auto user = secretChatUser()) {
++		return user->userpicUniqueKey(view);
+@@ -574,0 +597,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->userpicLocation();
++	}
+@@ -578,0 +604,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->userpicPhotoUnknown();
++	}
+@@ -582,0 +611,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->userpicPhotoId();
++	}
+@@ -586,0 +618,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->userpicHasVideo();
++	}
+@@ -590,0 +625,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->userpicOrigin();
++	}
+@@ -594,0 +632,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->userpicPhotoOrigin();
++	}
+@@ -694,1 +734,3 @@
+-	if (const auto user = asUser()) {
++	if (isSecretChat()) {
++		return false;
++	} else if (const auto user = asUser()) {
+@@ -787,1 +829,3 @@
+-	if (const auto user = asUser()) {
++	if (isSecretChat()) {
++		return false;
++	} else if (const auto user = asUser()) {
+@@ -1232,0 +1277,4 @@
++	if (const auto user = secretChatUser()) {
++		user->updateFull();
++		return;
++	}
+@@ -1239,0 +1288,4 @@
++	if (const auto user = secretChatUser()) {
++		user->updateFullForced();
++		return;
++	}
+@@ -1346,0 +1399,26 @@
++SecretChatData *PeerData::asSecretChat() {
++	return isSecretChat() ? static_cast<SecretChatData*>(this) : nullptr;
++}
++
++const SecretChatData *PeerData::asSecretChat() const {
++	return isSecretChat()
++		? static_cast<const SecretChatData*>(this)
++		: nullptr;
++}
++
++UserData *PeerData::secretChatUser() const {
++	const auto secretChat = asSecretChat();
++	return secretChat ? secretChat->user() : nullptr;
++}
++
++UserData *PeerData::asOneOnOne() {
++	if (const auto user = secretChatUser()) {
++		return user;
++	}
++	return asUser();
++}
++
++const UserData *PeerData::asOneOnOne() const {
++	return const_cast<PeerData*>(this)->asOneOnOne();
++}
++
+@@ -1381,0 +1460,2 @@
++	} else if (const auto user = secretChatUser()) {
++		return user;
+@@ -1417,0 +1498,2 @@
++	} else if (const auto user = secretChatUser()) {
++		return user->topBarNameText();
+@@ -1422,0 +1505,3 @@
++	if (const auto user = secretChatUser()) {
++		return user->nameVersion();
++	}
+@@ -1430,0 +1516,2 @@
++	} else if (const auto user = secretChatUser()) {
++		return user->name();
+@@ -1441,0 +1529,2 @@
++	} else if (const auto user = secretChatUser()) {
++		return user->shortName();
+@@ -1974,1 +2063,3 @@
+-	if (const auto user = asUser()) {
++	if (isSecretChat()) {
++		return false;
++	} else if (const auto user = asUser()) {
+
+diff --git a/Telegram/SourceFiles/data/data_peer.h b/Telegram/SourceFiles/data/data_peer.h
+@@ -22,0 +23,1 @@
++class SecretChatData;
+@@ -274,0 +276,6 @@
++	[[nodiscard]] bool isSecretChat() const {
++		return peerIsSecretChat(id);
++	}
++	[[nodiscard]] bool isOneOnOne() const {
++		return isUser() || isSecretChat();
++	}
+@@ -361,0 +369,7 @@
++	[[nodiscard]] SecretChatData *asSecretChat();
++	[[nodiscard]] const SecretChatData *asSecretChat() const;
++
++	[[nodiscard]] UserData *secretChatUser() const;
++
++	[[nodiscard]] UserData *asOneOnOne();
++	[[nodiscard]] const UserData *asOneOnOne() const;
+
+diff --git a/Telegram/SourceFiles/data/data_peer_id.h b/Telegram/SourceFiles/data/data_peer_id.h
+@@ -99,0 +100,1 @@
++using SecretChatId = ChatIdType<3>;
+@@ -101,0 +103,2 @@
++inline constexpr auto kSecretChatIdSignFlag = BareId(1) << 47;
++
+@@ -189,0 +193,4 @@
++[[nodiscard]] inline constexpr bool peerIsSecretChat(PeerId id) noexcept {
++	return id.is<SecretChatId>();
++}
++
+@@ -202,0 +210,5 @@
++[[nodiscard]] inline constexpr PeerId peerFromSecretChat(
++		SecretChatId secretChatId) noexcept {
++	return secretChatId;
++}
++
+@@ -227,0 +240,20 @@
++[[nodiscard]] inline constexpr SecretChatId peerToSecretChat(
++		PeerId id) noexcept {
++	return id.to<SecretChatId>();
++}
++
++[[nodiscard]] inline constexpr SecretChatId secretChatIdFromRawId(
++		int32 rawId) noexcept {
++	const auto wide = int64(rawId);
++	return (wide < 0)
++		? SecretChatId(BareId(-wide) | kSecretChatIdSignFlag)
++		: SecretChatId(BareId(wide));
++}
++
++[[nodiscard]] inline constexpr int32 rawIdFromSecretChatId(
++		SecretChatId id) noexcept {
++	return (id.bare & kSecretChatIdSignFlag)
++		? int32(-int64(id.bare & (kSecretChatIdSignFlag - 1)))
++		: int32(id.bare);
++}
++
+
+diff --git a/Telegram/SourceFiles/data/data_secret_chat.cpp b/Telegram/SourceFiles/data/data_secret_chat.cpp
+@@ -0,0 +1,74 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "data/data_secret_chat.h"
++
++#include "data/data_changes.h"
++#include "data/data_user.h"
++#include "main/main_session.h"
++
++SecretChatData::SecretChatData(not_null<Data::Session*> owner, PeerId id)
++: PeerData(owner, id) {
++	Expects(peerIsSecretChat(id));
++}
++
++void SecretChatData::setUser(not_null<UserData*> user) {
++	Expects(_user == nullptr || _user == user);
++
++	if (_user == user) {
++		return;
++	}
++	_user = user;
++	changeColorIndex(user->colorIndex());
++
++	setLoadedStatus(LoadedStatus::Full);
++}
++
++void SecretChatData::setOut(bool out) {
++	if (out) {
++		_flags.add(Flag::Out);
++	} else {
++		_flags.remove(Flag::Out);
++	}
++}
++
++void SecretChatData::setState(SecretChatState state) {
++	const auto all = Flag::Pending | Flag::Ready | Flag::Closed;
++	const auto value = (state == SecretChatState::Pending)
++		? Flag::Pending
++		: (state == SecretChatState::Ready)
++		? Flag::Ready
++		: Flag::Closed;
++	if ((flags() & all) == value) {
++		return;
++	}
++	_flags.set((flags() & ~all) | value);
++
++	session().changes().peerUpdated(this, Data::PeerUpdate::Flag::Rights);
++}
++
++SecretChatState SecretChatData::state() const {
++	const auto current = flags();
++	if (current & Flag::Pending) {
++		return SecretChatState::Pending;
++	} else if (current & Flag::Ready) {
++		return SecretChatState::Ready;
++	} else if (current & Flag::Closed) {
++		return SecretChatState::Closed;
++	}
++	Unexpected("State flags in SecretChatData::state.");
++}
++
++void SecretChatData::setKeyHash(const QByteArray &keyHash) {
++	Expects(keyHash.isEmpty() || keyHash.size() == 36);
++
++	_keyHash = keyHash;
++}
++
++void SecretChatData::setLayer(int layer) {
++	_layer = layer;
++}
+diff --git a/Telegram/SourceFiles/data/data_secret_chat.h b/Telegram/SourceFiles/data/data_secret_chat.h
+@@ -0,0 +1,83 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "data/data_peer.h"
++
++enum class SecretChatDataFlag {
++	Out = (1 << 0),
++	Pending = (1 << 1),
++	Ready = (1 << 2),
++	Closed = (1 << 3),
++};
++inline constexpr bool is_flag_type(SecretChatDataFlag) { return true; };
++using SecretChatDataFlags = base::flags<SecretChatDataFlag>;
++
++enum class SecretChatState : uchar {
++	Pending,
++	Ready,
++	Closed,
++};
++
++class SecretChatData final : public PeerData {
++public:
++	using Flag = SecretChatDataFlag;
++	using Flags = Data::Flags<SecretChatDataFlags>;
++
++	SecretChatData(not_null<Data::Session*> owner, PeerId id);
++
++	[[nodiscard]] SecretChatId secretChatId() const {
++		return peerToSecretChat(id);
++	}
++	[[nodiscard]] int32 rawId() const {
++		return rawIdFromSecretChatId(secretChatId());
++	}
++
++	void setUser(not_null<UserData*> user);
++	[[nodiscard]] UserData *user() const {
++		return _user;
++	}
++	[[nodiscard]] bool valid() const {
++		return _user != nullptr;
++	}
++
++	[[nodiscard]] auto flags() const {
++		return _flags.current();
++	}
++	[[nodiscard]] auto flagsValue() const {
++		return _flags.value();
++	}
++
++	void setOut(bool out);
++	[[nodiscard]] bool out() const {
++		return flags() & Flag::Out;
++	}
++
++	void setState(SecretChatState state);
++	[[nodiscard]] SecretChatState state() const;
++
++	void setKeyHash(const QByteArray &keyHash);
++	[[nodiscard]] QByteArray keyHash() const {
++		return _keyHash.current();
++	}
++	[[nodiscard]] rpl::producer<QByteArray> keyHashValue() const {
++		return _keyHash.value();
++	}
++
++	void setLayer(int layer);
++	[[nodiscard]] int layer() const {
++		return _layer;
++	}
++
++private:
++	UserData *_user = nullptr;
++	Flags _flags;
++	rpl::variable<QByteArray> _keyHash;
++	int _layer = 0;
++
++};
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+@@ -60,0 +61,1 @@
++#include "data/data_secret_chat.h"
+@@ -690,0 +692,2 @@
++		} else if (peerIsSecretChat(id)) {
++			return std::make_unique<SecretChatData>(this, id);
+@@ -708,0 +712,4 @@
++not_null<SecretChatData*> Session::secretChat(SecretChatId id) {
++	return peer(peerFromSecretChat(id))->asSecretChat();
++}
++
+
+diff --git a/Telegram/SourceFiles/data/data_session.h b/Telegram/SourceFiles/data/data_session.h
+@@ -21,0 +22,1 @@
++class SecretChatData;
+@@ -279,0 +281,1 @@
++	[[nodiscard]] not_null<SecretChatData*> secretChat(SecretChatId id);
+@@ -282,0 +285,2 @@
++	[[nodiscard]] auto secretChat(PeerId id)
++		-> not_null<SecretChatData*> = delete;
+
+diff --git a/Telegram/SourceFiles/info/info_layer_widget.cpp b/Telegram/SourceFiles/info/info_layer_widget.cpp
+@@ -12,0 +13,2 @@
++#include "info/info_settings_transition.h"
++#include "info/info_wide_settings.h"
+@@ -16,0 +19,1 @@
++#include "ui/painter.h"
+@@ -95,3 +98,1 @@
+-	}) | rpl::on_next([this] {
+-		resizeToWidth(width());
+-	}, lifetime());
++	}) | rpl::on_next([this] { resizeToWidth(width()); }, _heightLifetime);
+@@ -109,1 +110,1 @@
+-	}, lifetime());
++	}, _heightLifetime);
+@@ -134,1 +135,1 @@
+-	}, lifetime());
++	}, _heightLifetime);
+@@ -156,0 +158,3 @@
++	if (_wide) {
++		_wide->showFinished();
++	}
+@@ -165,2 +169,30 @@
+-	auto parentSize = parentWidget()->size();
+-	auto parentWidth = parentSize.width();
++	const auto parentSize = parentWidget()->size();
++	const auto parentWidth = parentSize.width();
++	const auto wide = WideSettings::Fits(parentWidth)
++		&& (_wide || WideSettings::Applies(_contentWrap));
++	if (wide != bool(_wide)) {
++		const auto animate = isVisible()
++			&& !anim::Disabled()
++			&& parentWidth >= MinimalSupportedWidth();
++		_transition = animate
++			? std::make_unique<SettingsTransition>(
++				this,
++				_contentWrap->geometry())
++			: nullptr;
++		const auto fromMenu = wide && WideSettings::MenuVisible(_contentWrap);
++		if (wide) {
++			_heightLifetime.destroy();
++			_heightAnimation.stop();
++			_desiredHeight = 0;
++			_wide = std::make_unique<WideSettings>(_contentWrap);
++		} else {
++			_wide->collapse();
++			_wide = nullptr;
++			setupHeightConsumers();
++		}
++		if (_transition) {
++			_transition->start(
++				wide ? fromMenu : WideSettings::MenuVisible(_contentWrap),
++				wide ? st::settingsSheetInset : 0);
++		}
++	}
+@@ -167,0 +200,1 @@
++		_transition = nullptr;
+@@ -202,1 +235,7 @@
+-		resizeToWidth(MaxVisibleSize(parentSize).width());
++		const auto target = _wide
++			? WideSettings::WidthFor(parentSize)
++			: MaxVisibleSize(parentSize).width();
++		if (_transition && !_transition->advance()) {
++			_transition = nullptr;
++		}
++		resizeToWidth(_transition ? _transition->widthFor(target) : target);
+@@ -241,5 +280,2 @@
+-	if (_contentWrap && _contentWrap->showInternal(memento, params)) {
+-		if (params.activation != anim::activation::background) {
+-			_controller->parentController()->hideLayer();
+-		}
+-		return true;
++	if (!_contentWrap) {
++		return false;
+@@ -247,1 +283,11 @@
+-	return false;
++	const auto menu = WideSettings::IsMenuRequest(memento);
++	if (menu && !_wide && !WideSettings::Applies(_contentWrap)) {
++		return false;
++	}
++	if (!(_wide && menu) && !_contentWrap->showInternal(memento, params)) {
++		return false;
++	}
++	if (params.activation != anim::activation::background) {
++		_controller->parentController()->hideLayer();
++	}
++	return true;
+@@ -254,0 +301,3 @@
++	if (_wide) {
++		return _wide->back();
++	}
+@@ -304,1 +353,4 @@
+-	const auto &parentSize = parentWidget()->size();
++	const auto parentSize = parentWidget()->size();
++	if (_wide) {
++		return _wide->layout(parentSize, newWidth, _transition.get());
++	}
+@@ -318,2 +370,6 @@
+-	const auto contentLeft = 0;
+-	const auto contentTop = 0;
++	const auto contentWidth = _transition
++		? MaxVisibleSize(parentSize).width()
++		: newWidth;
++	const auto position = _transition
++		? _transition->offset(newWidth, contentWidth)
++		: QPoint();
+@@ -321,2 +377,1 @@
+-	const auto contentWidth = newWidth;
+-	auto contentHeight = desiredHeight - contentTop - contentBottom;
++	auto contentHeight = desiredHeight - contentBottom;
+@@ -339,8 +394,15 @@
+-	_contentWrap->updateGeometry({
+-		contentLeft,
+-		contentTop,
+-		contentWidth,
+-		contentHeight,
+-	}, expanding, _contentTillBottom, additionalScroll, maxVisibleHeight);
+-
+-	return QRect(newLeft, newTop, newWidth, desiredHeight);
++	if (_transition) {
++		contentHeight = _transition->contentHeightFor(contentHeight);
++	}
++	_contentWrap->updateGeometry(
++		{ position, QSize(contentWidth, contentHeight) },
++		expanding,
++		_contentTillBottom,
++		additionalScroll,
++		maxVisibleHeight);
++
++	return QRect(
++		newLeft,
++		_transition ? _transition->topFor(newTop) : newTop,
++		newWidth,
++		_transition ? _transition->heightFor(desiredHeight) : desiredHeight);
+@@ -362,0 +425,4 @@
++	if (_wide) {
++		_wide->paint(p, rect());
++		return;
++	}
+@@ -365,0 +432,6 @@
++	if (_transition) {
++		const auto hq = PainterHighQualityEnabler(p);
++		p.setBrush(st::boxBg);
++		p.setPen(Qt::NoPen);
++		p.drawRoundedRect(rect(), radius, radius);
++	}
+
+diff --git a/Telegram/SourceFiles/info/info_wide_settings.cpp b/Telegram/SourceFiles/info/info_wide_settings.cpp
+@@ -0,0 +1,391 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "info/info_wide_settings.h"
++
++#include "data/data_user.h"
++#include "info/settings/info_settings_widget.h"
++#include "info/info_content_widget.h"
++#include "info/info_memento.h"
++#include "info/info_settings_transition.h"
++#include "info/info_top_bar.h"
++#include "main/main_session.h"
++#include "settings/sections/settings_credits.h"
++#include "settings/sections/settings_information.h"
++#include "settings/sections/settings_main.h"
++#include "settings/sections/settings_news.h"
++#include "settings/sections/settings_notifications.h"
++#include "settings/sections/settings_premium.h"
++#include "settings/settings_search.h"
++#include "ui/widgets/box_content_divider.h"
++#include "ui/wrap/padding_wrap.h"
++#include "ui/focus_persister.h"
++#include "ui/painter.h"
++#include "ui/round_rect.h"
++#include "ui/ui_utility.h"
++#include "window/window_session_controller.h"
++
++#include "styles/style_info.h"
++#include "styles/style_layers.h"
++#include "styles/style_window.h"
++
++namespace Info {
++namespace {
++
++using Way = Window::SectionShow::Way;
++constexpr auto kDividerTintOpacity = 0.6;
++
++[[nodiscard]] bool IsMenu(const Section &section) {
++	return (section.type() == Section::Type::Settings)
++		&& (section.settingsType() == ::Settings::MainId());
++}
++
++[[nodiscard]] bool IsSearch(const Section &section) {
++	return (section.type() == Section::Type::Settings)
++		&& (section.settingsType() == ::Settings::Search::Id());
++}
++
++[[nodiscard]] int Padding(QSize parent) {
++	return std::clamp(
++		parent.height() / 24,
++		st::infoLayerTopMinimal,
++		st::infoLayerTopMaximal);
++}
++
++} // namespace
++
++bool WideSettings::Fits(int width) {
++	const auto columns = st::settingsSidebarMinWidth
++		+ st::infoDesiredWidth
++		+ 2 * st::infoLayerTopMaximal;
++	return width >= std::max(
++		columns,
++		int(base::SafeRound(st::windowDefaultWidth * 1.5)));
++}
++
++::Settings::Type WideSettings::Root(not_null<WrapWidget*> content) {
++	const auto section = content->hasStackHistory()
++		? content->_historyStack.front().section->section()
++		: content->controller()->section();
++	return (section.type() == Section::Type::Settings)
++		? section.settingsType()
++		: nullptr;
++}
++
++bool WideSettings::Applies(not_null<WrapWidget*> content) {
++	const auto root = Root(content);
++	return root
++		&& root != ::Settings::PremiumId()
++		&& root != ::Settings::CreditsId()
++		&& root != ::Settings::CurrencyId()
++		&& root != ::Settings::NewsId();
++}
++
++const rpl::variable<::Settings::Type> *WideSettings::SelectionFor(
++		not_null<WrapWidget*> wrap) {
++	return wrap->_sidebarFor ? &wrap->_sidebarFor->_selection : nullptr;
++}
++
++bool WideSettings::MenuVisible(not_null<WrapWidget*> content) {
++	const auto section = content->controller()->section();
++	return IsMenu(section) || IsSearch(section);
++}
++
++WideSettings::WideSettings(not_null<WrapWidget*> content)
++: _content(content) {
++	auto &history = content->_historyStack;
++	auto &session = content->session();
++	auto search = std::shared_ptr<ContentMemento>();
++	if (IsSearch(content->controller()->section())) {
++		search = content->content()->createMemento();
++		if (!history.empty()) {
++			content->showBackFromStackInternal({ anim::type::instant });
++		} else {
++			auto root = Settings::Memento(
++				session.user(),
++				::Settings::MainId());
++			content->showNewContent(
++				&root,
++				{ Way::ClearStack, anim::type::instant });
++		}
++		if (content->isVisible()) {
++			content->showFast();
++		}
++	}
++	auto menu = std::shared_ptr<ContentMemento>();
++	if (IsMenu(content->controller()->section())) {
++		menu = content->content()->createMemento();
++		auto page = Settings::Memento(
++			session.user(),
++			(session.supportMode()
++				? ::Settings::NotificationsId()
++				: ::Settings::InformationId()));
++		content->showNewContent(
++			&page,
++			{ Way::ClearStack, anim::type::instant });
++		_defaultPage = content->content().get();
++		if (content->isVisible()) {
++			content->showFast();
++		}
++	} else if (!history.empty()
++			&& IsMenu(history.front().section->section())) {
++		menu = std::move(history.front().section);
++		history.erase(history.begin());
++		if (history.empty()) {
++			refreshTop();
++		}
++	} else {
++		menu = std::make_shared<Settings::Memento>(
++			session.user(),
++			::Settings::MainId());
++	}
++	_selection = rpl::single(rpl::empty) | rpl::then(
++		content->contentChanged()
++	) | rpl::map([=] {
++		refreshDividers();
++		const auto self = content->session().user();
++		const auto profile = (content->controller()->storiesPeer() == self)
++			|| ranges::any_of(content->_historyStack, [=](const auto &item) {
++				return item.section->storiesPeer() == self;
++			});
++		return profile ? ::Settings::InformationId() : Root(content);
++	});
++	auto stack = std::vector{ std::move(menu) };
++	if (search) {
++		stack.push_back(std::move(search));
++	}
++	auto memento = Memento(std::move(stack));
++	_sidebar = std::make_unique<WrapWidget>(
++		content->parentWidget(),
++		content->controller()->parentController(),
++		Wrap::Layer,
++		&memento,
++		this);
++	content->_settingsSidebar = _sidebar.get();
++	if (content->isVisible()) {
++		showFinished();
++	}
++}
++
++WideSettings::~WideSettings() = default;
++
++void WideSettings::showFinished() {
++	Ui::FocusPersister persister(_content);
++	_sidebar->showFast();
++}
++
++float64 WideSettings::ProfileTintOpacity(QWidget *parent) {
++	const auto wrap = parent
++		? dynamic_cast<WrapWidget*>(parent->parentWidget())
++		: nullptr;
++	return (wrap && wrap->_settingsSidebar) ? kDividerTintOpacity : 0.;
++}
++
++void WideSettings::refreshDividers() {
++	_dividerTints.clear();
++	const auto page = _content->content().get();
++	for (const auto child : page->findChildren<QWidget*>()) {
++		const auto divider = dynamic_cast<Ui::RpWidget*>(child);
++		if (!divider) {
++			continue;
++		}
++		if (const auto box = dynamic_cast<Ui::BoxContentDivider*>(divider)) {
++			if (box->color() != st::boxDividerBg) {
++				continue;
++			}
++		} else if (!dynamic_cast<Ui::PaddingWrap<>*>(divider->parentWidget())
++			|| divider->accessibilityRole() != QAccessible::Role::Separator) {
++			continue;
++		}
++		const auto tint = Ui::CreateChild<Ui::RpWidget>(divider);
++		_dividerTints.emplace_back(tint);
++		tint->setAttribute(Qt::WA_TransparentForMouseEvents);
++		divider->sizeValue() | rpl::on_next([=](QSize size) {
++			tint->resize(size);
++		}, tint->lifetime());
++		tint->paintOn([=](QPainter &p) {
++			p.setOpacity(kDividerTintOpacity);
++			p.fillRect(tint->rect(), st::boxBg);
++		});
++		tint->show();
++	}
++}
++
++void WideSettings::refreshTop() {
++	const auto custom = !_content->_topBar;
++	if (custom) {
++		_content->refreshContent(_content->content());
++	} else {
++		_content->setupTop();
++		_content->finishShowContent();
++	}
++	if (_content->isVisible() && (custom || _content->animatingShow())) {
++		_content->showFast();
++	}
++}
++
++void WideSettings::collapse() {
++	const auto search = searching()
++		? _sidebar->content()->createMemento()
++		: nullptr;
++	auto menu = search
++		? std::move(_sidebar->_historyStack.front().section)
++		: _sidebar->content()->createMemento();
++	if (_defaultPage) {
++		_content->showNewContent(
++			menu.get(),
++			{ Way::ClearStack, anim::type::instant });
++		if (_content->isVisible()) {
++			_content->showFast();
++		}
++	} else {
++		auto &history = _content->_historyStack;
++		history.insert(
++			history.begin(),
++			WrapWidget::StackItem{ std::move(menu) });
++		if (history.size() == 1) {
++			refreshTop();
++		}
++	}
++	if (search) {
++		_content->showNewContent(search.get(), { anim::type::instant });
++		_content->showFast();
++	}
++}
++
++bool WideSettings::searching() const {
++	return IsSearch(_sidebar->controller()->section());
++}
++
++bool WideSettings::IsMenuRequest(not_null<Window::SectionMemento*> memento) {
++	const auto info = dynamic_cast<Memento*>(memento.get());
++	return info
++		&& (info->stackSize() == 1)
++		&& IsMenu(info->content()->section());
++}
++
++bool WideSettings::navigate(
++		not_null<Memento*> memento,
++		const Window::SectionShow &params) {
++	const auto section = memento->content()->section();
++	if (IsSearch(section)) {
++		if (!searching()) {
++			_sidebar->showNewContent(
++				memento->content(),
++				params.withWay(Way::Forward));
++			if (params.animated == anim::type::instant) {
++				_sidebar->showFast();
++			}
++		}
++		_sidebar->setInnerFocus();
++		return true;
++	}
++	const auto fromSearch = searching();
++	if (fromSearch) {
++		_sidebar->showBackFromStackInternal({ anim::type::instant });
++		_sidebar->showFast();
++		if (IsMenu(section)) {
++			return true;
++		}
++	}
++	if (section.type() != Section::Type::Settings) {
++		return _content->showInternal(memento, params);
++	}
++	const auto current = _content->controller()->section();
++	_defaultPage.clear();
++	if (!fromSearch
++		&& !_content->hasStackHistory()
++		&& current.type() == Section::Type::Settings
++		&& current.settingsType() == section.settingsType()) {
++		_content->setInnerFocus();
++		return true;
++	}
++	const auto next = memento->takeStack().front();
++	_content->checkBeforeClose(crl::guard(_sidebar.get(), [=] {
++		_content->showNewContent(next.get(), params.withWay(Way::ClearStack));
++		if (params.animated == anim::type::instant) {
++			_content->showFast();
++		}
++	}));
++	return true;
++}
++
++bool WideSettings::back() {
++	return searching()
++		? _sidebar->showBackFromStackInternal({})
++		: _content->closeByBackButton();
++}
++
++int WideSettings::WidthFor(QSize parent) {
++	return std::min(
++		parent.width() - 2 * Padding(parent),
++		st::settingsSidebarMaxWidth
++			+ st::lineWidth
++			+ st::settingsContentMaxWidth);
++}
++
++QRect WideSettings::layout(
++		QSize parent,
++		int width,
++		SettingsTransition *transition) {
++	const auto pad = Padding(parent);
++	const auto fullHeight = parent.height() - 2 * pad;
++	const auto fullWidth = WidthFor(parent);
++	const auto sidebar = std::max(
++		st::settingsSidebarMinWidth,
++		fullWidth - st::lineWidth - st::settingsContentMaxWidth);
++	const auto left = sidebar + st::lineWidth;
++	const auto inset = st::settingsSheetInset;
++	const auto height = transition
++		? transition->heightFor(fullHeight)
++		: fullHeight;
++	const auto top = transition ? transition->topFor(pad) : pad;
++	const auto contentHeight = fullHeight - st::boxRadius - 2 * inset;
++	const auto pageHeight = transition
++		? transition->contentHeightFor(contentHeight)
++		: contentHeight;
++	const auto offset = transition
++		? transition->offset(width, fullWidth)
++		: QPoint();
++	const auto x = offset.x();
++	const auto y = inset + offset.y();
++	_sidebar->updateGeometry(
++		{ x, y, sidebar, height - st::boxRadius - y },
++		false,
++		false,
++		0,
++		height - y);
++	_content->updateGeometry(
++		{ x + left, y, fullWidth - left - inset, pageHeight },
++		false,
++		false,
++		0,
++		pageHeight + st::boxRadius);
++	return { (parent.width() - width) / 2, top, width, height };
++}
++
++void WideSettings::paint(QPainter &p, QRect rect) const {
++	const auto hq = PainterHighQualityEnabler(p);
++	const auto radius = st::boxRadius;
++	p.setPen(Qt::NoPen);
++	p.setBrush(st::boxDividerBg);
++	p.drawRoundedRect(rect, radius, radius);
++	const auto sheet = _content->geometry().adjusted(0, 0, 0, radius);
++	const auto border = st::lineWidth;
++	p.setBrush(st::shadowFg);
++	p.drawRoundedRect(
++		sheet.adjusted(-border, -border, border, border),
++		radius + border,
++		radius + border);
++	p.setBrush(st::boxBg);
++	p.drawRoundedRect(sheet, radius, radius);
++	if (const auto rounding = _content->bottomSkipRounding()) {
++		rounding->paint(p, sheet, RectPart::FullBottom);
++	}
++}
++
++} // namespace Info
+diff --git a/Telegram/SourceFiles/info/info_wide_settings.h b/Telegram/SourceFiles/info/info_wide_settings.h
+@@ -0,0 +1,68 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "base/unique_qptr.h"
++#include "settings/settings_type.h"
++#include "ui/effects/animations.h"
++
++namespace Ui {
++class RpWidget;
++} // namespace Ui
++
++namespace Window {
++class SectionMemento;
++struct SectionShow;
++} // namespace Window
++
++namespace Info {
++
++class ContentWidget;
++class Memento;
++class SettingsTransition;
++class WrapWidget;
++
++class WideSettings final {
++public:
++	explicit WideSettings(not_null<WrapWidget*> content);
++	~WideSettings();
++
++	[[nodiscard]] static bool Fits(int width);
++	[[nodiscard]] static float64 ProfileTintOpacity(QWidget *parent);
++	[[nodiscard]] static bool Applies(not_null<WrapWidget*> content);
++	[[nodiscard]] static const rpl::variable<::Settings::Type> *SelectionFor(
++		not_null<WrapWidget*> wrap);
++	[[nodiscard]] static bool IsMenuRequest(
++		not_null<Window::SectionMemento*> memento);
++	[[nodiscard]] static bool MenuVisible(not_null<WrapWidget*> content);
++	[[nodiscard]] static int WidthFor(QSize parent);
++	QRect layout(QSize parent, int width, SettingsTransition *transition);
++	void paint(QPainter &p, QRect rect) const;
++	void showFinished();
++	void collapse();
++
++	bool navigate(
++		not_null<Memento*> memento,
++		const Window::SectionShow &params);
++	bool back();
++
++private:
++	[[nodiscard]] bool searching() const;
++	[[nodiscard]] static ::Settings::Type Root(not_null<WrapWidget*> content);
++	void refreshTop();
++	void refreshDividers();
++
++	const not_null<WrapWidget*> _content;
++	rpl::variable<::Settings::Type> _selection;
++	std::unique_ptr<WrapWidget> _sidebar;
++	std::vector<base::unique_qptr<Ui::RpWidget>> _dividerTints;
++	QPointer<ContentWidget> _defaultPage;
++
++};
++
++} // namespace Info
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp b/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp
+@@ -68,0 +69,1 @@
++#include "info/info_wide_settings.h"
+@@ -2140,3 +2141,1 @@
+-	if (!_solidBg) {
+-		paintEdges(p, clip, st::boxDividerBg);
+-	} else {
++	if (_solidBg) {
+@@ -2143,0 +2143,8 @@
++		return;
++	}
++	paintEdges(p, clip, st::boxDividerBg);
++	if (const auto tint = WideSettings::ProfileTintOpacity(parentWidget())) {
++		const auto was = p.opacity();
++		p.setOpacity(was * tint);
++		paintEdges(p, clip, st::boxBg);
++		p.setOpacity(was);
+
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+@@ -54,0 +55,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -135,0 +137,1 @@
++, _secretChats(std::make_unique<SecretChats::Instance>(this))
+@@ -195,0 +198,2 @@
++	_secretChats->start();
++
+
+diff --git a/Telegram/SourceFiles/main/main_session.h b/Telegram/SourceFiles/main/main_session.h
+@@ -56,0 +57,4 @@
++namespace SecretChats {
++class Instance;
++} // namespace SecretChats
++
+@@ -175,0 +180,3 @@
++	[[nodiscard]] SecretChats::Instance &secretChats() const {
++		return *_secretChats;
++	}
+@@ -349,0 +357,1 @@
++	const std::unique_ptr<SecretChats::Instance> _secretChats;
+
+diff --git a/Telegram/SourceFiles/mtproto/scheme/secret_api.tl b/Telegram/SourceFiles/mtproto/scheme/secret_api.tl
+@@ -0,0 +1,134 @@
++// End-to-end encrypted chats (secret chats) schema.
++//
++// This is the inner schema of payloads transferred inside
++// messages.sendEncrypted / sendEncryptedFile / sendEncryptedService,
++// versioned by its own layer numbering, separate from the API layer.
++//
++// Sources: https://core.telegram.org/schema/end-to-end
++// and tdlib/td/generate/scheme/secret_api.tl (historical constructors
++// are renamed there with layer suffixes to keep names unique, the
++// constructor ids match the official schema).
++
++true#3fedd339 = True;
++
++vector {t:Type} # [ t ] = Vector t;
++
++decryptedMessage8#1f814f1f random_id:long random_bytes:bytes message:string media:DecryptedMessageMedia = DecryptedMessage;
++decryptedMessageService8#aa48327d random_id:long random_bytes:bytes action:DecryptedMessageAction = DecryptedMessage;
++decryptedMessageMediaEmpty#89f5c4a = DecryptedMessageMedia;
++decryptedMessageMediaPhoto8#32798a8c thumb:bytes thumb_w:int thumb_h:int w:int h:int size:int key:bytes iv:bytes = DecryptedMessageMedia;
++decryptedMessageMediaVideo8#4cee6ef3 thumb:bytes thumb_w:int thumb_h:int duration:int w:int h:int size:int key:bytes iv:bytes = DecryptedMessageMedia;
++decryptedMessageMediaGeoPoint#35480a59 lat:double long:double = DecryptedMessageMedia;
++decryptedMessageMediaContact#588a0a97 phone_number:string first_name:string last_name:string user_id:int = DecryptedMessageMedia;
++decryptedMessageActionSetMessageTTL#a1733aec ttl_seconds:int = DecryptedMessageAction;
++decryptedMessageMediaDocument8#b095434b thumb:bytes thumb_w:int thumb_h:int file_name:string mime_type:string size:int key:bytes iv:bytes = DecryptedMessageMedia;
++decryptedMessageMediaAudio8#6080758f duration:int size:int key:bytes iv:bytes = DecryptedMessageMedia;
++decryptedMessageActionReadMessages#c4f40be random_ids:Vector<long> = DecryptedMessageAction;
++decryptedMessageActionDeleteMessages#65614304 random_ids:Vector<long> = DecryptedMessageAction;
++decryptedMessageActionScreenshotMessages#8ac1f475 random_ids:Vector<long> = DecryptedMessageAction;
++decryptedMessageActionFlushHistory#6719e45c = DecryptedMessageAction;
++
++// layer 17
++
++decryptedMessage23#204d3878 random_id:long ttl:int message:string media:DecryptedMessageMedia = DecryptedMessage;
++decryptedMessageService#73164160 random_id:long action:DecryptedMessageAction = DecryptedMessage;
++decryptedMessageMediaVideo23#524a415d thumb:bytes thumb_w:int thumb_h:int duration:int mime_type:string w:int h:int size:int key:bytes iv:bytes = DecryptedMessageMedia;
++decryptedMessageMediaAudio#57e0a9cb duration:int mime_type:string size:int key:bytes iv:bytes = DecryptedMessageMedia;
++decryptedMessageLayer#1be31789 random_bytes:bytes layer:int in_seq_no:int out_seq_no:int message:DecryptedMessage = DecryptedMessageLayer;
++
++sendMessageTypingAction#16bf744e = SendMessageAction;
++sendMessageCancelAction#fd5ec8f5 = SendMessageAction;
++sendMessageRecordVideoAction#a187d66f = SendMessageAction;
++sendMessageUploadVideoAction#92042ff7 = SendMessageAction;
++sendMessageRecordAudioAction#d52f73f7 = SendMessageAction;
++sendMessageUploadAudioAction#e6ac8a6f = SendMessageAction;
++sendMessageUploadPhotoAction#990a3c1a = SendMessageAction;
++sendMessageUploadDocumentAction#8faee98e = SendMessageAction;
++sendMessageGeoLocationAction#176f8ba1 = SendMessageAction;
++sendMessageChooseContactAction#628cbc6f = SendMessageAction;
++
++decryptedMessageActionResend#511110b0 start_seq_no:int end_seq_no:int = DecryptedMessageAction;
++decryptedMessageActionNotifyLayer#f3048883 layer:int = DecryptedMessageAction;
++decryptedMessageActionTyping#ccb27641 action:SendMessageAction = DecryptedMessageAction;
++
++// layer 20
++
++decryptedMessageActionRequestKey#f3c9611b exchange_id:long g_a:bytes = DecryptedMessageAction;
++decryptedMessageActionAcceptKey#6fe1735b exchange_id:long g_b:bytes key_fingerprint:long = DecryptedMessageAction;
++decryptedMessageActionAbortKey#dd05ec6b exchange_id:long = DecryptedMessageAction;
++decryptedMessageActionCommitKey#ec2e0b9b exchange_id:long key_fingerprint:long = DecryptedMessageAction;
++decryptedMessageActionNoop#a82fdd63 = DecryptedMessageAction;
++
++// layer 23
++
++documentAttributeImageSize#6c37c15c w:int h:int = DocumentAttribute;
++documentAttributeAnimated#11b58939 = DocumentAttribute;
++documentAttributeSticker23#fb0a5727 = DocumentAttribute;
++documentAttributeVideo23#5910cccb duration:int w:int h:int = DocumentAttribute;
++documentAttributeAudio23#51448e5 duration:int = DocumentAttribute;
++documentAttributeFilename#15590068 file_name:string = DocumentAttribute;
++photoSizeEmpty#e17e23c type:string = PhotoSize;
++photoSize#77bfb61b type:string location:FileLocation w:int h:int size:int = PhotoSize;
++photoCachedSize#e9a734fa type:string location:FileLocation w:int h:int bytes:bytes = PhotoSize;
++fileLocationUnavailable#7c596b46 volume_id:long local_id:int secret:long = FileLocation;
++fileLocation#53d69076 dc_id:int volume_id:long local_id:int secret:long = FileLocation;
++decryptedMessageMediaExternalDocument#fa95b0dd id:long access_hash:long date:int mime_type:string size:int thumb:PhotoSize dc_id:int attributes:Vector<DocumentAttribute> = DecryptedMessageMedia;
++
++// layer 45
++
++documentAttributeAudio45#ded218e0 duration:int title:string performer:string = DocumentAttribute;
++
++// layer 46
++
++decryptedMessage46#36b091de flags:# random_id:long ttl:int message:string media:flags.9?DecryptedMessageMedia entities:flags.7?Vector<MessageEntity> via_bot_name:flags.11?string reply_to_random_id:flags.3?long = DecryptedMessage;
++decryptedMessageMediaPhoto#f1fa8d78 thumb:bytes thumb_w:int thumb_h:int w:int h:int size:int key:bytes iv:bytes caption:string = DecryptedMessageMedia;
++decryptedMessageMediaVideo#970c8c0e thumb:bytes thumb_w:int thumb_h:int duration:int mime_type:string w:int h:int size:int key:bytes iv:bytes caption:string = DecryptedMessageMedia;
++decryptedMessageMediaDocument46#7afe8ae2 thumb:bytes thumb_w:int thumb_h:int mime_type:string size:int key:bytes iv:bytes attributes:Vector<DocumentAttribute> caption:string = DecryptedMessageMedia;
++documentAttributeSticker#3a556302 alt:string stickerset:InputStickerSet = DocumentAttribute;
++documentAttributeAudio#9852f9c6 flags:# voice:flags.10?true duration:int title:flags.0?string performer:flags.1?string waveform:flags.2?bytes = DocumentAttribute;
++messageEntityUnknown#bb92ba95 offset:int length:int = MessageEntity;
++messageEntityMention#fa04579d offset:int length:int = MessageEntity;
++messageEntityHashtag#6f635b0d offset:int length:int = MessageEntity;
++messageEntityBotCommand#6cef8ac7 offset:int length:int = MessageEntity;
++messageEntityUrl#6ed02538 offset:int length:int = MessageEntity;
++messageEntityEmail#64e475c2 offset:int length:int = MessageEntity;
++messageEntityBold#bd610bc9 offset:int length:int = MessageEntity;
++messageEntityItalic#826f8b60 offset:int length:int = MessageEntity;
++messageEntityCode#28a20571 offset:int length:int = MessageEntity;
++messageEntityPre#73924be0 offset:int length:int language:string = MessageEntity;
++messageEntityTextUrl#76a6d327 offset:int length:int url:string = MessageEntity;
++messageEntityMentionName#352dca58 offset:int length:int user_id:int = MessageEntity;
++messageEntityPhone#9b69e34b offset:int length:int = MessageEntity;
++messageEntityCashtag#4c4e743f offset:int length:int = MessageEntity;
++messageEntityBankCard#761e6af4 offset:int length:int = MessageEntity;
++inputStickerSetShortName#861cc8a0 short_name:string = InputStickerSet;
++inputStickerSetEmpty#ffb62b95 = InputStickerSet;
++decryptedMessageMediaVenue#8a0df56f lat:double long:double title:string address:string provider:string venue_id:string = DecryptedMessageMedia;
++decryptedMessageMediaWebPage#e50511d8 url:string = DecryptedMessageMedia;
++
++// layer 66
++
++sendMessageRecordRoundAction#88f27fbc = SendMessageAction;
++sendMessageUploadRoundAction#bb718624 = SendMessageAction;
++documentAttributeVideo#ef02ce6 flags:# round_message:flags.0?true duration:int w:int h:int = DocumentAttribute;
++
++// layer 73
++
++decryptedMessage#91cc4674 flags:# no_webpage:flags.1?true silent:flags.5?true random_id:long ttl:int message:string media:flags.9?DecryptedMessageMedia entities:flags.7?Vector<MessageEntity> via_bot_name:flags.11?string reply_to_random_id:flags.3?long grouped_id:flags.17?long = DecryptedMessage;
++
++// layer 101
++
++messageEntityUnderline#9c4e7e8b offset:int length:int = MessageEntity;
++messageEntityStrike#bf0693d4 offset:int length:int = MessageEntity;
++messageEntityBlockquote#20df5d0 offset:int length:int = MessageEntity;
++
++// layer 143
++
++decryptedMessageMediaDocument#6abd9782 thumb:bytes thumb_w:int thumb_h:int mime_type:string size:long key:bytes iv:bytes attributes:Vector<DocumentAttribute> caption:string = DecryptedMessageMedia;
++
++// layer 144
++
++messageEntitySpoiler#32ca960f offset:int length:int = MessageEntity;
++messageEntityCustomEmoji#c8cf05f8 offset:int length:int document_id:long = MessageEntity;
++
++// LAYER 144
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -0,0 +1,312 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "secret_chats/secret_chats_chat.h"
++
++#include "apiwrap.h"
++#include "data/data_secret_chat.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "history/history.h"
++#include "main/main_session.h"
++#include "mtproto/mtproto_dh_utils.h"
++#include "secret_chats/secret_chats_encryption.h"
++#include "secret_chats/secret_chats_instance.h"
++
++namespace SecretChats {
++
++Chat::Chat(not_null<Instance*> owner, ChatState &&state)
++: _owner(owner)
++, _state(std::move(state)) {
++	const auto data = &session().data();
++	const auto user = data->user(_state.userId);
++	if (!user->isMinimalLoaded()) {
++		LOG(("SecretChats Info: user %1 of chat %2 is not loaded yet."
++			).arg(
++				_state.userId.bare
++			).arg(_state.rawId));
++	}
++	_peer = data->secretChat(_state.id());
++	_peer->setUser(user);
++	syncPeer();
++}
++
++Chat::~Chat() {
++	if (_requestId) {
++		session().api().request(_requestId).cancel();
++	}
++}
++
++not_null<UserData*> Chat::user() const {
++	return _peer->user();
++}
++
++Main::Session &Chat::session() const {
++	return _owner->session();
++}
++
++void Chat::resume() {
++	switch (_state.state) {
++	case State::Requesting: sendRequest(); break;
++	case State::Waiting: break;
++	case State::Accepting: sendAccept(); break;
++	case State::Ready: checkStillExists(); break;
++	case State::Closed:
++		if (_state.discardPending) {
++			sendDiscard();
++		}
++		break;
++	}
++}
++
++void Chat::sendRequest() {
++	Expects(_state.state == State::Requesting);
++
++	_requestId = session().api().request(
++		MTPmessages_RequestEncryption(
++			user()->inputUser(),
++			MTP_int(_state.rawId),
++			MTP_bytes(_state.gaOrB)
++		)).done([=](const MTPEncryptedChat &result) {
++		_requestId = 0;
++		apply(result);
++	}).fail([=](const MTP::Error &error) {
++		_requestId = 0;
++		LOG(("SecretChats Error: requestEncryption for %1 failed: %2."
++			).arg(
++				_state.rawId
++			).arg(error.type()));
++
++		_state.state = State::Closed;
++		clearHandshake();
++		persist();
++		syncPeer();
++	}).send();
++}
++
++void Chat::sendAccept() {
++	Expects(_state.state == State::Accepting);
++	Expects(_state.key.size() == kKeySize);
++
++	_requestId
++		= session().api().request(
++			MTPmessages_AcceptEncryption(
++			MTP_inputEncryptedChat(
++				MTP_int(_state.rawId),
++				MTP_long(_state.accessHash)),
++			MTP_bytes(_state.gaOrB),
++			MTP_long(_state.keyFingerprint)
++		)).done([=](const MTPEncryptedChat &result) {
++		_requestId = 0;
++		apply(result);
++	}).fail([=](const MTP::Error &error) {
++		_requestId = 0;
++		if (error.type() == u"ENCRYPTION_ALREADY_ACCEPTED"_q) {
++			becomeReady();
++		} else {
++			LOG(("SecretChats Error: acceptEncryption "
++				"for %1 failed: %2."
++				).arg(
++					_state.rawId
++				).arg(error.type()));
++			_state.state = State::Closed;
++			clearHandshake();
++			persist();
++			syncPeer();
++		}
++	}).send();
++}
++
++void Chat::apply(const MTPEncryptedChat &chat) {
++	chat.match([&](const MTPDencryptedChatWaiting &data) {
++		applyWaiting(data);
++	}, [&](const MTPDencryptedChat &data) {
++		applyReady(data);
++	}, [&](const MTPDencryptedChatDiscarded &data) {
++		applyDiscarded(data);
++	}, [&](const MTPDencryptedChatRequested &data) {
++		LOG(("SecretChats Error: "
++			"got encryptedChatRequested for existing chat %1."
++			).arg(_state.rawId));
++	}, [&](const MTPDencryptedChatEmpty &data) {
++	});
++}
++
++void Chat::applyWaiting(const MTPDencryptedChatWaiting &data) {
++	if (_state.state != State::Requesting
++		&& _state.state != State::Waiting) {
++		return;
++	}
++	_state.accessHash = data.vaccess_hash().v;
++	_state.date = data.vdate().v;
++	_state.state = State::Waiting;
++	persist();
++	syncPeer();
++}
++
++void Chat::applyReady(const MTPDencryptedChat &data) {
++	if (_state.state == State::Ready || _state.state == State::Closed) {
++		return;
++	}
++	_state.accessHash = data.vaccess_hash().v;
++	if (_state.out) {
++		const auto gb = bytes::make_span(data.vg_a_or_b().v);
++		auto computed = MTP::CreateAuthKey(
++			gb,
++			bytes::make_span(_state.exponent),
++			bytes::make_span(_state.dhPrime));
++		if (computed.empty()) {
++			failAndDiscard(u"Bad g_b in encryptedChat."_q);
++			return;
++		}
++		_state.key = LeftPaddedKey(std::move(computed));
++		_state.keyFingerprint = KeyFingerprint(
++			bytes::make_span(_state.key));
++	}
++	if (_state.keyFingerprint != uint64(data.vkey_fingerprint().v)) {
++		failAndDiscard(u"Key fingerprint mismatch."_q);
++		return;
++	}
++	becomeReady();
++}
++
++void Chat::becomeReady() {
++	Expects(_state.key.size() == kKeySize);
++
++	_state.state = State::Ready;
++	_state.keyHash = KeyVisualizationHash(bytes::make_span(_state.key));
++	clearHandshake();
++	persist();
++	syncPeer();
++
++	LOG(("SecretChats Info: chat %1 is ready, key fingerprint %2."
++		).arg(
++			_state.rawId
++		).arg(_state.keyFingerprint));
++}
++
++void Chat::applyDiscarded(const MTPDencryptedChatDiscarded &data) {
++	markClosed();
++}
++
++void Chat::markClosed() {
++	if (_state.state == State::Closed) {
++		return;
++	}
++	_state.state = State::Closed;
++	_state.discardPending = false;
++	_state.key = {};
++	_state.keyFingerprint = 0;
++	clearHandshake();
++	persist();
++	syncPeer();
++}
++
++void Chat::discard(bool deleteHistory) {
++	if (_state.state == State::Closed) {
++		return;
++	}
++	_state.state = State::Closed;
++	_state.discardPending = true;
++	_state.discardWithHistory = deleteHistory;
++	_state.key = {};
++	_state.keyFingerprint = 0;
++	clearHandshake();
++	persist();
++	syncPeer();
++	sendDiscard();
++}
++
++void Chat::failAndDiscard(const QString &reason) {
++	LOG(("SecretChats Error: chat %1 failed: %2"
++		).arg(
++			_state.rawId
++		).arg(reason));
++	discard(false);
++}
++
++void Chat::sendDiscard() {
++	using Flag = MTPmessages_DiscardEncryption::Flag;
++	session().api().request(
++		MTPmessages_DiscardEncryption(
++			MTP_flags(_state.discardWithHistory
++				? Flag::f_delete_history
++				: Flag(0)),
++			MTP_int(_state.rawId)
++		)).done([=] {
++		_state.discardPending = false;
++		persist();
++	}).fail([=](const MTP::Error &error) {
++		LOG(("SecretChats Error: discardEncryption for %1 failed: %2."
++			).arg(
++				_state.rawId
++			).arg(error.type()));
++		_state.discardPending = false;
++		persist();
++	}).send();
++}
++
++void Chat::checkStillExists() {
++	session().api().request(
++		MTPmessages_SetEncryptedTyping(
++			MTP_inputEncryptedChat(
++				MTP_int(_state.rawId),
++				MTP_long(_state.accessHash)),
++			MTP_boolFalse()
++		)).fail([=](const MTP::Error &error) {
++		LOG(("SecretChats Info: existence check for %1 failed: %2."
++			).arg(
++				_state.rawId
++			).arg(error.type()));
++		if (error.type() == u"CHAT_ID_INVALID"_q
++			|| error.type() == u"ENCRYPTION_ID_INVALID"_q
++			|| error.type() == u"ENCRYPTION_DECLINED"_q) {
++			markClosed();
++		}
++	}).send();
++}
++
++void Chat::clearHandshake() {
++	if (!_state.exponent.isEmpty()) {
++		bytes::set_with_const(
++			bytes::make_detached_span(_state.exponent),
++			gsl::byte());
++	}
++	_state.dhPrime = {};
++	_state.dhG = 0;
++	_state.dhVersion = 0;
++	_state.exponent = {};
++	_state.gaOrB = {};
++}
++
++void Chat::persist() {
++	_owner->saveState(_state);
++}
++
++void Chat::syncPeer() {
++	_peer->setOut(_state.out);
++	_peer->setState([&] {
++		switch (_state.state) {
++		case State::Requesting:
++		case State::Waiting:
++		case State::Accepting: return SecretChatState::Pending;
++		case State::Ready: return SecretChatState::Ready;
++		case State::Closed: return SecretChatState::Closed;
++		}
++		Unexpected("State in Chat::syncPeer.");
++	}());
++	_peer->setKeyHash(_state.keyHash);
++	_peer->setLayer(_state.hisLayer);
++	if (_peer->messagesTTL() != _state.ttl) {
++		_peer->setMessagesTTL(_state.ttl);
++	}
++	if (const auto history = session().data().historyLoaded(_peer)) {
++		history->updateChatListEntry();
++	}
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -0,0 +1,72 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "secret_chats/secret_chats_store.h"
++
++class History;
++class UserData;
++class SecretChatData;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace SecretChats {
++
++class Instance;
++
++class Chat final {
++public:
++	Chat(not_null<Instance*> owner, ChatState &&state);
++	~Chat();
++
++	[[nodiscard]] SecretChatId id() const {
++		return _state.id();
++	}
++	[[nodiscard]] int32 rawId() const {
++		return _state.rawId;
++	}
++	[[nodiscard]] const ChatState &state() const {
++		return _state;
++	}
++	[[nodiscard]] not_null<SecretChatData*> peer() const {
++		return _peer;
++	}
++	[[nodiscard]] not_null<UserData*> user() const;
++
++	void resume();
++
++	void sendRequest();
++	void sendAccept();
++	void apply(const MTPEncryptedChat &chat);
++	void discard(bool deleteHistory);
++
++private:
++	[[nodiscard]] Main::Session &session() const;
++
++	void applyWaiting(const MTPDencryptedChatWaiting &data);
++	void applyReady(const MTPDencryptedChat &data);
++	void applyDiscarded(const MTPDencryptedChatDiscarded &data);
++	void becomeReady();
++	void markClosed();
++	void failAndDiscard(const QString &reason);
++	void sendDiscard();
++	void checkStillExists();
++	void clearHandshake();
++	void persist();
++	void syncPeer();
++
++	const not_null<Instance*> _owner;
++	ChatState _state;
++	SecretChatData *_peer = nullptr;
++	mtpRequestId _requestId = 0;
++
++};
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_encryption.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_encryption.cpp
+@@ -0,0 +1,47 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "secret_chats/secret_chats_encryption.h"
++
++#include "base/openssl_help.h"
++
++namespace SecretChats {
++
++uint64 KeyFingerprint(bytes::const_span key) {
++	Expects(key.size() == kKeySize);
++
++	const auto sha1 = openssl::Sha1(key);
++	auto result = uint64();
++	memcpy(&result, sha1.data() + 12, sizeof(result));
++	return result;
++}
++
++QByteArray KeyVisualizationHash(bytes::const_span key) {
++	Expects(key.size() == kKeySize);
++
++	const auto sha1 = openssl::Sha1(key);
++	const auto sha256 = openssl::Sha256(key);
++	auto result = QByteArray();
++	result.reserve(kKeyHashSize);
++	result.append(reinterpret_cast<const char*>(sha1.data()), 16);
++	result.append(reinterpret_cast<const char*>(sha256.data()), 20);
++	return result;
++}
++
++QByteArray LeftPaddedKey(bytes::vector &&key) {
++	Expects(key.size() <= kKeySize);
++
++	const auto size = int(key.size());
++	const auto padding = kKeySize - size;
++	auto result = QByteArray(kKeySize, Qt::Uninitialized);
++	memset(result.data(), 0, padding);
++	memcpy(result.data() + padding, key.data(), size);
++	bytes::set_with_const(key, gsl::byte());
++	return result;
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_encryption.h b/Telegram/SourceFiles/secret_chats/secret_chats_encryption.h
+@@ -0,0 +1,23 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "base/bytes.h"
++
++namespace SecretChats {
++
++inline constexpr auto kKeySize = 256;
++inline constexpr auto kKeyHashSize = 36;
++
++[[nodiscard]] uint64 KeyFingerprint(bytes::const_span key);
++
++[[nodiscard]] QByteArray KeyVisualizationHash(bytes::const_span key);
++
++[[nodiscard]] QByteArray LeftPaddedKey(bytes::vector &&key);
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -0,0 +1,382 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "secret_chats/secret_chats_instance.h"
++
++#include "api/api_updates.h"
++#include "apiwrap.h"
++#include "base/random.h"
++#include "base/unixtime.h"
++#include "data/data_secret_chat.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "main/main_session.h"
++#include "mtproto/mtproto_dh_utils.h"
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_encryption.h"
++#include "secret_chats/secret_chats_store.h"
++#include "secret_scheme.h"
++#include "storage/storage_account.h"
++
++namespace SecretChats {
++namespace {
++
++constexpr auto kQtsGapWait = crl::time(700);
++constexpr auto kReceivedQueueDelay = crl::time(1000);
++
++constexpr auto kAssumedPeerLayer = 73;
++
++} // namespace
++
++Instance::Instance(not_null<Main::Session*> session)
++: _session(session)
++, _qts(session->local().secretChatsQts())
++, _qtsGapTimer([=] { checkQtsGap(); })
++, _receivedQueueTimer([=] { sendReceivedQueue(); }) {
++}
++
++Instance::~Instance() = default;
++
++void Instance::start() {
++	auto &local = _session->local();
++	for (const auto id : local.secretChatsIds()) {
++		const auto serialized = local.readSecretChatState(id);
++		auto state = serialized.isEmpty()
++			? std::nullopt
++			: DeserializeState(serialized);
++		if (!state) {
++			LOG(
++				("SecretChats Error: could not read chat %1, "
++					"removing."
++				).arg(rawIdFromSecretChatId(id)));
++			local.removeSecretChat(id);
++			continue;
++		}
++		LOG(
++			("SecretChats Info: loaded chat %1, state %2, "
++				"fingerprint %3."
++			).arg(
++				state->rawId
++			).arg(
++				int(state->state)
++			).arg(state->keyFingerprint));
++		emplaceChat(std::move(*state))->resume();
++	}
++}
++
++void Instance::startChat(
++		not_null<UserData*> user,
++		Fn<void(not_null<SecretChatData*>)> done,
++		Fn<void(const QString &)> fail) {
++	withDhConfig(
++		[=](const DhConfig &config, bytes::const_span random) {
++		auto modexp = MTP::CreateModExp(
++			config.g,
++			config.p,
++			random);
++
++		auto state = ChatState();
++		do {
++			state.rawId = base::RandomValue<int32>();
++		} while (!state.rawId || chatByRawId(state.rawId));
++		state.userId = peerToUser(user->id);
++		state.userAccessHash = user->accessHash();
++		state.state = State::Requesting;
++		state.out = true;
++		state.date = base::unixtime::now();
++		state.myLayer = SecretApi::details::kCurrentLayer;
++		state.hisLayer = kAssumedPeerLayer;
++		state.dhPrime = QByteArray(
++			reinterpret_cast<const char*>(config.p.data()),
++			config.p.size());
++		state.dhG = config.g;
++		state.dhVersion = config.version;
++		state.exponent = QByteArray(
++			reinterpret_cast<const char*>(
++				modexp.randomPower.data()),
++			modexp.randomPower.size());
++		state.gaOrB = QByteArray(
++			reinterpret_cast<const char*>(modexp.modexp.data()),
++			modexp.modexp.size());
++		bytes::set_with_const(modexp.randomPower, gsl::byte());
++
++		const auto chat = emplaceChat(std::move(state));
++		chat->sendRequest();
++		done(chat->peer());
++	},
++		fail);
++}
++
++void Instance::discard(
++		not_null<SecretChatData*> peer,
++		bool deleteHistory) {
++	if (const auto chat = chatByRawId(peer->rawId())) {
++		chat->discard(deleteHistory);
++	}
++}
++
++void Instance::handleUpdate(const MTPDupdateEncryption &data) {
++	const auto &chat = data.vchat();
++	chat.match([&](const MTPDencryptedChatRequested &data) {
++		acceptRequested(data);
++	}, [&](const MTPDencryptedChatEmpty &data) {
++	}, [&](const auto &data) {
++		if (const auto existing = chatByRawId(data.vid().v)) {
++			existing->apply(chat);
++		} else {
++			LOG(("SecretChats Info: update for unknown chat %1."
++				).arg(data.vid().v));
++		}
++	});
++}
++
++void Instance::handleUpdate(const MTPDupdateNewEncryptedMessage &data) {
++	const auto qts = data.vqts().v;
++	if (_qts >= 0 && qts <= _qts) {
++		return;
++	} else if (_qts >= 0 && qts != _qts + 1) {
++		_pendingMessages.emplace(qts, data.vmessage());
++		if (!_qtsGapTimer.isActive()) {
++			_qtsGapTimer.callOnce(kQtsGapWait);
++		}
++		return;
++	}
++	processMessage(data.vmessage());
++	advanceQts(qts);
++	while (!_pendingMessages.empty()
++		&& _pendingMessages.begin()->first == _qts + 1) {
++		processMessage(_pendingMessages.begin()->second);
++		advanceQts(_pendingMessages.begin()->first);
++		_pendingMessages.erase(_pendingMessages.begin());
++	}
++	if (_pendingMessages.empty()) {
++		_qtsGapTimer.cancel();
++	}
++}
++
++void Instance::handleUpdate(const MTPDupdateEncryptedChatTyping &data) {
++}
++
++void Instance::handleUpdate(const MTPDupdateEncryptedMessagesRead &data) {
++}
++
++void Instance::seedQts(int32 qts) {
++	if (_qts < 0 && qts > 0) {
++		_qts = qts;
++		_session->local().writeSecretChatsQts(qts);
++	}
++}
++
++void Instance::applyDifference(
++		const QVector<MTPEncryptedMessage> &messages,
++		int32 stateQts) {
++	for (const auto &message : messages) {
++		processMessage(message);
++	}
++	if (stateQts > 0 && stateQts > _qts) {
++		advanceQts(stateQts);
++	}
++	while (!_pendingMessages.empty()
++		&& _pendingMessages.begin()->first <= _qts) {
++		_pendingMessages.erase(_pendingMessages.begin());
++	}
++	if (_pendingMessages.empty()) {
++		_qtsGapTimer.cancel();
++	}
++}
++
++void Instance::saveState(const ChatState &state) {
++	_session->local().writeSecretChatState(
++		state.id(),
++		SerializeState(state));
++}
++
++Chat *Instance::chatByRawId(int32 rawId) const {
++	const auto i = _chats.find(secretChatIdFromRawId(rawId));
++	return (i != end(_chats)) ? i->second.get() : nullptr;
++}
++
++not_null<Chat*> Instance::emplaceChat(ChatState &&state) {
++	const auto id = state.id();
++	const auto i = _chats.emplace(
++		id,
++		std::make_unique<Chat>(this, std::move(state))).first;
++	return i->second.get();
++}
++
++void Instance::withDhConfig(
++		DhConfigUser done,
++		Fn<void(const QString &)> fail) {
++	_dhWaiters.emplace_back(std::move(done), std::move(fail));
++	if (!_dhRequestId) {
++		requestDhConfig();
++	}
++}
++
++void Instance::requestDhConfig() {
++	Expects(!_dhWaiters.empty());
++
++	_dhRequestId = _session->api().request(
++		MTPmessages_GetDhConfig(
++			MTP_int(_dhConfig.version),
++			MTP_int(MTP::ModExpFirst::kRandomPowerSize)
++		)).done([=](const MTPmessages_DhConfig &result) {
++		_dhRequestId = 0;
++		const auto random = result.match([&](
++				const MTPDmessages_dhConfig &data)
++			-> bytes::const_span {
++			auto prime = bytes::make_vector(data.vp().v);
++			if (!MTP::IsPrimeAndGood(prime, data.vg().v)) {
++				LOG(
++					("SecretChats Error: "
++						"bad p/g in dhConfig."));
++				return {};
++			}
++			_dhConfig.g = data.vg().v;
++			_dhConfig.p = std::move(prime);
++			_dhConfig.version = data.vversion().v;
++			return bytes::make_span(data.vrandom().v);
++		}, [&](const MTPDmessages_dhConfigNotModified &data)
++		-> bytes::const_span {
++			if (!_dhConfig.g || _dhConfig.p.empty()) {
++				LOG(
++					("SecretChats Error: "
++						"dhConfigNotModified "
++						"on zero."));
++				return {};
++			}
++			return bytes::make_span(data.vrandom().v);
++		});
++		if (random.size() != MTP::ModExpFirst::kRandomPowerSize) {
++			const auto waiters = base::take(_dhWaiters);
++			for (const auto &[done, fail] : waiters) {
++				fail(u"Bad DH config received."_q);
++			}
++			return;
++		}
++
++		Assert(!_dhWaiters.empty());
++		const auto [done, fail] = std::move(_dhWaiters.front());
++		_dhWaiters.erase(_dhWaiters.begin());
++		done(_dhConfig, random);
++		if (!_dhWaiters.empty()) {
++			requestDhConfig();
++		}
++	}).fail([=](const MTP::Error &error) {
++		_dhRequestId = 0;
++		const auto waiters = base::take(_dhWaiters);
++		for (const auto &[done, fail] : waiters) {
++			fail(error.type());
++		}
++	}).send();
++}
++
++void Instance::acceptRequested(const MTPDencryptedChatRequested &data) {
++	const auto rawId = data.vid().v;
++	if (chatByRawId(rawId)) {
++		return;
++	} else if (UserId(data.vparticipant_id()) != _session->userId()) {
++		LOG(
++			("SecretChats Error: "
++			"encryptedChatRequested %1 for another "
++			"participant.").arg(
++			rawId));
++		return;
++	} else if (UserId(data.vadmin_id()) == _session->userId()) {
++		LOG(("SecretChats Error: "
++			"encryptedChatRequested %1 from self.").arg(rawId));
++		return;
++	}
++	const auto accessHash = data.vaccess_hash().v;
++	const auto date = data.vdate().v;
++	const auto adminId = UserId(data.vadmin_id());
++	const auto folderId = data.vfolder_id().value_or_empty();
++	const auto ga = data.vg_a().v;
++	withDhConfig(
++		[=](const DhConfig &config, bytes::const_span random) {
++		if (chatByRawId(rawId)) {
++			return;
++		}
++		auto modexp = MTP::CreateModExp(config.g, config.p, random);
++
++		auto computed = MTP::CreateAuthKey(
++			bytes::make_span(ga),
++			modexp.randomPower,
++			config.p);
++		if (computed.empty()) {
++			LOG(
++				("SecretChats Error: "
++					"bad g_a in request %1.").arg(
++				rawId));
++			return;
++		}
++
++		auto state = ChatState();
++		state.rawId = rawId;
++		state.accessHash = accessHash;
++		state.userId = adminId;
++		state.state = State::Accepting;
++		state.out = false;
++		state.date = date;
++		state.folderId = folderId;
++		state.myLayer = SecretApi::details::kCurrentLayer;
++		state.hisLayer = kAssumedPeerLayer;
++		state.key = LeftPaddedKey(std::move(computed));
++		state.keyFingerprint = KeyFingerprint(
++			bytes::make_span(
++			state.key));
++		state.gaOrB = QByteArray(
++			reinterpret_cast<const char*>(modexp.modexp.data()),
++			modexp.modexp.size());
++		bytes::set_with_const(modexp.randomPower, gsl::byte());
++
++		const auto chat = emplaceChat(std::move(state));
++		chat->sendAccept();
++	},
++		[=](const QString &error) {
++		LOG(("SecretChats Error: dhConfig for request %1 failed: %2"
++			).arg(rawId).arg(error));
++	});
++}
++
++void Instance::processMessage(const MTPEncryptedMessage &message) {
++	const auto chatId = message.match([](const auto &data) {
++		return data.vchat_id().v;
++	});
++	DEBUG_LOG(("SecretChats Info: dropping encrypted message in chat %1."
++		).arg(chatId));
++}
++
++void Instance::advanceQts(int32 qts) {
++	_qts = qts;
++
++	_session->local().writeSecretChatsQts(qts);
++	if (!_receivedQueueTimer.isActive()) {
++		_receivedQueueTimer.callOnce(kReceivedQueueDelay);
++	}
++}
++
++void Instance::checkQtsGap() {
++	if (_pendingMessages.empty()) {
++		return;
++	}
++	_pendingMessages.clear();
++	_session->updates().getDifference();
++}
++
++void Instance::sendReceivedQueue() {
++	if (_qts < 0 || _qts == _ackedQts) {
++		return;
++	}
++	_ackedQts = _qts;
++	_session->api().request(
++		MTPmessages_ReceivedQueue(
++			MTP_int(_qts)
++		)).send();
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -0,0 +1,95 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "base/timer.h"
++
++class UserData;
++class SecretChatData;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace SecretChats {
++
++class Chat;
++struct ChatState;
++
++class Instance final {
++public:
++	explicit Instance(not_null<Main::Session*> session);
++	~Instance();
++
++	[[nodiscard]] Main::Session &session() const {
++		return *_session;
++	}
++
++	void start();
++
++	void startChat(
++		not_null<UserData*> user,
++		Fn<void(not_null<SecretChatData*>)> done,
++		Fn<void(const QString &)> fail);
++	void discard(not_null<SecretChatData*> peer, bool deleteHistory);
++
++	void handleUpdate(const MTPDupdateEncryption &data);
++	void handleUpdate(const MTPDupdateNewEncryptedMessage &data);
++	void handleUpdate(const MTPDupdateEncryptedChatTyping &data);
++	void handleUpdate(const MTPDupdateEncryptedMessagesRead &data);
++
++	[[nodiscard]] int32 qts() const {
++		return _qts;
++	}
++	void seedQts(int32 qts);
++	void applyDifference(
++		const QVector<MTPEncryptedMessage> &messages,
++		int32 stateQts);
++
++	void saveState(const ChatState &state);
++
++private:
++	struct DhConfig {
++		int32 version = 0;
++		int32 g = 0;
++		bytes::vector p;
++	};
++	using DhConfigUser = Fn<void(
++		const DhConfig &config,
++		bytes::const_span random)>;
++
++	[[nodiscard]] Chat *chatByRawId(int32 rawId) const;
++	not_null<Chat*> emplaceChat(ChatState &&state);
++
++	void withDhConfig(DhConfigUser done, Fn<void(const QString &)> fail);
++	void requestDhConfig();
++	void acceptRequested(const MTPDencryptedChatRequested &data);
++
++	void processMessage(const MTPEncryptedMessage &message);
++	void advanceQts(int32 qts);
++	void checkQtsGap();
++	void sendReceivedQueue();
++
++	const not_null<Main::Session*> _session;
++
++	base::flat_map<SecretChatId, std::unique_ptr<Chat>> _chats;
++
++	DhConfig _dhConfig;
++	std::vector<std::pair<DhConfigUser, Fn<void(
++		const QString &)>>> _dhWaiters;
++	mtpRequestId _dhRequestId = 0;
++
++	int32 _qts = -1;
++	int32 _ackedQts = -1;
++	base::flat_map<int32, MTPEncryptedMessage> _pendingMessages;
++	base::Timer _qtsGapTimer;
++	base::Timer _receivedQueueTimer;
++
++};
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_store.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_store.cpp
+@@ -0,0 +1,185 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "secret_chats/secret_chats_store.h"
++
++#include "secret_chats/secret_chats_encryption.h"
++
++#include <QtCore/QBuffer>
++#include <QtCore/QDataStream>
++
++namespace SecretChats {
++namespace {
++
++constexpr auto kStateVersion = qint32(1);
++
++enum class StateFlag : qint32 {
++	Out = (1 << 0),
++	DiscardPending = (1 << 1),
++	MtprotoV2Seen = (1 << 2),
++	DiscardWithHistory = (1 << 3),
++};
++
++[[nodiscard]] bool ValidStateValue(qint32 value) {
++	switch (State(value)) {
++	case State::Requesting:
++	case State::Waiting:
++	case State::Accepting:
++	case State::Ready:
++	case State::Closed:
++		return true;
++	}
++	return false;
++}
++
++} // namespace
++
++QByteArray SerializeState(const ChatState &state) {
++	auto result = QByteArray();
++	result.reserve(128
++		+ state.key.size()
++		+ state.keyHash.size()
++		+ state.dhPrime.size()
++		+ state.exponent.size()
++		+ state.gaOrB.size());
++	{
++		auto buffer = QBuffer(&result);
++		buffer.open(QIODevice::WriteOnly);
++		auto stream = QDataStream(&buffer);
++		stream.setVersion(QDataStream::Qt_5_1);
++		const auto flags = (state.out ? qint32(StateFlag::Out) : 0)
++			| (state.discardPending ? qint32(
++				StateFlag::DiscardPending) : 0)
++			| (state.mtprotoV2Seen ? qint32(
++				StateFlag::MtprotoV2Seen) : 0)
++			| (state.discardWithHistory
++				? qint32(StateFlag::DiscardWithHistory)
++				: 0);
++		stream
++			<< qint32(kStateVersion)
++			<< qint32(state.rawId)
++			<< quint64(state.accessHash)
++			<< quint64(state.userId.bare)
++			<< quint64(state.userAccessHash)
++			<< qint32(state.state)
++			<< flags
++			<< qint32(state.date)
++			<< qint32(state.folderId)
++			<< qint32(state.myLayer)
++			<< qint32(state.hisLayer)
++			<< qint32(state.ttl)
++			<< qint32(state.inSeqNo)
++			<< qint32(state.outSeqNo)
++			<< qint32(state.hisInSeqNo)
++			<< state.key
++			<< quint64(state.keyFingerprint)
++			<< state.keyHash
++			<< state.dhPrime
++			<< qint32(state.dhG)
++			<< qint32(state.dhVersion)
++			<< state.exponent
++			<< state.gaOrB;
++	}
++	return result;
++}
++
++std::optional<ChatState> DeserializeState(const QByteArray &serialized) {
++	auto stream = QDataStream(serialized);
++	stream.setVersion(QDataStream::Qt_5_1);
++
++	auto version = qint32();
++	stream >> version;
++	if (stream.status() != QDataStream::Ok || version != kStateVersion) {
++		return std::nullopt;
++	}
++	auto rawId = qint32();
++	auto accessHash = quint64();
++	auto userId = quint64();
++	auto userAccessHash = quint64();
++	auto stateValue = qint32();
++	auto flags = qint32();
++	auto date = qint32();
++	auto folderId = qint32();
++	auto myLayer = qint32();
++	auto hisLayer = qint32();
++	auto ttl = qint32();
++	auto inSeqNo = qint32();
++	auto outSeqNo = qint32();
++	auto hisInSeqNo = qint32();
++	auto key = QByteArray();
++	auto keyFingerprint = quint64();
++	auto keyHash = QByteArray();
++	auto dhPrime = QByteArray();
++	auto dhG = qint32();
++	auto dhVersion = qint32();
++	auto exponent = QByteArray();
++	auto gaOrB = QByteArray();
++	stream
++		>> rawId
++		>> accessHash
++		>> userId
++		>> userAccessHash
++		>> stateValue
++		>> flags
++		>> date
++		>> folderId
++		>> myLayer
++		>> hisLayer
++		>> ttl
++		>> inSeqNo
++		>> outSeqNo
++		>> hisInSeqNo
++		>> key
++		>> keyFingerprint
++		>> keyHash
++		>> dhPrime
++		>> dhG
++		>> dhVersion
++		>> exponent
++		>> gaOrB;
++	if (stream.status() != QDataStream::Ok
++		|| !rawId
++		|| !userId
++		|| !ValidStateValue(stateValue)
++		|| (!key.isEmpty() && key.size() != kKeySize)
++		|| (!keyHash.isEmpty() && keyHash.size() != kKeyHashSize)
++		|| (!exponent.isEmpty() && exponent.size() != kKeySize)) {
++		return std::nullopt;
++	}
++	auto result = ChatState();
++	result.rawId = rawId;
++	result.accessHash = accessHash;
++	result.userId = UserId(BareId(userId));
++	result.userAccessHash = userAccessHash;
++	result.state = State(stateValue);
++	result.out = (flags & qint32(StateFlag::Out)) != 0;
++	result.discardPending = (flags & qint32(
++		StateFlag::DiscardPending)) != 0;
++	result.discardWithHistory
++		= (flags & qint32(StateFlag::DiscardWithHistory)) != 0;
++	result.mtprotoV2Seen = (flags & qint32(
++		StateFlag::MtprotoV2Seen)) != 0;
++	result.date = date;
++	result.folderId = folderId;
++	result.myLayer = myLayer;
++	result.hisLayer = hisLayer;
++	result.ttl = ttl;
++	result.inSeqNo = inSeqNo;
++	result.outSeqNo = outSeqNo;
++	result.hisInSeqNo = hisInSeqNo;
++	result.key = key;
++	result.keyFingerprint = keyFingerprint;
++	result.keyHash = keyHash;
++	result.dhPrime = dhPrime;
++	result.dhG = dhG;
++	result.dhVersion = dhVersion;
++	result.exponent = exponent;
++	result.gaOrB = gaOrB;
++	return result;
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_store.h b/Telegram/SourceFiles/secret_chats/secret_chats_store.h
+@@ -0,0 +1,57 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++namespace SecretChats {
++
++enum class State : qint32 {
++	Requesting = 0,
++	Waiting = 1,
++	Accepting = 2,
++	Ready = 3,
++	Closed = 4,
++};
++
++struct ChatState {
++	int32 rawId = 0;
++	uint64 accessHash = 0;
++	UserId userId = 0;
++	uint64 userAccessHash = 0;
++	State state = State::Requesting;
++	bool out = false;
++	bool discardPending = false;
++	bool discardWithHistory = false;
++	bool mtprotoV2Seen = false;
++	TimeId date = 0;
++	int32 folderId = 0;
++	int32 myLayer = 0;
++	int32 hisLayer = 0;
++	int32 ttl = 0;
++	int32 inSeqNo = 0;
++	int32 outSeqNo = 0;
++	int32 hisInSeqNo = 0;
++	QByteArray key;
++	uint64 keyFingerprint = 0;
++	QByteArray keyHash;
++
++	QByteArray dhPrime;
++	int32 dhG = 0;
++	int32 dhVersion = 0;
++	QByteArray exponent;
++	QByteArray gaOrB;
++
++	[[nodiscard]] SecretChatId id() const {
++		return secretChatIdFromRawId(rawId);
++	}
++};
++
++[[nodiscard]] QByteArray SerializeState(const ChatState &state);
++[[nodiscard]] std::optional<ChatState> DeserializeState(
++	const QByteArray &serialized);
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/settings/sections/settings_main.cpp b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+@@ -65,0 +66,2 @@
++#include "settings/settings_sidebar.h"
++#include "settings/settings_sidebar_button.h"
+@@ -372,0 +375,1 @@
++			.targetSection = InformationId(),
+@@ -429,0 +433,1 @@
++			.targetSection = FoldersId(),
+@@ -481,12 +485,27 @@
+-	builder.add([](const WidgetContext &ctx) {
+-		const auto window = &ctx.controller->window();
+-		auto wrap = object_ptr<Ui::VerticalLayout>(ctx.container);
+-		SetupInterfaceScale(window, wrap.data());
+-		return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
+-	}, [] {
+-		return SearchEntry{
+-			.id = u"main/scale"_q,
+-			.title = tr::lng_settings_default_scale(tr::now),
+-			.keywords = { u"zoom"_q, u"size"_q, u"interface"_q, u"ui"_q },
+-		};
+-	});
++	builder.add(
++		[](const WidgetContext &ctx) {
++			const auto window = &ctx.controller->window();
++			auto wrap = object_ptr<Ui::VerticalLayout>(ctx.container);
++			if (ctx.selection) {
++				PaintSidebarCard(wrap.data());
++				const auto top = st::settingsSidebarCardInset
++					- st::settingsSidebarVertical;
++				Ui::AddSkip(wrap.data(), top);
++			}
++			SetupInterfaceScale(
++				window,
++				wrap.data(),
++				true,
++				ctx.selection != nullptr);
++			if (ctx.selection) {
++				Ui::AddSkip(wrap.data());
++			}
++			return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
++		},
++		[] {
++			return SearchEntry{
++				.id = u"main/scale"_q,
++				.title = tr::lng_settings_default_scale(tr::now),
++				.keywords = { u"zoom"_q, u"size"_q, u"interface"_q, u"ui"_q },
++			};
++		});
+@@ -511,0 +531,1 @@
++		.targetSection = PremiumId(),
+@@ -522,0 +543,1 @@
++		.targetSection = CreditsId(),
+@@ -540,0 +562,1 @@
++		.targetSection = CurrencyId(),
+@@ -557,0 +580,1 @@
++		.targetSection = BusinessId(),
+@@ -569,0 +593,1 @@
++			.targetSection = GiftMarketId(),
+@@ -606,1 +630,1 @@
+-void BuildHelpSection(SectionBuilder &builder) {
++void BuildHelpSection(SectionBuilder &builder, bool sidebar = false) {
+@@ -627,0 +652,3 @@
++		const auto &style = sidebar
++			? st::settingsSidebarKeysLegend
++			: st::settingsFaqKeysLegend;
+@@ -630,1 +657,1 @@
+-			st::settingsFaqKeysLegend);
++			style);
+@@ -633,1 +660,1 @@
+-		) | rpl::on_next([=](const QSize &size) {
++		) | rpl::on_next([=, &style](const QSize &size) {
+@@ -635,1 +662,2 @@
+-				- st::settingsFaqKeysLegend.iconPosition.x();
++				- st::settingsFaqKeysLegend.iconPosition.x()
++				+ (st::settingsFaqKeysLegend.width - style.width) / 2;
+@@ -664,8 +692,16 @@
+-void BuildValidationSuggestions(SectionBuilder &builder) {
+-	builder.add([](const WidgetContext &ctx) {
+-		const auto controller = ctx.controller.get();
+-		const auto showOther = ctx.showOther;
+-		auto wrap = object_ptr<Ui::VerticalLayout>(ctx.container);
+-		SetupValidatePhoneNumberSuggestion(controller, wrap.data(), showOther);
+-		return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
+-	});
++auto AddValidationCard(
++		not_null<Ui::VerticalLayout*> container,
++		bool sidebar) {
++	const auto gap = sidebar
++		? st::settingsSidebarCardSkip - st::settingsSidebarVertical
++		: 0;
++	const auto wrap = container->add(
++		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
++			container,
++			object_ptr<Ui::VerticalLayout>(container),
++			QMargins(0, 0, 0, gap)));
++	if (sidebar) {
++		PaintSidebarCard(wrap->entity());
++	}
++	return wrap;
++}
+@@ -673,7 +709,67 @@
+-	builder.add([](const WidgetContext &ctx) {
+-		const auto controller = ctx.controller.get();
+-		const auto showOther = ctx.showOther;
+-		auto wrap = object_ptr<Ui::VerticalLayout>(ctx.container);
+-		SetupValidatePasswordSuggestion(controller, wrap.data(), showOther);
+-		return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
+-	});
++not_null<Ui::FlatLabel*> AddValidationText(
++		not_null<Ui::VerticalLayout*> content,
++		bool sidebar,
++		rpl::producer<QString> title,
++		rpl::producer<TextWithEntities> about) {
++	if (sidebar) {
++		content->add(
++			object_ptr<Ui::FlatLabel>(
++				content,
++				std::move(title),
++				st::settingsSuggestionTitle),
++			st::settingsSuggestionTitlePadding,
++			style::al_top);
++	} else {
++		Ui::AddSubsectionTitle(
++			content,
++			std::move(title),
++			QMargins(
++				st::boxRowPadding.left()
++					- st::defaultSubsectionTitlePadding.left(),
++				0,
++				0,
++				0));
++	}
++	const auto label = content->add(
++		object_ptr<Ui::FlatLabel>(
++			content,
++			std::move(about),
++			sidebar ? st::settingsSuggestionAbout : st::boxLabel),
++		sidebar ? st::settingsSuggestionAboutPadding : st::boxRowPadding,
++		sidebar ? style::al_top : style::al_left);
++	if (sidebar) {
++		label->setTryMakeSimilarLines(true);
++	}
++	return label;
++}
++
++auto AddValidationButtons(
++		not_null<Ui::VerticalLayout*> content,
++		bool sidebar) {
++	if (!sidebar) {
++		Ui::AddSkip(content);
++		Ui::AddSkip(content);
++	}
++	return content->add(
++		object_ptr<Ui::FixedHeightWidget>(
++			content,
++			st::inviteLinkButton.height),
++		sidebar
++			? st::settingsSuggestionButtonsPadding
++			: st::inviteLinkButtonsPadding);
++}
++
++void BuildValidationSuggestions(SectionBuilder &builder) {
++	for (const auto setup : {
++			SetupValidatePhoneNumberSuggestion,
++			SetupValidatePasswordSuggestion }) {
++		builder.add([=](const WidgetContext &ctx) {
++			auto wrap = object_ptr<Ui::VerticalLayout>(ctx.container);
++			setup(
++				ctx.controller,
++				wrap.data(),
++				ctx.showOther,
++				ctx.selection != nullptr);
++			return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
++		});
++	}
+@@ -684,1 +780,4 @@
+-	Main(QWidget *parent, not_null<Window::SessionController*> controller);
++	Main(
++		QWidget *parent,
++		not_null<Window::SessionController*> controller,
++		const rpl::variable<Type> *selection = nullptr);
+@@ -695,1 +794,1 @@
+-	void setupContent();
++	void setupContent(const rpl::variable<Type> *selection);
+@@ -703,1 +802,2 @@
+-	not_null<Window::SessionController*> controller)
++	not_null<Window::SessionController*> controller,
++	const rpl::variable<Type> *selection)
+@@ -705,1 +805,1 @@
+-	setupContent();
++	setupContent(selection);
+@@ -743,1 +843,1 @@
+-void Main::setupContent() {
++void Main::setupContent(const rpl::variable<Type> *selection) {
+@@ -754,1 +854,1 @@
+-	const SectionBuildMethod buildMethod = [](
++	const SectionBuildMethod buildMethod = [=](
+@@ -769,0 +870,1 @@
++			.selection = selection,
+@@ -778,1 +879,1 @@
+-		BuildHelpSection(builder);
++		BuildHelpSection(builder, selection != nullptr);
+@@ -882,1 +983,2 @@
+-		Fn<void(Type)> showOther) {
++		Fn<void(Type)> showOther,
++		bool sidebar) {
+@@ -887,4 +989,1 @@
+-	const auto mainWrap = container->add(
+-		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+-			container,
+-			object_ptr<Ui::VerticalLayout>(container)));
++	const auto mainWrap = AddValidationCard(container, sidebar);
+@@ -892,1 +991,1 @@
+-	Ui::AddSubsectionTitle(
++	const auto label = AddValidationText(
+@@ -893,0 +993,1 @@
++		sidebar,
+@@ -898,12 +998,4 @@
+-		QMargins(
+-			st::boxRowPadding.left()
+-				- st::defaultSubsectionTitlePadding.left(),
+-			0,
+-			0,
+-			0));
+-	const auto label = content->add(
+-		object_ptr<Ui::FlatLabel>(
+-			content,
+-			tr::lng_settings_suggestion_phone_number_about(
+-				lt_link,
+-				tr::lng_collectible_learn_more(tr::url(
++		tr::lng_settings_suggestion_phone_number_about(
++			lt_link,
++			tr::lng_collectible_learn_more(
++				tr::url(
+@@ -912,3 +1004,1 @@
+-				tr::marked),
+-			st::boxLabel),
+-		st::boxRowPadding);
++			tr::marked));
+@@ -925,8 +1015,1 @@
+-	Ui::AddSkip(content);
+-	Ui::AddSkip(content);
+-
+-	const auto wrap = content->add(
+-		object_ptr<Ui::FixedHeightWidget>(
+-			content,
+-			st::inviteLinkButton.height),
+-		st::inviteLinkButtonsPadding);
++	const auto wrap = AddValidationButtons(content, sidebar);
+@@ -990,4 +1073,6 @@
+-	Ui::AddSkip(content);
+-	Ui::AddSkip(content);
+-	Ui::AddDivider(content);
+-	Ui::AddSkip(content);
++	if (!sidebar) {
++		Ui::AddSkip(content);
++		Ui::AddSkip(content);
++		Ui::AddDivider(content);
++		Ui::AddSkip(content);
++	}
+@@ -999,1 +1084,2 @@
+-		Fn<void(Type)> showOther) {
++		Fn<void(Type)> showOther,
++		bool sidebar) {
+@@ -1006,4 +1092,1 @@
+-	const auto mainWrap = container->add(
+-		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+-			container,
+-			object_ptr<Ui::VerticalLayout>(container)));
++	const auto mainWrap = AddValidationCard(container, sidebar);
+@@ -1011,1 +1094,1 @@
+-	Ui::AddSubsectionTitle(
++	AddValidationText(
+@@ -1012,0 +1096,1 @@
++		sidebar,
+@@ -1014,12 +1098,1 @@
+-		QMargins(
+-			st::boxRowPadding.left()
+-				- st::defaultSubsectionTitlePadding.left(),
+-			0,
+-			0,
+-			0));
+-	content->add(
+-		object_ptr<Ui::FlatLabel>(
+-			content,
+-			tr::lng_settings_suggestion_password_about(),
+-			st::boxLabel),
+-		st::boxRowPadding);
++		tr::lng_settings_suggestion_password_about(tr::marked));
+@@ -1027,8 +1100,1 @@
+-	Ui::AddSkip(content);
+-	Ui::AddSkip(content);
+-
+-	const auto wrap = content->add(
+-		object_ptr<Ui::FixedHeightWidget>(
+-			content,
+-			st::inviteLinkButton.height),
+-		st::inviteLinkButtonsPadding);
++	const auto wrap = AddValidationButtons(content, sidebar);
+@@ -1061,4 +1127,6 @@
+-	Ui::AddSkip(content);
+-	Ui::AddSkip(content);
+-	Ui::AddDivider(content);
+-	Ui::AddSkip(content);
++	if (!sidebar) {
++		Ui::AddSkip(content);
++		Ui::AddSkip(content);
++		Ui::AddDivider(content);
++		Ui::AddSkip(content);
++	}
+@@ -1074,1 +1142,2 @@
+-		bool icon) {
++		bool icon,
++		bool sidebar) {
+@@ -1083,6 +1152,13 @@
+-	const auto button = AddButtonWithIcon(
+-		container,
+-		tr::lng_settings_default_scale(),
+-		icon ? st::settingsButton : st::settingsButtonNoIcon,
+-		{ icon ? &st::menuIconShowInChat : nullptr }
+-	)->toggleOn(toggled->events_starting_with_copy(switched));
++	const auto button = sidebar
++		? container->add(
++			object_ptr<SidebarButton>(
++				container,
++				tr::lng_settings_default_scale(),
++				&st::menuIconShowInChat,
++				SidebarButton::Role::Scale))
++		: AddButtonWithIcon(
++			container,
++			tr::lng_settings_default_scale(),
++			icon ? st::settingsButton : st::settingsButtonNoIcon,
++			{ icon ? &st::menuIconShowInChat : nullptr }).get();
++	button->toggleOn(toggled->events_starting_with_copy(switched));
+@@ -1227,0 +1304,7 @@
++object_ptr<AbstractSection> CreateSidebar(
++		QWidget *parent,
++		not_null<Window::SessionController*> controller,
++		not_null<const rpl::variable<Type>*> selection) {
++	return object_ptr<Main>(parent, controller, selection.get());
++}
++
+
+diff --git a/Telegram/SourceFiles/settings/settings_sidebar.cpp b/Telegram/SourceFiles/settings/settings_sidebar.cpp
+@@ -0,0 +1,185 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "settings/settings_sidebar.h"
++
++#include "lang/lang_keys.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/scroll_area.h"
++#include "ui/painter.h"
++#include "ui/rp_widget.h"
++#include "ui/ui_utility.h"
++
++#include "styles/style_dialogs.h"
++#include "styles/style_info.h"
++#include "styles/style_settings.h"
++
++#include <QtGui/QPainterPath>
++
++namespace Settings {
++
++void PaintSidebarCard(not_null<Ui::RpWidget*> wrap) {
++	wrap->paintOn([=](QPainter &p) {
++		const auto x = st::settingsSidebarInset;
++		const auto radius = st::settingsSidebarRadius;
++		const auto hq = PainterHighQualityEnabler(p);
++		const auto rect = wrap->rect().adjusted(x, 0, -x, 0);
++		const auto border = st::lineWidth;
++		p.setPen(Qt::NoPen);
++		p.setBrush(st::shadowFg);
++		p.drawRoundedRect(rect, radius, radius);
++		p.setBrush(st::boxBg);
++		p.drawRoundedRect(
++			rect.adjusted(border, border, -border, -border),
++			radius - border,
++			radius - border);
++	});
++}
++
++SidebarSearch::SidebarSearch(
++	not_null<Ui::RpWidget*> parent,
++	Fn<void()> open,
++	Fn<void()> back)
++: RpWidget(parent)
++, _field(_controller.createField(this, st::settingsSidebarFilter).release())
++, _back(Ui::CreateChild<Ui::IconButton>(this, st::settingsSidebarBack))
++, _menu(Ui::CreateChild<Ui::IconButton>(this, st::settingsSidebarMenu))
++, _clear(Ui::CreateChild<Ui::CrossButton>(this, st::dialogsCancelSearch)) {
++	_back->setAccessibleName(tr::lng_go_back(tr::now));
++	_back->setClickedCallback(std::move(back));
++	_clear->setAccessibleName(tr::lng_sr_clear_search(tr::now));
++	_clear->setClickedCallback([=] {
++		_field->setText(QString());
++		_field->setFocus();
++	});
++	_clear->hide(anim::type::instant);
++	_field->changes() | rpl::on_next([=] {
++		_clear->toggle(!_field->getLastText().isEmpty(), anim::type::normal);
++	}, lifetime());
++	_field->focusedChanges() | rpl::on_next([=](bool focused) {
++		if (focused && !_searching) {
++			open();
++		}
++	}, lifetime());
++	parent->widthValue() | rpl::on_next([=](int width) {
++		resize(width, st::infoLayerTopBarHeight);
++		updateControls();
++	}, lifetime());
++	show();
++}
++
++Ui::SearchFieldController *SidebarSearch::controller() {
++	return &_controller;
++}
++
++Ui::InputField *SidebarSearch::field() const {
++	return _field;
++}
++
++Ui::IconButton *SidebarSearch::menu() const {
++	return _menu;
++}
++
++void SidebarSearch::saveList() {
++	const auto parent = parentWidget();
++	const auto area = parent->rect().adjusted(0, height(), 0, 0);
++	if (area.isEmpty() || !isVisible() || anim::Disabled()) {
++		return;
++	}
++	const auto image = Ui::GrabWidget(parent, area, st::boxDividerBg->c);
++	_previous = base::make_unique_q<Ui::RpWidget>(parent);
++	_previous->setAttribute(Qt::WA_TransparentForMouseEvents);
++	_previous->setGeometry(area);
++	_previous->paintOn([=](QPainter &p) {
++		const auto progress = _animation.value(_searching ? 1. : 0.);
++		p.setOpacity(_searching ? 1. - progress : progress);
++		p.drawPixmap(0, 0, image);
++	});
++}
++
++void SidebarSearch::setSearching(bool searching) {
++	if (_searching == searching) {
++		return;
++	}
++	if (!searching) {
++		_field->clearFocus();
++		_field->setText(QString());
++	}
++	const auto from = _animation.value(_searching ? 1. : 0.);
++	_searching = searching;
++	if (_previous) {
++		_previous->raise();
++		_previous->show();
++	}
++	const auto tick = [=] {
++		updateControls();
++		if (_previous) {
++			_previous->update();
++		}
++	};
++	_animation.start(
++		tick,
++		from,
++		searching ? 1. : 0.,
++		st::dialogsFilterSlideDuration,
++		anim::easeOutCubic);
++	_animation.setFinishedCallback([=] { _previous = nullptr; });
++	updateControls();
++}
++
++void SidebarSearch::updateControls() {
++	const auto progress = _animation.value(_searching ? 1. : 0.);
++	const auto inset = st::settingsSidebarInset;
++	const auto left = anim::interpolate(inset, _back->width(), progress);
++	const auto right = anim::interpolate(_menu->width(), inset, progress);
++	const auto top = (height() - _field->height()) / 2;
++	_back->setVisible(progress > 0.);
++	_menu->setVisible(progress < 1.);
++	_back->moveToLeft(anim::interpolate(-_back->width(), 0, progress), 0);
++	_menu->moveToRight(anim::interpolate(0, -_menu->width(), progress), 0);
++	_field->setGeometryToLeft(
++		left,
++		top,
++		std::max(0, width() - left - right),
++		_field->height());
++	_clear->moveToRight(right, (height() - _clear->height()) / 2);
++}
++
++void RoundSidebarResults(
++		not_null<Ui::ScrollArea*> scroll,
++		not_null<Ui::RpWidget*> results) {
++	const auto mask = Ui::CreateChild<Ui::RpWidget>(scroll->viewport());
++	mask->setAttribute(Qt::WA_TransparentForMouseEvents);
++	scroll->sizeValue() | rpl::on_next([=](QSize size) {
++		mask->resize(size);
++	}, mask->lifetime());
++	results->heightValue() | rpl::on_next([=] {
++		mask->update();
++	}, mask->lifetime());
++	mask->paintOn([=](QPainter &p) {
++		const auto radius = st::settingsSidebarRadius;
++		const auto inset = st::settingsSidebarInset;
++		const auto hq = PainterHighQualityEnabler(p);
++		auto path = QPainterPath();
++		path.addRect(mask->rect());
++		const auto height = std::min(results->height(), mask->height());
++		const auto width = mask->width() - 2 * inset;
++		const auto padding = st::settingsSidebarCardInset
++			- st::settingsSidebarVertical;
++		if (height > 2 * padding && width > 0) {
++			path.addRoundedRect(
++				QRect(inset, 0, width, height),
++				radius,
++				radius);
++		}
++		p.fillPath(path, st::boxDividerBg);
++	});
++	mask->show();
++}
++
++} // namespace Settings
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -108,1 +108,1 @@
+-	lskWalletKey = 0x1f, // no data, legacy wallet record
++	lskSecretChats = 0x1f, // data: quint64 index key
+@@ -308,0 +309,5 @@
++	for (const auto &[key, value] : _secretChatsMap) {
++		push(value.state);
++		push(value.history);
++	}
++	push(_secretChatsIndexKey);
+@@ -375,3 +380,2 @@
+-	quint64 mediaLastPlaybackPositionsKey = 0;
+-	quint64 walletLegacyKey = 0;
+-	quint64 walletEngineLegacyKey = 0;
++	auto mediaLastPlaybackPositionsKey = quint64(0);
++	auto walletEngineLegacyKey = quint64(0);
+@@ -378,0 +383,1 @@
++	auto secretChatsIndexKey = quint64(0);
+@@ -500,3 +504,0 @@
+-		case lskWalletKey: {
+-			map.stream >> walletLegacyKey;
+-		} break;
+@@ -535,0 +538,3 @@
++		case lskSecretChats: {
++			map.stream >> secretChatsIndexKey;
++		} break;
+@@ -578,0 +584,1 @@
++	_secretChatsIndexKey = secretChatsIndexKey;
+@@ -588,4 +593,0 @@
+-	if (walletLegacyKey) {
+-		ClearKey(walletLegacyKey, _basePath);
+-		writeMapDelayed();
+-	}
+@@ -604,0 +607,3 @@
++	if (_secretChatsIndexKey) {
++		readSecretChats();
++	}
+@@ -716,0 +722,2 @@
++	if (_secretChatsIndexKey) mapSize += sizeof(quint32)
++		+ sizeof(quint64);
+@@ -815,0 +823,4 @@
++	if (_secretChatsIndexKey) {
++		mapData.stream << quint32(lskSecretChats);
++		mapData.stream << quint64(_secretChatsIndexKey);
++	}
+@@ -834,0 +846,3 @@
++	_secretChatsMap.clear();
++	_secretChatsIndexKey = 0;
++	_secretChatsQts = -1;
+@@ -3476,0 +3491,32 @@
++std::vector<SecretChatId> Account::secretChatsIds() const {
++	auto result = std::vector<SecretChatId>();
++	result.reserve(_secretChatsMap.size());
++	for (const auto &[id, keys] : _secretChatsMap) {
++		result.push_back(id);
++	}
++	return result;
++}
++
++void Account::writeSecretChatsQts(int32 qts) {
++	if (_secretChatsQts == qts) {
++		return;
++	}
++	_secretChatsQts = qts;
++	writeSecretChatsIndex();
++}
++
++void Account::removeSecretChat(SecretChatId id) {
++	const auto i = _secretChatsMap.find(id);
++	if (i == _secretChatsMap.cend()) {
++		return;
++	}
++	if (i->second.state) {
++		ClearKey(i->second.state, _basePath);
++	}
++	if (i->second.history) {
++		ClearKey(i->second.history, _basePath);
++	}
++	_secretChatsMap.erase(i);
++	writeSecretChatsIndex();
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -261,0 +262,11 @@
++	[[nodiscard]] std::vector<SecretChatId> secretChatsIds() const;
++	[[nodiscard]] int32 secretChatsQts() const {
++		return _secretChatsQts;
++	}
++	void writeSecretChatsQts(int32 qts);
++	void writeSecretChatState(
++		SecretChatId id,
++		const QByteArray &serialized);
++	[[nodiscard]] QByteArray readSecretChatState(SecretChatId id) const;
++	void removeSecretChat(SecretChatId id);
++
+@@ -353,0 +365,3 @@
++	void readSecretChats();
++	void writeSecretChatsIndex();
++
+@@ -388,0 +403,6 @@
++	struct SecretChatKeys {
++		FileKey state = 0;
++		FileKey history = 0;
++	};
++	base::flat_map<SecretChatId, SecretChatKeys> _secretChatsMap;
++
+@@ -426,0 +447,3 @@
++	FileKey _secretChatsIndexKey = 0;
++
++	int32 _secretChatsQts = -1;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp
+@@ -0,0 +1,146 @@
++#include "storage/storage_account_secret_chat_legacy.h"
++
++#include "storage/details/storage_file_utilities.h"
++#include "storage/serialize_common.h"
++#include "storage/serialize_peer.h"
++#include "storage/storage_account.h"
++
++namespace Storage {
++namespace {
++
++using namespace details;
++
++
++} // namespace
++
++void Account::writeSecretChatState(
++		SecretChatId id,
++		const QByteArray &serialized) {
++	Expects(!serialized.isEmpty());
++
++	auto i = _secretChatsMap.find(id);
++	const auto registering = (i == _secretChatsMap.cend());
++	if (registering) {
++		i = _secretChatsMap.emplace(
++			id,
++			SecretChatKeys{ .state = GenerateKey(
++				_basePath) }).first;
++	}
++
++	auto data = EncryptedDescriptor(Serialize::bytearraySize(serialized));
++	data.stream << serialized;
++	auto file = FileWriteDescriptor(i->second.state, _basePath);
++	file.writeEncrypted(data, _localKey);
++
++	if (registering) {
++		writeSecretChatsIndex();
++	}
++}
++
++QByteArray Account::readSecretChatState(SecretChatId id) const {
++	const auto i = _secretChatsMap.find(id);
++	if (i == _secretChatsMap.cend() || !i->second.state) {
++		return {};
++	}
++	auto state = FileReadDescriptor();
++	if (!ReadEncryptedFile(
++		state,
++		i->second.state,
++		_basePath,
++		_localKey)) {
++		LOG(("App Error: could not read secret chat state %1."
++			).arg(rawIdFromSecretChatId(id)));
++		return {};
++	}
++	auto result = QByteArray();
++	state.stream >> result;
++	if (state.stream.status() != QDataStream::Ok) {
++		LOG(("App Error: could not parse secret chat state %1."
++			).arg(rawIdFromSecretChatId(id)));
++		return {};
++	}
++	return result;
++}
++
++void Account::readSecretChats() {
++	auto index = FileReadDescriptor();
++	if (!ReadEncryptedFile(
++			index,
++		_secretChatsIndexKey,
++		_basePath,
++		_localKey)) {
++		LOG(("App Error: could not read secret chats index."));
++		ClearKey(_secretChatsIndexKey, _basePath);
++		_secretChatsIndexKey = 0;
++		writeMapDelayed();
++		return;
++	}
++	auto version = qint32(0);
++	auto qts = qint32(-1);
++	auto count = qint32(0);
++	index.stream >> version >> qts >> count;
++	if (!CheckStreamStatus(index.stream)
++		|| version != kSecretChatsIndexVersion
++		|| count < 0) {
++		LOG(("App Error: could not parse secret chats index."));
++		return;
++	}
++	auto map = base::flat_map<SecretChatId, SecretChatKeys>();
++	for (auto i = 0; i != count; ++i) {
++		auto peerIdSerialized = quint64(0);
++		auto stateKey = quint64(0);
++		auto historyKey = quint64(0);
++		index.stream >> peerIdSerialized >> stateKey >> historyKey;
++		if (!CheckStreamStatus(index.stream)) {
++			LOG(
++				("App Error: could not parse secret chats "
++					"index entries."));
++			return;
++		}
++		const auto peerId = DeserializePeerId(peerIdSerialized);
++		if (!peerIsSecretChat(peerId)) {
++			continue;
++		}
++		map.emplace(
++			peerToSecretChat(peerId),
++			SecretChatKeys{
++				.state = FileKey(stateKey),
++				.history = FileKey(historyKey),
++			});
++	}
++	_secretChatsMap = std::move(map);
++	_secretChatsQts = qts;
++}
++
++void Account::writeSecretChatsIndex() {
++	if (_secretChatsMap.empty() && _secretChatsQts < 0) {
++		if (_secretChatsIndexKey) {
++			ClearKey(_secretChatsIndexKey, _basePath);
++			_secretChatsIndexKey = 0;
++			writeMapDelayed();
++		}
++		return;
++	}
++	if (!_secretChatsIndexKey) {
++		_secretChatsIndexKey = GenerateKey(_basePath);
++		_mapChanged = true;
++		writeMap();
++	}
++	const auto size = sizeof(qint32) * 3
++		+ _secretChatsMap.size() * sizeof(quint64) * 3;
++	auto data = EncryptedDescriptor(size);
++	data.stream
++		<< qint32(kSecretChatsIndexVersion)
++		<< qint32(_secretChatsQts)
++		<< qint32(_secretChatsMap.size());
++	for (const auto &[id, keys] : _secretChatsMap) {
++		data.stream
++			<< SerializePeerId(peerFromSecretChat(id))
++			<< quint64(keys.state)
++			<< quint64(keys.history);
++	}
++	auto file = FileWriteDescriptor(_secretChatsIndexKey, _basePath);
++	file.writeEncrypted(data, _localKey);
++}
++
++} // namespace Storage
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++#include <QtCore/QtGlobal>
++
++namespace Storage {
++
++constexpr auto kSecretChatsIndexVersion = qint32(1);
++
++} // namespace Storage

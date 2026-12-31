@@ -1,0 +1,166 @@
+diff --git a/Telegram/SourceFiles/api/api_authorizations.cpp b/Telegram/SourceFiles/api/api_authorizations.cpp
+@@ -37,0 +38,1 @@
++	result.secretChatsDisabled = data.is_encrypted_requests_disabled();
+@@ -161,0 +163,1 @@
++		refreshSecretChatsDisabledHereFromCloud();
+@@ -175,0 +178,8 @@
++void Authorizations::refreshSecretChatsDisabledHereFromCloud() {
++	const auto that = ranges::find(_list, 0, &Entry::hash);
++	if (that != end(_list)
++		&& !_toggleSecretChatsDisabledRequests.contains(0)) {
++		_secretChatsDisabledHere = that->secretChatsDisabled;
++	}
++}
++
+@@ -282,0 +293,30 @@
++void Authorizations::toggleSecretChatsDisabled(uint64 hash, bool disabled) {
++	if (const auto sent = _toggleSecretChatsDisabledRequests.take(hash)) {
++		_api.request(*sent).cancel();
++	}
++	using Flag = MTPaccount_ChangeAuthorizationSettings::Flag;
++	const auto id = _api.request(
++		MTPaccount_ChangeAuthorizationSettings(
++			MTP_flags(Flag::f_encrypted_requests_disabled),
++			MTP_long(hash),
++			MTP_bool(disabled),
++			MTPBool() // call_requests_disabled
++		)).done([=] {
++		_toggleSecretChatsDisabledRequests.remove(hash);
++	}).fail([=] {
++		_toggleSecretChatsDisabledRequests.remove(hash);
++	}).send();
++	_toggleSecretChatsDisabledRequests.emplace(hash, id);
++	if (!hash) {
++		_secretChatsDisabledHere = disabled;
++	}
++}
++
++bool Authorizations::secretChatsDisabledHere() const {
++	return _secretChatsDisabledHere.current();
++}
++
++rpl::producer<bool> Authorizations::secretChatsDisabledHereValue() const {
++	return _secretChatsDisabledHere.value();
++}
++
+
+diff --git a/Telegram/SourceFiles/api/api_authorizations.h b/Telegram/SourceFiles/api/api_authorizations.h
+@@ -30,0 +31,1 @@
++		bool secretChatsDisabled = false;
+@@ -71,0 +73,8 @@
++	void toggleSecretChatsDisabledHere(bool disabled) {
++		toggleSecretChatsDisabled(0, disabled);
++	}
++	void toggleSecretChatsDisabled(uint64 hash, bool disabled);
++	[[nodiscard]] bool secretChatsDisabledHere() const;
++	[[nodiscard]] rpl::producer<
++		bool> secretChatsDisabledHereValue() const;
++
+@@ -82,0 +92,1 @@
++	void refreshSecretChatsDisabledHereFromCloud();
+@@ -115,0 +126,3 @@
++	base::flat_map<
++		uint64,
++		mtpRequestId> _toggleSecretChatsDisabledRequests;
+@@ -120,0 +134,1 @@
++	rpl::variable<bool> _secretChatsDisabledHere;
+
+diff --git a/Telegram/SourceFiles/api/api_messages_search.cpp b/Telegram/SourceFiles/api/api_messages_search.cpp
+@@ -15,0 +16,1 @@
++#include "history/view/history_view_element.h"
+@@ -116,0 +118,4 @@
++	if (_history->peer->isSecretChat()) {
++		searchLocal();
++		return;
++	}
+@@ -178,0 +184,35 @@
++void MessagesSearch::searchLocal() {
++	auto found = FoundMessages{ 0, {}, RequestToToken(_request) };
++	const auto query = _request.query.trimmed();
++	if (!query.isEmpty()) {
++		const auto below = _offsetId;
++		for (const auto &block : ranges::views::reverse(
++			_history->blocks)) {
++			for (const auto &view : ranges::views::reverse(
++				block->messages)) {
++				const auto item = view->data();
++				if (item->isService()) {
++					continue;
++				}
++				const auto &text = item->originalText().text;
++				if (!text.contains(
++					query,
++					Qt::CaseInsensitive)) {
++					continue;
++				}
++				++found.total;
++				if ((!below || item->id < below)
++					&& found.messages.size()
++						< kSearchPerPage) {
++					found.messages.push_back(
++						item->fullId());
++				}
++			}
++		}
++	}
++	_offsetId = found.messages.empty()
++		? MsgId()
++		: found.messages.back().msg;
++	_messagesFounds.fire(std::move(found));
++}
++
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -2320,0 +2321,3 @@
++	if (peer->isSecretChat()) {
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -9,0 +10,1 @@
++#include "api/api_authorizations.h"
+@@ -108,1 +109,1 @@
+-				chat->refreshTtlChangeMessages();
++				chat->refreshServiceMessages();
+@@ -111,0 +113,2 @@
++
++	_session->api().authorizations().reload();
+@@ -693,0 +697,11 @@
++	} else if (_session->api()
++			   .authorizations()
++			   .secretChatsDisabledHere()) {
++		LOG(("SecretChats Info: declined request %1, accepting is "
++			"disabled."
++			).arg(rawId));
++		_session->api().request(
++			MTPmessages_DiscardEncryption(
++				MTP_flags(0),
++				MTP_int(rawId))).send();
++		return;
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_privacy_security.cpp b/Telegram/SourceFiles/settings/sections/settings_privacy_security.cpp
+@@ -798,0 +799,23 @@
++
++	builder.addSkip();
++	const auto authorizations = &session->api().authorizations();
++	const auto acceptSecretChats = builder.addButton({
++		.id = u"security/accept_secret_chats"_q,
++		.title = tr::lng_settings_accept_secret_chats(),
++		.st = &st::settingsButtonNoIcon,
++		.toggled = authorizations->secretChatsDisabledHereValue()
++			| rpl::map(!rpl::mappers::_1),
++		.keywords = { u"secret"_q, u"accept"_q, u"encrypted"_q },
++		.highlight = { .rippleShape = true },
++	});
++	if (acceptSecretChats) {
++		acceptSecretChats->toggledChanges(
++		) | rpl::filter([=](bool value) {
++			return (value
++				== authorizations->secretChatsDisabledHere());
++		}) | rpl::on_next([=](bool value) {
++			authorizations->toggleSecretChatsDisabledHere(!value);
++		}, acceptSecretChats->lifetime());
++	}
++	builder.addSkip();
++	builder.addDividerText(tr::lng_settings_accept_secret_chats_about());
+

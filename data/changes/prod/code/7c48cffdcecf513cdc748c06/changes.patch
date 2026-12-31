@@ -1,0 +1,762 @@
+diff --git a/Telegram/SourceFiles/api/api_unread_things.cpp b/Telegram/SourceFiles/api/api_unread_things.cpp
+@@ -52,0 +53,3 @@
++	if (thread && thread->peer()->isSecretChat()) {
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -1513,1 +1513,1 @@
+-	} else if (peer->isMonoforum()) {
++	} else if (peer->isMonoforum() || peer->isSecretChat()) {
+
+diff --git a/Telegram/SourceFiles/data/components/scheduled_messages.cpp b/Telegram/SourceFiles/data/components/scheduled_messages.cpp
+@@ -495,1 +495,2 @@
+-	if (peer->isBroadcast() && !Data::CanSendAnything(peer)) {
++	if (peer->isSecretChat()
++		|| (peer->isBroadcast() && !Data::CanSendAnything(peer))) {
+
+diff --git a/Telegram/SourceFiles/data/data_search_controller.cpp b/Telegram/SourceFiles/data/data_search_controller.cpp
+@@ -187,1 +187,3 @@
+-	if (query.isEmpty() && filter.type() == mtpc_inputMessagesFilterEmpty) {
++	if (peer->isSecretChat()
++		|| (query.isEmpty()
++			&& filter.type() == mtpc_inputMessagesFilterEmpty)) {
+
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -624,7 +624,3 @@
+-	if (_peer->isSecretChat()) {
+-		_sharingDisallowed = rpl::single(true);
+-	} else {
+-		_sharingDisallowed = Data::AllowsForwardingValue(
+-			_peer
+-		) | rpl::map(!rpl::mappers::_1);
+-	}
++	_sharingDisallowed = Data::AllowsForwardingValue(
++		_peer
++	) | rpl::map(!rpl::mappers::_1);
+@@ -3400,5 +3396,1 @@
+-		if (!item) {
+-			return;
+-		} else if (_peer->isSecretChat()
+-			? item->isService()
+-			: !CanReplyToItem(item)) {
++		if (!item || !CanReplyToItem(item)) {
+@@ -3410,3 +3402,1 @@
+-			const auto selected = _peer->isSecretChat()
+-				? HistoryView::SelectedQuote()
+-				: selectedQuote(item);
++			const auto selected = selectedQuote(item);
+@@ -3520,3 +3510,1 @@
+-			if (item
+-				&& !_peer->isSecretChat()
+-				&& !Ui::SkipTranslate(session, selectedText.rich)) {
++			if (item && !Ui::SkipTranslate(session, selectedText.rich)) {
+@@ -3689,3 +3677,1 @@
+-			if (item
+-				&& !_peer->isSecretChat()
+-				&& !Ui::SkipTranslate(session, selectedText.rich)) {
++			if (item && !Ui::SkipTranslate(session, selectedText.rich)) {
+@@ -3810,2 +3795,0 @@
+-						const auto secret = _peer
+-							->isSecretChat();
+@@ -3813,1 +3796,0 @@
+-							&& !secret
+
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -89,1 +88,0 @@
+-#include "data/data_secret_chat.h"
+@@ -169,1 +167,0 @@
+-#include "secret_chats/secret_chats_instance.h"
+@@ -345,4 +342,0 @@
+-, _discardSecretChat(
+-	this,
+-	tr::lng_secret_chat_delete_button(tr::now).toUpper(),
+-	st::historyUnblock)
+@@ -512,1 +505,0 @@
+-	_discardSecretChat->addClickHandler([=] { deleteSecretChat(); });
+@@ -717,1 +709,0 @@
+-	_discardSecretChat->hide();
+@@ -4625,2 +4617,1 @@
+-				|| isReportMessages()
+-				|| isDiscardedSecretChat()))) {
++				|| isReportMessages()))) {
+@@ -4641,1 +4631,0 @@
+-			toggleOne(_discardSecretChat);
+@@ -4649,2 +4638,0 @@
+-		} else if (isDiscardedSecretChat()) {
+-			toggle(_discardSecretChat);
+@@ -4721,1 +4708,0 @@
+-		_discardSecretChat->hide();
+@@ -4862,1 +4848,0 @@
+-		_discardSecretChat->hide();
+@@ -6618,3 +6604,1 @@
+-	const auto type = (!_peer
+-		|| ephemeralReply
+-		|| _peer->isSecretChat())
++	const auto type = (!_peer || ephemeralReply)
+@@ -6703,21 +6686,0 @@
+-void HistoryWidget::deleteSecretChat() {
+-	const auto secretChat = _peer ? _peer->asSecretChat() : nullptr;
+-	if (!secretChat) {
+-		updateControlsVisibility();
+-		return;
+-	}
+-	const auto session = &this->session();
+-	const auto controller = this->controller();
+-	auto box = Ui::MakeConfirmBox({
+-		.text = tr::lng_secret_chat_delete_sure(tr::now),
+-		.confirmed = [=](Fn<void()> &&close) {
+-			close();
+-			Core::App().closeChatFromWindows(secretChat);
+-			session->secretChats().deleteChat(secretChat, false);
+-		},
+-		.confirmText = tr::lng_secret_chat_delete_button(tr::now),
+-		.confirmStyle = &st::attentionBoxButton,
+-	});
+-	controller->show(std::move(box));
+-}
+-
+@@ -7441,5 +7403,0 @@
+-bool HistoryWidget::isDiscardedSecretChat() const {
+-	const auto secretChat = _peer ? _peer->asSecretChat() : nullptr;
+-	return secretChat && (secretChat->state() == SecretChatState::Closed);
+-}
+-
+@@ -8178,1 +8135,0 @@
+-
+@@ -8262,1 +8218,0 @@
+-	_discardSecretChat->setGeometry(fullWidthButtonRect);
+@@ -9157,18 +9112,0 @@
+-	if (const auto secretChat = _peer ? _peer->asSecretChat() : nullptr) {
+-		if (secretChat->valid()) {
+-			switch (secretChat->state()) {
+-			case SecretChatState::Pending:
+-				return Data::SendError(
+-					tr::lng_secret_chat_waiting(
+-					tr::now,
+-					lt_user,
+-					secretChat->user()->shortName()));
+-			case SecretChatState::Closed:
+-				return Data::SendError(
+-					tr::lng_secret_chat_closed(tr::now));
+-			case SecretChatState::Ready:
+-				return Data::SendError();
+-			}
+-		}
+-		return Data::SendError(u"Secret chat is not ready."_q);
+-	}
+@@ -9285,2 +9223,1 @@
+-				|| isReportMessages()
+-				|| isDiscardedSecretChat()))) {
++				|| isReportMessages()))) {
+@@ -10590,7 +10527,1 @@
+-	const auto secretChat = _peer ? _peer->asSecretChat() : nullptr;
+-	const auto shown = _peer
+-		&& (_peer->messagesTTL()
+-			|| (secretChat
+-				&& secretChat->state()
+-					== SecretChatState::Ready));
+-	if (!shown) {
++	if (!_peer || !_peer->messagesTTL()) {
+@@ -11279,4 +11209,0 @@
+-	if (_peer->isSecretChat()) {
+-		_processingReplyTo.quote = {};
+-		_processingReplyTo.quoteOffset = 0;
+-	}
+@@ -11284,3 +11210,0 @@
+-		if (_peer->isSecretChat()) {
+-			return processCancel();
+-		}
+@@ -11321,3 +11245,1 @@
+-	if (_peer->isSecretChat()
+-		? _processingReplyItem->isService()
+-		: !CanReplyToItem(_processingReplyItem)) {
++	if (!CanReplyToItem(_processingReplyItem)) {
+@@ -11730,3 +11651,0 @@
+-	if (_peer->isSecretChat()) {
+-		checkMessagesTTL();
+-	}
+
+diff --git a/Telegram/SourceFiles/history/history_widget.h b/Telegram/SourceFiles/history/history_widget.h
+@@ -520,1 +519,0 @@
+-	void deleteSecretChat();
+@@ -812,1 +810,0 @@
+-	[[nodiscard]] bool isDiscardedSecretChat() const;
+@@ -976,1 +973,0 @@
+-	object_ptr<Ui::FlatButton> _discardSecretChat;
+
+diff --git a/Telegram/SourceFiles/mainwidget.cpp b/Telegram/SourceFiles/mainwidget.cpp
+@@ -1550,0 +1551,14 @@
++	if (peerId) {
++		if (const auto peer = session().data().peerLoaded(peerId)) {
++			if (peer->isSecretChat()) {
++				_controller->showSecretChat(
++					session().data().history(peer),
++					(showAtMsgId > 0)
++						? showAtMsgId
++						: MsgId(),
++					params);
++				return;
++			}
++		}
++	}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -14,0 +15,3 @@
++#include "data/data_document.h"
++#include "data/data_media_types.h"
++#include "data/data_photo.h"
+@@ -27,0 +31,1 @@
++#include "secret_chats/secret_chats_entities.h"
+@@ -39,0 +44,1 @@
++using ChatHelpers::RecordEntities;
+@@ -101,0 +107,9 @@
++EntitiesInText RecordEntities(
++		const HistoryRecord &record,
++		const QString &text) {
++	const auto wire = ParseEntities(record.entitiesTl);
++	return record.out
++		? EntitiesFromSecret(wire)
++		: InboundEntities(text, wire);
++}
++
+@@ -391,0 +406,1 @@
++	const auto entities = EntitiesToSecret(text.entities, entityLayer());
+@@ -399,0 +415,1 @@
++		entities,
+@@ -404,3 +420,6 @@
+-		MTP_flags(replyToRandomId
+-			? Flag::f_reply_to_random_id
+-			: Flag(0)),
++		MTP_flags(
++			(entities.isEmpty() ? Flag(0) : Flag::f_entities)
++			| (replyToRandomId
++				? Flag::f_reply_to_random_id
++				: Flag(
++				0))),
+@@ -411,1 +430,1 @@
+-		MTPVector<SecretApi::MTPMessageEntity>(),
++		MTP_vector<SecretApi::MTPMessageEntity>(entities),
+@@ -1140,0 +1160,1 @@
++			data.ventities().value_or_empty(),
+@@ -1149,0 +1170,1 @@
++			data.ventities().value_or_empty(),
+@@ -1158,0 +1180,1 @@
++			{},
+@@ -1167,0 +1190,1 @@
++			{},
+@@ -1188,0 +1212,1 @@
++		const QVector<SecretApi::MTPMessageEntity> &entities,
+@@ -1192,4 +1216,7 @@
+-	const auto empty = media
+-		&& (media->type()
+-			== SecretApi::mtpc_decryptedMessageMediaEmpty);
+-	if (!media || empty) {
++	using SecretApi::mtpc_decryptedMessageMediaEmpty;
++	using SecretApi::mtpc_decryptedMessageMediaWebPage;
++	const auto textOnly = media
++		&& ((media->type() == mtpc_decryptedMessageMediaEmpty)
++			|| (media->type()
++				== mtpc_decryptedMessageMediaWebPage));
++	if (!media || textOnly) {
+@@ -1200,0 +1228,1 @@
++			entities,
+@@ -1206,0 +1235,2 @@
++			text,
++			entities,
+@@ -1217,0 +1248,1 @@
++		const QVector<SecretApi::MTPMessageEntity> &entities,
+@@ -1234,0 +1266,1 @@
++		entities,
+@@ -1245,0 +1278,1 @@
++		const QVector<SecretApi::MTPMessageEntity> &entities,
+@@ -1255,0 +1289,1 @@
++		.entitiesTl = SerializeEntities(entities),
+@@ -1259,1 +1293,2 @@
+-	const auto replyTo = recordReplyTo(_history.back());
++	const auto &record = _history.back();
++	const auto replyTo = recordReplyTo(record);
+@@ -1275,1 +1310,4 @@
+-		TextWithEntities{ text },
++		TextWithEntities{
++			text,
++			RecordEntities(record, text),
++		},
+@@ -1358,1 +1396,4 @@
+-				TextWithEntities{ record.text },
++				TextWithEntities{
++					record.text,
++					RecordEntities(record, record.text),
++				},
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_media.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_media.cpp
+@@ -20,0 +21,1 @@
++#include "secret_chats/secret_chats_entities.h"
+@@ -27,0 +29,1 @@
++using ChatHelpers::RecordEntities;
+@@ -44,0 +47,4 @@
++	const auto entities = EntitiesToSecret(
++		caption.entities,
++		entityLayer());
++	const auto entitiesTl = SerializeEntities(entities);
+@@ -51,0 +58,1 @@
++		.entitiesTl = entitiesTl,
+@@ -56,0 +64,4 @@
++	const auto shownCaption = TextWithEntities{
++		caption.text,
++		RecordEntities(_history.back(), caption.text),
++	};
+@@ -74,1 +85,1 @@
+-			caption);
++			shownCaption);
+@@ -76,5 +87,3 @@
+-		history(
+-		)->addNewLocalMessage(
+-			std::move(
+-			fields),
+-			caption,
++		history()->addNewLocalMessage(
++			std::move(fields),
++			shownCaption,
+@@ -88,0 +98,1 @@
++		.entitiesTl = entitiesTl,
+@@ -136,0 +147,1 @@
++	const auto entities = ParseEntities(pending.entitiesTl);
+@@ -139,0 +151,1 @@
++			| (entities.isEmpty() ? Flag(0) : Flag::f_entities)
+@@ -148,1 +160,1 @@
+-		MTPVector<SecretApi::MTPMessageEntity>(),
++		MTP_vector<SecretApi::MTPMessageEntity>(entities),
+@@ -212,0 +225,9 @@
++		if (const auto media = item->media()) {
++			if (const auto photo = media->photo()) {
++				photo->uploadingData = nullptr;
++			} else if (const auto document = media->document()) {
++				document->status = FileReady;
++				document->uploadingData = nullptr;
++			}
++			session().data().requestItemRepaint(item);
++		}
+@@ -235,0 +257,2 @@
++		const QString &text,
++		const QVector<SecretApi::MTPMessageEntity> &entities,
+@@ -253,0 +277,2 @@
++		text,
++		entities,
+@@ -266,0 +292,2 @@
++		const QString &text,
++		const QVector<SecretApi::MTPMessageEntity> &entities,
+@@ -276,0 +304,2 @@
++		.text = text,
++		.entitiesTl = SerializeEntities(entities),
+@@ -321,3 +350,9 @@
+-	const auto caption = materialized
+-		? TextWithEntities{ materialized->caption }
+-		: tr::marked();
++	const auto captionText = !record.text.isEmpty()
++		? record.text
++		: materialized
++		? materialized->caption
++		: QString();
++	const auto caption = TextWithEntities{
++		captionText,
++		RecordEntities(record, captionText),
++	};
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_entities.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_entities.cpp
+@@ -0,0 +1,335 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "secret_chats/secret_chats_entities.h"
++
++#include "data/stickers/data_custom_emoji.h"
++#include "ui/basic_click_handlers.h"
++
++namespace SecretChats {
++namespace {
++
++constexpr auto kNewEntitiesLayer = 101;
++constexpr auto kSpoilerAndCustomEmojiLayer = 144;
++
++[[nodiscard]] bool IsFormattingEntity(const EntityInText &entity) {
++	switch (entity.type()) {
++	case EntityType::Bold:
++	case EntityType::Italic:
++	case EntityType::Underline:
++	case EntityType::StrikeOut:
++	case EntityType::Code:
++	case EntityType::Pre:
++	case EntityType::Blockquote:
++	case EntityType::Spoiler:
++	case EntityType::CustomUrl:
++	case EntityType::CustomEmoji:
++		return true;
++	}
++	return false;
++}
++
++} // namespace
++
++QVector<SecretApi::MTPMessageEntity> EntitiesToSecret(
++		const EntitiesInText &entities,
++		int32 layer) {
++	auto result = QVector<SecretApi::MTPMessageEntity>();
++	result.reserve(entities.size());
++	for (const auto &entity : entities) {
++		if (entity.length() <= 0) {
++			continue;
++		}
++		const auto offset = MTP_int(entity.offset());
++		const auto length = MTP_int(entity.length());
++		switch (entity.type()) {
++		case EntityType::Mention:
++			result.push_back(
++				SecretApi::MTP_messageEntityMention(
++					offset,
++					length));
++			break;
++		case EntityType::Hashtag:
++			result.push_back(
++				SecretApi::MTP_messageEntityHashtag(
++					offset,
++					length));
++			break;
++		case EntityType::Url:
++			result.push_back(
++				SecretApi::MTP_messageEntityUrl(
++					offset,
++					length));
++			break;
++		case EntityType::Email:
++			result.push_back(
++				SecretApi::MTP_messageEntityEmail(
++					offset,
++					length));
++			break;
++		case EntityType::Bold:
++			result.push_back(
++				SecretApi::MTP_messageEntityBold(
++					offset,
++					length));
++			break;
++		case EntityType::Italic:
++			result.push_back(
++				SecretApi::MTP_messageEntityItalic(
++					offset,
++					length));
++			break;
++		case EntityType::Code:
++			result.push_back(
++				SecretApi::MTP_messageEntityCode(
++					offset,
++					length));
++			break;
++		case EntityType::Pre:
++			result.push_back(
++				SecretApi::MTP_messageEntityPre(
++					offset,
++					length,
++					MTP_string(entity.data())));
++			break;
++		case EntityType::CustomUrl: {
++			const auto external
++				= UrlClickHandler::ExternalUrlFromInternalUrl(
++				entity.data());
++			result.push_back(
++				SecretApi::MTP_messageEntityTextUrl(
++				offset,
++				length,
++				MTP_string(
++					external.isEmpty()
++						? entity.data()
++						: external)));
++		} break;
++		case EntityType::Underline:
++			if (layer >= kNewEntitiesLayer) {
++				result.push_back(
++					SecretApi::MTP_messageEntityUnderline(
++						offset,
++						length));
++			}
++			break;
++		case EntityType::StrikeOut:
++			if (layer >= kNewEntitiesLayer) {
++				result.push_back(
++					SecretApi::MTP_messageEntityStrike(
++						offset,
++						length));
++			}
++			break;
++		case EntityType::Spoiler:
++			if (layer >= kSpoilerAndCustomEmojiLayer) {
++				result.push_back(
++					SecretApi::MTP_messageEntitySpoiler(
++						offset,
++						length));
++			}
++			break;
++		case EntityType::CustomEmoji:
++			if (layer >= kSpoilerAndCustomEmojiLayer) {
++				if (const auto id
++					= Data::ParseCustomEmojiData(
++						entity.data())) {
++					using SecretApi::
++						MTP_messageEntityCustomEmoji;
++					result.push_back(
++						MTP_messageEntityCustomEmoji(
++							offset,
++							length,
++							MTP_long(id)));
++				}
++			}
++			break;
++		}
++	}
++	return result;
++}
++
++EntitiesInText EntitiesFromSecret(
++		const QVector<SecretApi::MTPMessageEntity> &entities) {
++	auto result = EntitiesInText();
++	result.reserve(entities.size());
++	for (const auto &entity : entities) {
++		entity.match([&](
++			const SecretApi::MTPDmessageEntityUnknown &) {
++		}, [&](const SecretApi::MTPDmessageEntityMention &d) {
++			result.push_back({
++				EntityType::Mention,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityHashtag &d) {
++			result.push_back({
++				EntityType::Hashtag,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityBotCommand &d) {
++			result.push_back({
++				EntityType::BotCommand,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityUrl &d) {
++			result.push_back({
++				EntityType::Url,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityEmail &d) {
++			result.push_back({
++				EntityType::Email,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityBold &d) {
++			result.push_back({
++				EntityType::Bold,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityItalic &d) {
++			result.push_back({
++				EntityType::Italic,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityCode &d) {
++			result.push_back({
++				EntityType::Code,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityPre &d) {
++			result.push_back({
++				EntityType::Pre,
++				d.voffset().v,
++				d.vlength().v,
++				qs(d.vlanguage()),
++			});
++		}, [&](const SecretApi::MTPDmessageEntityTextUrl &d) {
++			result.push_back({
++				EntityType::CustomUrl,
++				d.voffset().v,
++				d.vlength().v,
++				qs(d.vurl()),
++			});
++		}, [&](const SecretApi::MTPDmessageEntityMentionName &) {
++		}, [&](const SecretApi::MTPDmessageEntityPhone &d) {
++			result.push_back({
++				EntityType::Phone,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityCashtag &d) {
++			result.push_back({
++				EntityType::Cashtag,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityBankCard &d) {
++			result.push_back({
++				EntityType::BankCard,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityUnderline &d) {
++			result.push_back({
++				EntityType::Underline,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityStrike &d) {
++			result.push_back({
++				EntityType::StrikeOut,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityBlockquote &d) {
++			result.push_back({
++				EntityType::Blockquote,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntitySpoiler &d) {
++			result.push_back({
++				EntityType::Spoiler,
++				d.voffset().v,
++				d.vlength().v,
++			});
++		}, [&](const SecretApi::MTPDmessageEntityCustomEmoji &d) {
++			result.push_back(
++				{
++					EntityType::CustomEmoji,
++					d.voffset().v,
++					d.vlength().v,
++					Data::SerializeCustomEmojiId(
++						d.vdocument_id().v),
++				});
++		});
++	}
++	return result;
++}
++
++EntitiesInText InboundEntities(
++		const QString &text,
++		const QVector<SecretApi::MTPMessageEntity> &entities) {
++	auto result = TextUtilities::ParseEntities(
++		text,
++		TextParseLinks
++			| TextParseMentions
++			| TextParseHashtags
++			| TextParseBotCommands).entities;
++	for (const auto &entity : EntitiesFromSecret(entities)) {
++		if (IsFormattingEntity(entity)
++			&& (entity.offset() >= 0)
++			&& (entity.length() > 0)
++			&& (entity.offset() <= text.size())
++			&& (entity.length() <= text.size()
++				- entity.offset())) {
++			result.push_back(entity);
++		}
++	}
++	ranges::stable_sort(result, std::less<>(), &EntityInText::offset);
++	return result;
++}
++
++QByteArray SerializeEntities(
++		const QVector<SecretApi::MTPMessageEntity> &entities) {
++	if (entities.isEmpty()) {
++		return QByteArray();
++	}
++	const auto boxed = MTPVector<SecretApi::MTPMessageEntity>(
++		MTP_vector<SecretApi::MTPMessageEntity>(entities));
++	auto serialized = mtpBuffer();
++	boxed.write(serialized);
++	return QByteArray(
++		reinterpret_cast<const char*>(serialized.constData()),
++		serialized.size() * sizeof(mtpPrime));
++}
++
++QVector<SecretApi::MTPMessageEntity> ParseEntities(
++		const QByteArray &serialized) {
++	if (serialized.isEmpty() || (serialized.size() % 4 != 0)) {
++		return {};
++	}
++	const auto prime = reinterpret_cast<const mtpPrime*>(
++		serialized.constData());
++	auto from = prime;
++	const auto end = prime + serialized.size() / sizeof(mtpPrime);
++	auto result = MTPVector<SecretApi::MTPMessageEntity>();
++	if (!result.read(from, end)) {
++		return {};
++	}
++	return result.v;
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_entities.h b/Telegram/SourceFiles/secret_chats/secret_chats_entities.h
+@@ -0,0 +1,32 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "secret_scheme.h"
++#include "ui/text/text_entity.h"
++
++namespace SecretChats {
++
++[[nodiscard]] QVector<SecretApi::MTPMessageEntity> EntitiesToSecret(
++	const EntitiesInText &entities,
++	int32 layer);
++
++[[nodiscard]] EntitiesInText EntitiesFromSecret(
++	const QVector<SecretApi::MTPMessageEntity> &entities);
++
++[[nodiscard]] EntitiesInText InboundEntities(
++	const QString &text,
++	const QVector<SecretApi::MTPMessageEntity> &entities);
++
++[[nodiscard]] QByteArray SerializeEntities(
++	const QVector<SecretApi::MTPMessageEntity> &entities);
++
++[[nodiscard]] QVector<SecretApi::MTPMessageEntity> ParseEntities(
++	const QByteArray &serialized);
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/window/window_session_controller.cpp b/Telegram/SourceFiles/window/window_session_controller.cpp
+@@ -94,0 +95,1 @@
++#include "history/view/history_view_secret_section.h"
+@@ -1595,0 +1597,10 @@
++void SessionNavigation::showSecretChat(
++		not_null<History*> history,
++		MsgId itemId,
++		const SectionShow &params) {
++	auto memento = std::make_shared<HistoryView::SecretMemento>(
++		history,
++		itemId);
++	showSection(std::move(memento), params);
++}
++
+@@ -1603,0 +1615,2 @@
++	} else if (thread->peer()->isSecretChat()) {
++		showSecretChat(thread->asHistory(), itemId, params);
+
+diff --git a/Telegram/SourceFiles/window/window_session_controller.h b/Telegram/SourceFiles/window/window_session_controller.h
+@@ -269,0 +270,4 @@
++	void showSecretChat(
++		not_null<History*> history,
++		MsgId itemId = 0,
++		const SectionShow &params = SectionShow());
+

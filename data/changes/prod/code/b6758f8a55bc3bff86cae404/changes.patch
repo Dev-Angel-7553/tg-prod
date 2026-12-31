@@ -1,0 +1,130 @@
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_key_box.cpp b/Telegram/SourceFiles/boxes/secret_chat_key_box.cpp
+@@ -27,1 +27,14 @@
+-[[nodiscard]] QImage GenerateIdenticon(const QByteArray &keyHash, int size) {
++[[nodiscard]] QString HexText(const QByteArray &keyHash) {
++	auto lines = QStringList();
++	for (auto i = 0; i != kHexLines; ++i) {
++		const auto line = keyHash.mid(
++			i * kHexLineBytes,
++			kHexLineBytes);
++		lines.push_back(QString::fromLatin1(line.toHex()));
++	}
++	return lines.join('\n');
++}
++
++} // namespace
++
++QImage SecretChatKeyImage(const QByteArray &keyHash, int size) {
+@@ -65,13 +77,0 @@
+-[[nodiscard]] QString HexText(const QByteArray &keyHash) {
+-	auto lines = QStringList();
+-	for (auto i = 0; i != kHexLines; ++i) {
+-		const auto line = keyHash.mid(
+-			i * kHexLineBytes,
+-			kHexLineBytes);
+-		lines.push_back(QString::fromLatin1(line.toHex()));
+-	}
+-	return lines.join('\n');
+-}
+-
+-} // namespace
+-
+@@ -91,1 +91,1 @@
+-		*identicon = GenerateIdenticon(keyHash, size);
++		*identicon = SecretChatKeyImage(keyHash, size);
+
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_key_box.h b/Telegram/SourceFiles/boxes/secret_chat_key_box.h
+@@ -15,0 +16,2 @@
++[[nodiscard]] QImage SecretChatKeyImage(const QByteArray &keyHash, int size);
++
+
+diff --git a/Telegram/SourceFiles/data/data_peer.cpp b/Telegram/SourceFiles/data/data_peer.cpp
+@@ -844,1 +844,4 @@
+-	if (isRepliesChat() || isVerifyCodes() || !allowsForwarding()) {
++	if (isSecretChat()
++		|| isRepliesChat()
++		|| isVerifyCodes()
++		|| !allowsForwarding()) {
+@@ -1922,1 +1925,3 @@
+-	if (const auto user = asUser()) {
++	if (isSecretChat()) {
++		return true;
++	} else if (const auto user = asUser()) {
+
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -3514,1 +3514,3 @@
+-			if (item && !Ui::SkipTranslate(session, selectedText.rich)) {
++			if (item
++				&& !_peer->isSecretChat()
++				&& !Ui::SkipTranslate(session, selectedText.rich)) {
+@@ -3681,1 +3683,3 @@
+-			if (item && !Ui::SkipTranslate(session, selectedText.rich)) {
++			if (item
++				&& !_peer->isSecretChat()
++				&& !Ui::SkipTranslate(session, selectedText.rich)) {
+@@ -3799,0 +3804,2 @@
++						const auto secret = _peer
++							->isSecretChat();
+@@ -3800,0 +3807,1 @@
++							&& !secret
+
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+@@ -4609,1 +4609,3 @@
+-		crl::on_main(session, [session, id = fullId()]{
++		crl::on_main(
++			session,
++			[session, id = fullId()]{
+@@ -4611,0 +4614,2 @@
++				session->data()
++					.sendHistoryChangeNotifications();
+@@ -4770,0 +4775,3 @@
++	if (_history->peer->isSecretChat() && out()) {
++		return (id > _history->outboxReadTillId());
++	}
+@@ -5237,1 +5244,2 @@
+-	const auto sender = [&]() -> std::optional<QString> {
++	const auto sender
++		= [&]() -> std::optional<QString> {
+@@ -5240,1 +5248,2 @@
+-		} else if (!_history->peer->isUser() || isGuestChatBotMessage()) {
++		} else if (!_history->peer->asOneOnOne()
++			|| isGuestChatBotMessage()) {
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp b/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp
+@@ -94,0 +95,3 @@
++	if (peer->isSecretChat()) {
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_actions.cpp b/Telegram/SourceFiles/info/profile/info_profile_actions.cpp
+@@ -3311,1 +3311,1 @@
+-	AddActionButton(
++	const auto button = AddActionButton(
+@@ -3322,1 +3322,25 @@
+-		&st::infoIconEncryptionKey);
++		&st::infoIconEncryptionKey)->entity();
++
++	const auto size = st::infoSecretChatKeySize;
++	const auto preview = Ui::CreateChild<Ui::RpWidget>(button);
++	preview->resize(size, size);
++	preview->setAttribute(Qt::WA_TransparentForMouseEvents);
++	preview->show();
++	const auto image = preview->lifetime().make_state<QImage>();
++	chat->keyHashValue(
++	) | rpl::on_next([=](const QByteArray &keyHash) {
++		*image = SecretChatKeyImage(keyHash, size);
++		preview->update();
++	}, preview->lifetime());
++	button->sizeValue(
++	) | rpl::on_next([=](QSize buttonSize) {
++		preview->moveToRight(
++			st::settingsButtonRightSkip,
++			(buttonSize.height() - size) / 2,
++			buttonSize.width());
++	}, preview->lifetime());
++	preview->paintRequest(
++	) | rpl::on_next([=] {
++		auto p = QPainter(preview);
++		p.drawImage(0, 0, *image);
++	}, preview->lifetime());
+

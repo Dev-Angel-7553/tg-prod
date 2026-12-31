@@ -1,0 +1,104 @@
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_voice_draft.cpp b/Telegram/SourceFiles/history/view/controls/history_view_voice_draft.cpp
+@@ -11,0 +12,1 @@
++#include "history/view/controls/history_view_voice_live_text.h"
+@@ -15,0 +17,1 @@
++#include "speech/speech_recognizer.h"
+@@ -18,0 +21,6 @@
++namespace {
++
++constexpr auto kSaveEditsDelay = crl::time(500);
++
++} // namespace
++
+@@ -44,0 +53,2 @@
++			_hadLiveText = draft.options.liveText;
++			_editedText = draft.options.editedText;
+@@ -60,0 +71,25 @@
++void VoiceDraft::watchEdits(
++		not_null<VoiceLiveText*> liveText,
++		Fn<void()> save) {
++	_saveEdits.setCallback(std::move(save));
++	liveText->edits() | rpl::on_next([=] {
++		_saveEdits.callOnce(kSaveEditsDelay);
++	}, _lifetime);
++}
++
++bool VoiceDraft::editsPending() const {
++	return _saveEdits.isActive();
++}
++
++void VoiceDraft::saveText(
++		Storage::VoiceDraftOptions &options,
++		const VoiceLiveText *liveText) {
++	_saveEdits.cancel();
++	if (liveText) {
++		_hadLiveText = true;
++		_editedText = liveText->editedText();
++	}
++	options.liveText = _hadLiveText;
++	options.editedText = _editedText;
++}
++
+@@ -68,0 +104,1 @@
++		const VoiceLiveText *liveText,
+@@ -72,0 +109,1 @@
++	saveText(draft.options, liveText);
+@@ -83,0 +121,1 @@
++		const VoiceLiveText *liveText,
+@@ -86,0 +125,1 @@
++	saveText(options, liveText);
+@@ -196,0 +236,28 @@
++	restoreVoiceText(saved.options);
++}
++
++void VoiceRecordBar::restoreVoiceText(
++		const Storage::VoiceDraftOptions &options) {
++	const auto session = &_show->session();
++	if (!options.liveText || !Speech::Recognizer::Ready(session)) {
++		return;
++	}
++	_recognizer = std::make_shared<Speech::Recognizer>(session);
++	lockRecognizer();
++	if (!_liveText) {
++		return;
++	}
++	_liveText->pause();
++	if (options.editedText) {
++		_liveText->restoreEditedText(*options.editedText);
++		_recognizer->stop();
++	} else {
++		const auto duration = _data.duration / 1000.;
++		if (options.left > 0. || options.right < 1.) {
++			_liveText->setTrim(
++				{ options.left * duration, options.right * duration },
++				false);
++		}
++		_pausedRawDuration = _data.duration;
++		_recognizer->restoreDraft(_data.content, _liveText->lifetime());
++	}
+@@ -199,0 +267,8 @@
++	if (_liveText
++		&& (!_recognizer->stoppedAt() || _recognizer->overflowed())) {
++		discardRecognition();
++	}
++	if (_liveText) {
++		_liveText->resume((_data.duration - _pausedRawDuration) / 1000.);
++	}
++	_pausedRawDuration = 0;
+@@ -204,1 +279,3 @@
+-	::Media::Capture::instance()->start();
++	::Media::Capture::instance()->start(
++		nullptr,
++		_recognizer ? _recognizer->tap() : nullptr);
+@@ -223,1 +300,6 @@
+-	if (_draft->save(_data, draftOptions(), audioChanged, done)) {
++	if (_draft->save(
++			_data,
++			draftOptions(),
++			_liveText.get(),
++			audioChanged,
++			done)) {
+@@ -256,1 +338,1 @@
+-	_draft->detach(peekTTLState(), std::move(capture), done);
++	_draft->detach(peekTTLState(), _liveText.get(), std::move(capture), done);
+

@@ -1,0 +1,1672 @@
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -28,0 +29,1 @@
++#include "data/data_secret_chat.h"
+@@ -36,0 +38,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -1407,0 +1410,6 @@
++	if (const auto peer = session->data().peerLoaded(file->to.peer)) {
++		if (const auto secret = peer->asSecretChat()) {
++			session->secretChats().sendFile(secret, file);
++			return;
++		}
++	}
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -4845,0 +4846,4 @@
++	if (peerIsSecretChat(localId.peer)) {
++		_session->secretChats().sendUploadedFile(localId, info);
++		return;
++	}
+@@ -4859,0 +4864,4 @@
++	if (peerIsSecretChat(localId.peer)) {
++		_session->secretChats().sendUploadedFile(localId, info);
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/data/data_chat_participant_status.cpp b/Telegram/SourceFiles/data/data_chat_participant_status.cpp
+@@ -241,1 +241,1 @@
+-			&& (rights & ChatRestriction::SendOther);
++			&& (rights & kSecretChatSendRights);
+
+diff --git a/Telegram/SourceFiles/data/data_chat_participant_status.h b/Telegram/SourceFiles/data/data_chat_participant_status.h
+@@ -79,0 +80,9 @@
++inline constexpr auto kSecretChatSendRights = ChatRestrictions()
++	| ChatRestriction::SendOther
++	| ChatRestriction::SendPhotos
++	| ChatRestriction::SendVideos
++	| ChatRestriction::SendFiles
++	| ChatRestriction::SendMusic
++	| ChatRestriction::SendVoiceMessages
++	| ChatRestriction::SendVideoMessages;
++
+
+diff --git a/Telegram/SourceFiles/data/data_peer_values.cpp b/Telegram/SourceFiles/data/data_peer_values.cpp
+@@ -218,1 +218,1 @@
+-		if (!(rights & ChatRestriction::SendOther)) {
++		if (!(rights & kSecretChatSendRights)) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -9,0 +10,1 @@
++#include "api/api_common.h"
+@@ -23,0 +25,1 @@
++#include "secret_chats/secret_chats_chat_helpers.h"
+@@ -25,0 +28,1 @@
++#include "secret_chats/secret_chats_media.h"
+@@ -34,0 +38,3 @@
++using ChatHelpers::BuildWrapper;
++
++
+@@ -40,1 +46,29 @@
+-[[nodiscard]] QByteArray BuildWrapper(
++[[nodiscard]] MTPInputEncryptedFile InputEncryptedFile(
++		const OutboxFile &file) {
++	switch (file.kind) {
++	case OutboxFileKind::Remote:
++		return MTP_inputEncryptedFile(
++			MTP_long(file.id),
++			MTP_long(file.accessHash));
++	case OutboxFileKind::Uploaded:
++		return file.big
++			? MTP_inputEncryptedFileBigUploaded(
++				MTP_long(file.id),
++				MTP_int(file.parts),
++				MTP_int(file.fingerprint))
++			: MTP_inputEncryptedFileUploaded(
++				MTP_long(file.id),
++				MTP_int(file.parts),
++				MTP_string(),
++				MTP_int(file.fingerprint));
++	case OutboxFileKind::None:
++		break;
++	}
++	return MTP_inputEncryptedFileEmpty();
++}
++
++} // namespace
++
++namespace ChatHelpers {
++
++QByteArray BuildWrapper(
+@@ -67,1 +101,1 @@
+-} // namespace
++} // namespace ChatHelpers
+@@ -495,0 +530,29 @@
++	if (op.file.kind != OutboxFileKind::None) {
++		const auto fileDone = [=](
++			const MTPmessages_SentEncryptedMessage
++						      &result) {
++			result.match(
++				[&](const MTPDmessages_sentEncryptedFile
++						&data) {
++					applySentFile(
++						randomId,
++						data.vdate().v,
++						data.vfile());
++				},
++				[&](const MTPDmessages_sentEncryptedMessage
++						&data) {
++					applySent(randomId, data.vdate().v);
++				});
++		};
++		history->sendRequestId = session().api().request(
++			MTPmessages_SendEncryptedFile(
++				MTP_flags(0),
++				inputChat(),
++				MTP_long(randomId),
++				MTP_bytes(data),
++				InputEncryptedFile(op.file))
++		).done(fileDone).fail(fail).afterRequest(
++			history->sendRequestId
++		).send();
++		return;
++	}
+@@ -534,0 +598,5 @@
++void Chat::failUploadedFile(int64 msgId) {
++	_pendingUploads.remove(msgId);
++	dropSendingMedia(msgId);
++}
++
+@@ -593,5 +661,1 @@
+-void Chat::handleEncrypted(const QByteArray &data, TimeId date) {
+-	processEnvelope(data, date, true);
+-}
+-
+-void Chat::processEnvelope(
++void Chat::handleEncrypted(
+@@ -600,1 +664,7 @@
+-		bool allowPark) {
++		const EnvelopeFile &file) {
++	processEnvelope({ data, date, file }, true);
++}
++
++void Chat::processEnvelope(ParkedEnvelope &&envelope, bool allowPark) {
++	const auto &data = envelope.data;
++	const auto date = envelope.date;
+@@ -613,1 +683,1 @@
+-		_parkedEnvelopes.push_back({ data, date });
++		_parkedEnvelopes.push_back(std::move(envelope));
+@@ -628,1 +698,2 @@
+-				decrypted->version);
++				decrypted->version,
++				envelope.file);
+@@ -642,1 +713,2 @@
+-				decrypted->version);
++				decrypted->version,
++				envelope.file);
+@@ -661,1 +733,2 @@
+-				decrypted->version);
++				decrypted->version,
++				envelope.file);
+@@ -675,1 +748,1 @@
+-		_unknownKeyParked.push_back({ data, date });
++		_unknownKeyParked.push_back(std::move(envelope));
+@@ -707,2 +780,2 @@
+-	for (const auto &[data, date] : base::take(_unknownKeyParked)) {
+-		processEnvelope(data, date, false);
++	for (auto &envelope : base::take(_unknownKeyParked)) {
++		processEnvelope(std::move(envelope), false);
+@@ -727,2 +800,2 @@
+-	for (const auto &[data, date] : base::take(_parkedEnvelopes)) {
+-		handleEncrypted(data, date);
++	for (auto &envelope : base::take(_parkedEnvelopes)) {
++		processEnvelope(std::move(envelope), true);
+@@ -735,1 +808,2 @@
+-		int version) {
++		int version,
++		const EnvelopeFile &file) {
+@@ -849,0 +924,1 @@
++		.file = file,
+@@ -922,1 +997,1 @@
+-		applyInboundText(
++		applyInboundMessage(
+@@ -926,1 +1001,2 @@
+-			qs(data.vmessage()));
++			qs(data.vmessage()),
++			data.vmedia());
+@@ -928,1 +1004,1 @@
+-		applyInboundText(
++		applyInboundMessage(
+@@ -932,1 +1008,2 @@
+-			qs(data.vmessage()));
++			qs(data.vmessage()),
++			data.vmedia());
+@@ -934,1 +1011,1 @@
+-		applyInboundText(
++		applyInboundMessage(
+@@ -938,1 +1015,2 @@
+-			qs(data.vmessage()));
++			qs(data.vmessage()),
++			&data.vmedia());
+@@ -940,1 +1018,1 @@
+-		applyInboundText(
++		applyInboundMessage(
+@@ -944,1 +1022,2 @@
+-			qs(data.vmessage()));
++			qs(data.vmessage()),
++			&data.vmedia());
+@@ -957,0 +1037,16 @@
++void Chat::applyInboundMessage(
++		const PendingInbound &message,
++		uint64 randomId,
++		int32 ttl,
++		const QString &text,
++		const SecretApi::MTPDecryptedMessageMedia *media) {
++	const auto empty = media
++		&& (media->type()
++			== SecretApi::mtpc_decryptedMessageMediaEmpty);
++	if (!media || empty) {
++		applyInboundText(message, randomId, ttl, text);
++	} else {
++		applyInboundMedia(message, randomId, ttl, *media);
++	}
++}
++
+@@ -1017,0 +1113,12 @@
++	const auto dropped = ranges::remove_if(
++		_history,
++		[](const HistoryRecord &record) {
++			return record.out
++				&& !record.ttlChange
++				&& !record.mediaTl.isEmpty()
++				&& !record.file.valid();
++		});
++	if (dropped != end(_history)) {
++		_history.erase(dropped, end(_history));
++		persistHistory();
++	}
+@@ -1031,4 +1138,5 @@
+-		const auto item = history->addNewLocalMessage(
+-			{
+-				.id = MsgId(record.msgId),
+-				.flags = record.out
++		const auto item = record.mediaTl.isEmpty()
++			? history->addNewLocalMessage(
++				{
++					.id = MsgId(record.msgId),
++					.flags = record.out
+@@ -1036,10 +1144,13 @@
+-					: MessageFlags(record.unread
+-					? MessageFlag::ClientSideUnread
+-						: MessageFlag()),
+-				.from = record.out
+-					? session().userPeerId()
+-					: user()->id,
+-				.date = record.date,
+-			},
+-			TextWithEntities{ record.text },
+-			MTP_messageMediaEmpty());
++						: MessageFlags(
++							record.unread
++							? MessageFlag::
++							ClientSideUnread
++							: MessageFlag()),
++					.from = record.out
++						? session().userPeerId()
++						: user()->id,
++					.date = record.date,
++				},
++				TextWithEntities{ record.text },
++				MTP_messageMediaEmpty()).get()
++			: materializeMediaItem(record);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -10,0 +11,2 @@
++#include "secret_chats/secret_chats_chat_media.h"
++#include "secret_chats/secret_chats_encryption.h"
+@@ -19,0 +22,4 @@
++namespace Api {
++struct RemoteFileInfo;
++} // namespace Api
++
+@@ -59,0 +66,8 @@
++	[[nodiscard]] FullMsgId sendFile(
++		uint64 fileId,
++		const FileSecret &secret,
++		const SecretApi::MTPDecryptedMessageMedia &media,
++		const TextWithEntities &caption,
++		const MTPMessageMedia &previewMedia);
++	void sendUploadedFile(int64 msgId, const Api::RemoteFileInfo &info);
++	void failUploadedFile(int64 msgId);
+@@ -65,1 +79,4 @@
+-	void handleEncrypted(const QByteArray &data, TimeId date);
++	void handleEncrypted(
++		const QByteArray &data,
++		TimeId date,
++		const EnvelopeFile &file);
+@@ -131,0 +149,4 @@
++	void applySentFile(
++		uint64 randomId,
++		TimeId date,
++		const MTPEncryptedFile &file);
+@@ -136,0 +158,6 @@
++	void enqueueUploadedFile(
++		int64 msgId,
++		const PendingUpload &pending,
++		const Api::RemoteFileInfo &info);
++	void dropSendingMedia(int64 msgId);
++
+@@ -142,4 +169,7 @@
+-	void processEnvelope(
+-		const QByteArray &data,
+-		TimeId date,
+-		bool allowPark);
++	struct ParkedEnvelope {
++		QByteArray data;
++		TimeId date = 0;
++		EnvelopeFile file;
++	};
++
++	void processEnvelope(ParkedEnvelope &&envelope, bool allowPark);
+@@ -155,1 +185,2 @@
+-		int version);
++		int version,
++		const EnvelopeFile &file);
+@@ -158,0 +190,6 @@
++	void applyInboundMessage(
++		const PendingInbound &message,
++		uint64 randomId,
++		int32 ttl,
++		const QString &text,
++		const SecretApi::MTPDecryptedMessageMedia *media);
+@@ -163,0 +201,5 @@
++	void applyInboundMedia(
++		const PendingInbound &message,
++		uint64 randomId,
++		int32 ttl,
++		const SecretApi::MTPDecryptedMessageMedia &media);
+@@ -181,0 +224,10 @@
++	void addMediaMessage(
++		int64 msgId,
++		uint64 randomId,
++		bool out,
++		bool unread,
++		int32 ttl,
++		TimeId date,
++		const SecretApi::MTPDecryptedMessageMedia &media,
++		const EnvelopeFile &file);
++	HistoryItem *materializeMediaItem(const HistoryRecord &record);
+@@ -210,2 +262,2 @@
+-	std::vector<std::pair<QByteArray, TimeId>> _parkedEnvelopes;
+-	std::vector<std::pair<QByteArray, TimeId>> _unknownKeyParked;
++	std::vector<ParkedEnvelope> _parkedEnvelopes;
++	std::vector<ParkedEnvelope> _unknownKeyParked;
+@@ -218,0 +271,2 @@
++	base::flat_map<int64, PendingUpload> _pendingUploads;
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_helpers.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat_helpers.h
+@@ -0,0 +1,13 @@
++#pragma once
++
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_scheme.h"
++
++namespace SecretChats::ChatHelpers {
++
++[[nodiscard]] QByteArray BuildWrapper(
++		ChatState &state,
++		int xIn,
++		const SecretApi::MTPDecryptedMessage &message);
++
++} // namespace SecretChats::ChatHelpers
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_media.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_media.cpp
+@@ -0,0 +1,295 @@
++#include "secret_chats/secret_chats_chat_media.h"
++
++#include "api/api_common.h"
++#include "apiwrap.h"
++#include "base/call_delayed.h"
++#include "base/unixtime.h"
++#include "data/data_document.h"
++#include "data/data_photo.h"
++#include "data/data_secret_chat.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_item_components.h"
++#include "history/history_item_helpers.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_chat_helpers.h"
++#include "secret_chats/secret_chats_encryption.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "secret_chats/secret_chats_media.h"
++#include "storage/storage_account.h"
++
++namespace SecretChats {
++
++using ChatHelpers::BuildWrapper;
++
++FullMsgId Chat::sendFile(
++		uint64 fileId,
++		const FileSecret &secret,
++		const SecretApi::MTPDecryptedMessageMedia &media,
++		const TextWithEntities &caption,
++		const MTPMessageMedia &previewMedia) {
++	Expects(_state.state == State::Ready);
++	Expects(secret.valid());
++
++	const auto randomId = allocateRandomId();
++	const auto msgId = ++_state.lastMsgId;
++	const auto date = base::unixtime::now();
++	rememberItem(randomId, msgId);
++	_history.push_back({
++		.msgId = msgId,
++		.randomId = randomId,
++		.out = true,
++		.ttl = _state.ttl,
++		.date = date,
++		.mediaTl = SerializeMedia(media),
++	});
++	persistHistory();
++	history()->addNewLocalMessage(
++		{
++			.id = MsgId(msgId),
++			.flags = NewMessageFlags(_peer),
++			.from = session().userPeerId(),
++			.date = date,
++		},
++		caption,
++		previewMedia);
++
++	_pendingUploads[msgId] = {
++		.randomId = randomId,
++		.fileId = fileId,
++		.fingerprint = FileFingerprint(secret),
++		.mediaTl = SerializeMedia(media),
++	};
++	return { _peer->id, MsgId(msgId) };
++}
++
++void Chat::sendUploadedFile(int64 msgId, const Api::RemoteFileInfo &info) {
++	const auto i = _pendingUploads.find(msgId);
++	if (i == end(_pendingUploads)) {
++		return;
++	}
++	const auto pending = i->second;
++	_pendingUploads.erase(i);
++	if (_state.state != State::Ready) {
++		LOG(
++			("SecretChats Error: upload finished for not-ready "
++				"chat %1."
++			).arg(_state.rawId));
++		return;
++	}
++	enqueueUploadedFile(msgId, pending, info);
++}
++
++void Chat::enqueueUploadedFile(
++		int64 msgId,
++		const PendingUpload &pending,
++		const Api::RemoteFileInfo &info) {
++	const auto media = ParseMedia(pending.mediaTl);
++	if (!media) {
++		LOG(("SecretChats Error: lost media for upload in chat %1."
++			).arg(_state.rawId));
++		return;
++	}
++	auto file = OutboxFile{
++		.kind = OutboxFileKind::Uploaded,
++		.id = pending.fileId,
++		.fingerprint = pending.fingerprint,
++	};
++	info.file.match([&](const MTPDinputFile &data) {
++		file.parts = data.vparts().v;
++	}, [&](const MTPDinputFileBig &data) {
++		file.parts = data.vparts().v;
++		file.big = true;
++	}, [&](const MTPDinputFileStoryDocument &) {
++		LOG(("SecretChats Error: story document upload in chat %1."
++			).arg(_state.rawId));
++	});
++
++	const auto message = SecretApi::MTP_decryptedMessage(
++		MTP_flags(SecretApi::MTPDdecryptedMessage::Flag::f_media),
++		MTP_long(pending.randomId),
++		MTP_int(_state.ttl),
++		MTP_string(),
++		*media,
++		MTPVector<SecretApi::MTPMessageEntity>(),
++		MTPstring(),
++		MTPlong(),
++		MTPlong());
++	const auto seq = _state.outSeqNo;
++	auto wrapper = BuildWrapper(_state, xIn(), message);
++	enqueueAndSend({
++		.seq = seq,
++		.randomId = pending.randomId,
++		.msgId = msgId,
++		.wrapper = std::move(wrapper),
++		.file = file,
++	});
++}
++
++void Chat::applySentFile(
++		uint64 randomId,
++		TimeId date,
++		const MTPEncryptedFile &file) {
++	const auto op = opByRandomId(randomId);
++	if (!op) {
++		return;
++	} else if (file.type() == mtpc_encryptedFileEmpty) {
++		LOG(("SecretChats Error: empty file sent in chat "
++			"%1.").arg(_state.rawId));
++		const auto msgId = op->msgId;
++		const auto i = ranges::find(
++			_state.outbox,
++			randomId,
++			&OutboxOp::randomId);
++		if (i != end(_state.outbox)) {
++			_state.outbox.erase(i);
++		}
++		persist();
++		dropSendingMedia(msgId);
++		return;
++	}
++	const auto &data = file.c_encryptedFile();
++	op->sent = true;
++	op->file = {
++		.kind = OutboxFileKind::Remote,
++		.id = data.vid().v,
++		.accessHash = uint64(data.vaccess_hash().v),
++	};
++	const auto envelope = EnvelopeFile{
++		.id = data.vid().v,
++		.accessHash = uint64(data.vaccess_hash().v),
++		.size = int64(data.vsize().v),
++		.dcId = data.vdc_id().v,
++		.fingerprint = data.vkey_fingerprint().v,
++	};
++	const auto i = ranges::find(
++		_history,
++		op->msgId,
++		&HistoryRecord::msgId);
++	if (i != end(_history)) {
++		i->file = envelope;
++		persistHistory();
++		if (const auto media = ParseMedia(i->mediaTl)) {
++			RegisterFileSecret(&session(), envelope.id, *media);
++		}
++	}
++	persist();
++	if (const auto item = outboxItem(*op)) {
++		item->markSent();
++	}
++}
++
++void Chat::dropSendingMedia(int64 msgId) {
++	if (const auto item = session().data().message(
++		_peer->id,
++		MsgId(
++		msgId))) {
++		if (item->isSending()) {
++			item->sendFailed();
++		}
++	}
++	const auto i = ranges::find(_history, msgId, &HistoryRecord::msgId);
++	if (i != end(_history)) {
++		_history.erase(i);
++		persistHistory();
++	}
++}
++
++void Chat::applyInboundMedia(
++		const PendingInbound &message,
++		uint64 randomId,
++		int32 ttl,
++		const SecretApi::MTPDecryptedMessageMedia &media) {
++	if (!_seenRandomIds.emplace(randomId).second) {
++		LOG(("SecretChats Info: duplicate random_id in chat %1."
++			).arg(_state.rawId));
++		return;
++	}
++	const auto msgId = ++_state.lastMsgId;
++	addMediaMessage(
++		msgId,
++		randomId,
++		false,
++		true,
++		std::max(ttl, 0),
++		message.date,
++		media,
++		message.file);
++}
++
++void Chat::addMediaMessage(
++		int64 msgId,
++		uint64 randomId,
++		bool out,
++		bool unread,
++		int32 ttl,
++		TimeId date,
++		const SecretApi::MTPDecryptedMessageMedia &media,
++		const EnvelopeFile &file) {
++	rememberItem(randomId, msgId);
++	_history.push_back({
++		.msgId = msgId,
++		.randomId = randomId,
++		.out = out,
++		.unread = unread,
++		.ttl = ttl,
++		.date = date,
++		.mediaTl = SerializeMedia(media),
++		.file = file,
++	});
++	persistHistory();
++	materializeMediaItem(_history.back());
++}
++
++HistoryItem *Chat::materializeMediaItem(const HistoryRecord &record) {
++	const auto media = ParseMedia(record.mediaTl);
++	auto materialized = media
++		? MaterializeMedia(
++			&session(),
++			record.file,
++			*media,
++			record.date)
++		: std::nullopt;
++	if (!materialized) {
++		LOG(
++			("SecretChats Error: could not materialize media %1 "
++				"in chat %2."
++			).arg(
++				record.msgId
++			).arg(_state.rawId));
++	}
++	auto fields = HistoryItemCommonFields{
++		.id = MsgId(record.msgId),
++		.flags = record.out
++			? MessageFlags(MessageFlag::Outgoing)
++			: MessageFlags(record.unread
++				? MessageFlag::ClientSideUnread
++				: MessageFlag()),
++		.from = record.out ? session().userPeerId() : user()->id,
++		.date = record.date,
++	};
++	const auto history = this->history();
++	const auto caption = materialized
++		? TextWithEntities{ materialized->caption }
++		: tr::marked();
++	return !materialized
++		? history->addNewLocalMessage(
++			std::move(fields),
++			tr::marked(),
++			MTP_messageMediaUnsupported())
++		: materialized->photo
++		? history->addNewLocalMessage(
++			std::move(fields),
++			not_null<PhotoData*>(materialized->photo),
++			caption)
++		: history->addNewLocalMessage(
++			std::move(fields),
++			not_null<DocumentData*>(materialized->document),
++			caption);
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_media.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat_media.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++#include "base/basic_types.h"
++
++#include <QtCore/QByteArray>
++
++namespace SecretChats {
++
++struct PendingUpload {
++	uint64 randomId = 0;
++	uint64 fileId = 0;
++	int32 fingerprint = 0;
++	QByteArray mediaTl;
++};
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -9,0 +10,1 @@
++#include "api/api_common.h"
+@@ -20,0 +22,1 @@
++#include "secret_chats/secret_chats_media.h"
+@@ -22,0 +25,2 @@
++#include "storage/file_upload.h"
++#include "storage/localimageloader.h"
+@@ -23,0 +28,1 @@
++#include "ui/text/text_utilities.h"
+@@ -31,0 +37,1 @@
++constexpr auto kEncryptedBigFileThreshold = int64(10) * 1024 * 1024;
+@@ -178,0 +185,103 @@
++void Instance::sendFile(
++		not_null<SecretChatData*> peer,
++		std::shared_ptr<FilePrepareResult> file) {
++	const auto chat = chatByRawId(peer->rawId());
++	if (!chat || chat->state().state != State::Ready) {
++		LOG(("SecretChats Error: sendFile into a not-ready chat %1."
++			).arg(peer->rawId()));
++		return;
++	}
++	auto plain = QByteArray();
++	if (file->type == SendMediaType::Photo) {
++		for (const auto &part : file->fileparts) {
++			plain.append(part);
++		}
++	} else {
++		plain = file->content;
++		if (plain.isEmpty() && !file->filepath.isEmpty()) {
++			auto disk = QFile(file->filepath);
++			if (disk.open(QIODevice::ReadOnly)) {
++				plain = disk.readAll();
++			}
++		}
++	}
++	if (plain.isEmpty()) {
++		LOG(("SecretChats Error: empty file for chat "
++			"%1.").arg(peer->rawId()));
++		return;
++	}
++	const auto secret = GenerateFileSecret(plain.size());
++	auto caption = TextWithEntities{
++		file->caption.text,
++		TextUtilities::ConvertTextTagsToEntities(file->caption.tags),
++	};
++	const auto media = BuildOutgoingMedia(*file, secret, caption.text);
++	if (!media) {
++		LOG(("SecretChats Error: could not build media for chat %1."
++			).arg(peer->rawId()));
++		return;
++	}
++	if (file->type == SendMediaType::Photo
++		&& !file->photoThumbs.empty()) {
++		_session->data().processPhoto(file->photo, file->photoThumbs);
++	}
++	const auto previewMedia = MTPMessageMedia([&] {
++		if (file->type == SendMediaType::Photo) {
++			using Flag = MTPDmessageMediaPhoto::Flag;
++			return MTP_messageMediaPhoto(
++				MTP_flags(Flag::f_photo),
++				file->photo,
++				MTPint(),
++				MTPDocument());
++		}
++		using Flag = MTPDmessageMediaDocument::Flag;
++		return MTP_messageMediaDocument(
++			MTP_flags(Flag::f_document),
++			file->document,
++			MTPVector<MTPDocument>(),
++			MTPPhoto(),
++			MTPint(),
++			MTPint());
++	}());
++
++	auto encrypted = EncryptFile(secret, bytes::make_span(plain));
++	bytes::set_with_const(bytes::make_detached_span(plain), gsl::byte());
++	file->filepath = QString();
++	file->filesize = encrypted.size();
++	file->bigFileThresholdOverride = kEncryptedBigFileThreshold;
++	if (file->type == SendMediaType::Photo) {
++		file->fileparts.clear();
++		file->setFileData(encrypted);
++	} else {
++		file->content = encrypted;
++	}
++
++	const auto itemId = chat->sendFile(
++		file->id,
++		secret,
++		*media,
++		caption,
++		previewMedia);
++	_session->uploader().upload(itemId, file);
++}
++
++void Instance::sendUploadedFile(
++		FullMsgId localId,
++		const Api::RemoteFileInfo &info) {
++	const auto rawId = rawIdFromSecretChatId(
++		peerToSecretChat(
++		localId.peer));
++	if (const auto chat = chatByRawId(rawId)) {
++		chat->sendUploadedFile(localId.msg.bare, info);
++	}
++}
++
++void Instance::failUploadedFile(FullMsgId localId) {
++	const auto rawId = rawIdFromSecretChatId(
++		peerToSecretChat(
++		localId.peer));
++	if (const auto chat = chatByRawId(rawId)) {
++		chat->failUploadedFile(localId.msg.bare);
++	}
++}
++
+@@ -285,0 +395,13 @@
++void Instance::registerFileSecret(uint64 fileId, FileSecret secret) {
++	Expects(secret.valid());
++
++	_fileSecrets[fileId] = std::move(secret);
++}
++
++std::optional<FileSecret> Instance::fileSecret(uint64 fileId) const {
++	const auto i = _fileSecrets.find(fileId);
++	return (i != end(_fileSecrets))
++		? std::make_optional(i->second)
++		: std::nullopt;
++}
++
+@@ -452,1 +574,17 @@
+-		chat->handleEncrypted(qba(data.vbytes()), data.vdate().v);
++		const auto file = data.vfile().match([](
++				const MTPDencryptedFile &data) {
++			return EnvelopeFile{
++				.id = data.vid().v,
++				.accessHash = uint64(data.vaccess_hash().v),
++				.size = int64(data.vsize().v),
++				.dcId = data.vdc_id().v,
++				.fingerprint = data.vkey_fingerprint().v,
++			};
++		}, [](const MTPDencryptedFileEmpty &) {
++			return EnvelopeFile();
++		});
++		chat->handleEncrypted(
++			qba(
++			data.vbytes()),
++			data.vdate().v,
++			file);
+@@ -454,1 +592,1 @@
+-		chat->handleEncrypted(qba(data.vbytes()), data.vdate().v);
++		chat->handleEncrypted(qba(data.vbytes()), data.vdate().v, {});
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -11,0 +12,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -15,0 +17,5 @@
++struct FilePrepareResult;
++
++namespace Api {
++struct RemoteFileInfo;
++} // namespace Api
+@@ -52,0 +59,7 @@
++	void sendFile(
++		not_null<SecretChatData*> peer,
++		std::shared_ptr<FilePrepareResult> file);
++	void sendUploadedFile(
++		FullMsgId localId,
++		const Api::RemoteFileInfo &info);
++	void failUploadedFile(FullMsgId localId);
+@@ -86,0 +100,4 @@
++	void registerFileSecret(uint64 fileId, FileSecret secret);
++	[[nodiscard]] std::optional<FileSecret> fileSecret(
++		uint64 fileId) const;
++
+@@ -110,0 +128,2 @@
++	base::flat_map<uint64, FileSecret> _fileSecrets;
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_media.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_media.cpp
+@@ -0,0 +1,661 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "secret_chats/secret_chats_media.h"
++
++#include "data/data_document.h"
++#include "data/data_photo.h"
++#include "data/data_session.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "secret_chats/secret_chats_store.h"
++#include "storage/localimageloader.h"
++#include "ui/image/image_location.h"
++
++#include <QtCore/QBuffer>
++
++namespace SecretChats {
++namespace {
++
++constexpr auto kMaxInlineThumbSize = 128 * 1024;
++constexpr auto kMaxDimension = 10'000;
++constexpr auto kThumbSide = 90;
++constexpr auto kThumbQuality = 55;
++
++[[nodiscard]] MTPDocumentAttribute ConvertVideo(
++		int32 duration,
++		int32 w,
++		int32 h,
++		bool round) {
++	using Flag = MTPDdocumentAttributeVideo::Flag;
++	return MTP_documentAttributeVideo(
++		MTP_flags(round ? Flag::f_round_message : Flag(0)),
++		MTP_double(duration),
++		MTP_int(w),
++		MTP_int(h),
++		MTPint(),
++		MTPdouble(),
++		MTPstring());
++}
++
++[[nodiscard]] MTPDocumentAttribute ConvertAudio(
++		bool voice,
++		int32 duration,
++		const QString &title,
++		const QString &performer,
++		const QByteArray &waveform) {
++	using Flag = MTPDdocumentAttributeAudio::Flag;
++	const auto flags = (voice ? Flag::f_voice : Flag(0))
++		| (title.isEmpty() ? Flag(0) : Flag::f_title)
++		| (performer.isEmpty() ? Flag(0) : Flag::f_performer)
++		| (waveform.isEmpty() ? Flag(0) : Flag::f_waveform);
++	return MTP_documentAttributeAudio(
++		MTP_flags(flags),
++		MTP_int(duration),
++		MTP_string(title),
++		MTP_string(performer),
++		MTP_bytes(waveform));
++}
++
++[[nodiscard]] MTPInputStickerSet ConvertStickerSet(
++		const SecretApi::MTPInputStickerSet &set) {
++	return set.match([&](
++			const SecretApi::MTPDinputStickerSetShortName &data) {
++		return MTP_inputStickerSetShortName(
++			MTP_string(qs(data.vshort_name())));
++	}, [&](const SecretApi::MTPDinputStickerSetEmpty &) {
++		return MTP_inputStickerSetEmpty();
++	});
++}
++
++[[nodiscard]] QVector<MTPDocumentAttribute> ConvertAttributes(
++		const QVector<SecretApi::MTPDocumentAttribute> &list) {
++	auto result = QVector<MTPDocumentAttribute>();
++	result.reserve(list.size());
++	for (const auto &attribute : list) {
++		attribute.match([&](
++				const SecretApi::
++					MTPDdocumentAttributeImageSize
++					&data) {
++			result.push_back(
++				MTP_documentAttributeImageSize(
++					MTP_int(data.vw().v),
++					MTP_int(data.vh().v)));
++		}, [&](const SecretApi::MTPDdocumentAttributeAnimated &) {
++			result.push_back(MTP_documentAttributeAnimated());
++		}, [&](const SecretApi::MTPDdocumentAttributeSticker23 &) {
++			result.push_back(
++				MTP_documentAttributeSticker(
++					MTP_flags(0),
++					MTP_string(),
++					MTP_inputStickerSetEmpty(),
++					MTPMaskCoords()));
++		}, [&](const SecretApi::MTPDdocumentAttributeSticker &data) {
++			result.push_back(
++				MTP_documentAttributeSticker(
++					MTP_flags(0),
++					MTP_string(qs(data.valt())),
++					ConvertStickerSet(data.vstickerset()),
++					MTPMaskCoords()));
++		}, [&](const SecretApi::MTPDdocumentAttributeVideo23 &data) {
++			result.push_back(
++				ConvertVideo(
++					data.vduration().v,
++					data.vw().v,
++					data.vh().v,
++					false));
++		}, [&](const SecretApi::MTPDdocumentAttributeVideo &data) {
++			result.push_back(
++				ConvertVideo(
++					data.vduration().v,
++					data.vw().v,
++					data.vh().v,
++					data.is_round_message()));
++		}, [&](const SecretApi::MTPDdocumentAttributeAudio23 &data) {
++			result.push_back(
++				ConvertAudio(
++					true,
++					data.vduration().v,
++					QString(),
++					QString(),
++					QByteArray()));
++		}, [&](const SecretApi::MTPDdocumentAttributeAudio45 &data) {
++			result.push_back(
++				ConvertAudio(
++					false,
++					data.vduration().v,
++					qs(data.vtitle()),
++					qs(data.vperformer()),
++					QByteArray()));
++		}, [&](const SecretApi::MTPDdocumentAttributeAudio &data) {
++			auto audio = ConvertAudio(
++				data.is_voice(),
++				data.vduration().v,
++				qs(data.vtitle().value_or_empty()),
++				qs(data.vperformer().value_or_empty()),
++				data.vwaveform().value_or_empty());
++			result.push_back(std::move(audio));
++		}, [&](const SecretApi::MTPDdocumentAttributeFilename &data) {
++			result.push_back(
++				MTP_documentAttributeFilename(
++					MTP_string(qs(data.vfile_name()))));
++		});
++	}
++	return result;
++}
++
++[[nodiscard]] QString RewriteBadMime(const QString &mime) {
++	return (mime == u"application/x-tgsticker"_q
++		|| mime == u"application/x-tgsdice"_q)
++		? u"application/x-bad-tgsticker"_q
++		: mime;
++}
++
++struct FileFields {
++	QByteArray thumb;
++	int32 thumbW = 0;
++	int32 thumbH = 0;
++	QString mime;
++	int64 size = 0;
++	QByteArray key;
++	QByteArray iv;
++	QVector<MTPDocumentAttribute> attributes;
++	QString caption;
++	int32 photoW = 0;
++	int32 photoH = 0;
++	bool photo = false;
++};
++
++[[nodiscard]] bool ValidFileFields(
++		const EnvelopeFile &file,
++		const FileFields &fields) {
++	return file.valid()
++		&& (fields.size > 0)
++		&& (fields.thumb.size() <= kMaxInlineThumbSize)
++		&& (fields.thumbW >= 0)
++		&& (fields.thumbH >= 0)
++		&& (fields.thumbW <= kMaxDimension)
++		&& (fields.thumbH <= kMaxDimension)
++		&& (fields.photoW >= 0)
++		&& (fields.photoH >= 0)
++		&& (fields.photoW <= kMaxDimension)
++		&& (fields.photoH <= kMaxDimension);
++}
++
++[[nodiscard]] std::optional<MaterializedMedia> MaterializeFile(
++		not_null<Main::Session*> session,
++		const EnvelopeFile &file,
++		const FileFields &fields,
++		TimeId date) {
++	if (!ValidFileFields(file, fields)) {
++		LOG(("SecretChats Error: bad media file fields for %1."
++			).arg(file.id));
++		return std::nullopt;
++	}
++	auto secret = FileSecret{
++		.key = fields.key,
++		.iv = fields.iv,
++		.size = fields.size,
++	};
++	if (!secret.valid()) {
++		LOG(("SecretChats Error: bad media key for file %1.").arg(
++			file.id));
++		return std::nullopt;
++	} else if (FileFingerprint(secret) != file.fingerprint) {
++		LOG(("SecretChats Error: media fingerprint mismatch for file "
++			"%1."
++			).arg(file.id));
++		return std::nullopt;
++	}
++	session->secretChats().registerFileSecret(file.id, std::move(secret));
++
++	auto result = MaterializedMedia{ .caption = fields.caption };
++	if (fields.photo) {
++		const auto location = ImageWithLocation{
++			.location = ImageLocation(
++				DownloadLocation{ StorageFileLocation(
++					file.dcId,
++					session->userId(),
++					MTP_inputEncryptedFileLocation(
++						MTP_long(file.id),
++						MTP_long(file.accessHash))) },
++				fields.photoW,
++				fields.photoH),
++			.bytesCount = int(file.size),
++		};
++		result.photo = session->data().photo(
++			file.id,
++			file.accessHash,
++			QByteArray(),
++			date,
++			file.dcId,
++			false,
++			fields.thumb,
++			ImageWithLocation(),
++			ImageWithLocation(),
++			location,
++			ImageWithLocation(),
++			ImageWithLocation(),
++			crl::time(0));
++	} else {
++		result.document = session->data().document(
++			file.id,
++			file.accessHash,
++			QByteArray(),
++			date,
++			fields.attributes,
++			RewriteBadMime(fields.mime),
++			InlineImageLocation{ .bytes = fields.thumb },
++			ImageWithLocation(),
++			ImageWithLocation(),
++			false,
++			file.dcId,
++			file.size);
++		result.document->setIsSecretFile();
++	}
++	return result;
++}
++
++[[nodiscard]] std::optional<MaterializedMedia> MaterializeExternal(
++		not_null<Main::Session*> session,
++		const SecretApi::
++			MTPDdecryptedMessageMediaExternalDocument &data) {
++	if (!data.vid().v || !data.vdc_id().v || data.vsize().v <= 0) {
++		return std::nullopt;
++	}
++	const auto document = session->data().document(
++		data.vid().v,
++		data.vaccess_hash().v,
++		QByteArray(),
++		data.vdate().v,
++		ConvertAttributes(data.vattributes().v),
++		RewriteBadMime(qs(data.vmime_type())),
++		InlineImageLocation(),
++		ImageWithLocation(),
++		ImageWithLocation(),
++		false,
++		data.vdc_id().v,
++		data.vsize().v);
++	return MaterializedMedia{ .document = document };
++}
++
++[[nodiscard]] std::optional<FileFields> ReadFileFields(
++		const SecretApi::MTPDecryptedMessageMedia &media) {
++	auto fields = FileFields();
++	auto unsupported = false;
++	media.match([&](
++		const SecretApi::MTPDdecryptedMessageMediaPhoto &data) {
++		fields = {
++			.thumb = qba(data.vthumb()),
++			.thumbW = data.vthumb_w().v,
++			.thumbH = data.vthumb_h().v,
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.caption = qs(data.vcaption()),
++			.photoW = data.vw().v,
++			.photoH = data.vh().v,
++			.photo = true,
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaPhoto8 &data) {
++		fields = {
++			.thumb = qba(data.vthumb()),
++			.thumbW = data.vthumb_w().v,
++			.thumbH = data.vthumb_h().v,
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.photoW = data.vw().v,
++			.photoH = data.vh().v,
++			.photo = true,
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaDocument &data) {
++		fields = {
++			.thumb = qba(data.vthumb()),
++			.thumbW = data.vthumb_w().v,
++			.thumbH = data.vthumb_h().v,
++			.mime = qs(data.vmime_type()),
++			.size = int64(data.vsize().v),
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.attributes = ConvertAttributes(data.vattributes().v),
++			.caption = qs(data.vcaption()),
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaDocument46 &data) {
++		fields = {
++			.thumb = qba(data.vthumb()),
++			.thumbW = data.vthumb_w().v,
++			.thumbH = data.vthumb_h().v,
++			.mime = qs(data.vmime_type()),
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.attributes = ConvertAttributes(data.vattributes().v),
++			.caption = qs(data.vcaption()),
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaDocument8 &data) {
++		fields = {
++			.thumb = qba(data.vthumb()),
++			.thumbW = data.vthumb_w().v,
++			.thumbH = data.vthumb_h().v,
++			.mime = qs(data.vmime_type()),
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.attributes = { MTP_documentAttributeFilename(
++				MTP_string(qs(data.vfile_name()))) },
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaVideo &data) {
++		fields = {
++			.thumb = qba(data.vthumb()),
++			.thumbW = data.vthumb_w().v,
++			.thumbH = data.vthumb_h().v,
++			.mime = qs(data.vmime_type()),
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.attributes = { ConvertVideo(
++				data.vduration().v,
++				data.vw().v,
++				data.vh().v,
++				false) },
++			.caption = qs(data.vcaption()),
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaVideo23 &data) {
++		fields = {
++			.thumb = qba(data.vthumb()),
++			.thumbW = data.vthumb_w().v,
++			.thumbH = data.vthumb_h().v,
++			.mime = qs(data.vmime_type()),
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.attributes = { ConvertVideo(
++				data.vduration().v,
++				data.vw().v,
++				data.vh().v,
++				false) },
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaVideo8 &data) {
++		fields = {
++			.thumb = qba(data.vthumb()),
++			.thumbW = data.vthumb_w().v,
++			.thumbH = data.vthumb_h().v,
++			.mime = u"video/mp4"_q,
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.attributes = { ConvertVideo(
++				data.vduration().v,
++				data.vw().v,
++				data.vh().v,
++				false) },
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaAudio &data) {
++		fields = {
++			.mime = qs(data.vmime_type()),
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.attributes = { ConvertAudio(
++				true,
++				data.vduration().v,
++				QString(),
++				QString(),
++				QByteArray()) },
++		};
++	}, [&](const SecretApi::MTPDdecryptedMessageMediaAudio8 &data) {
++		fields = {
++			.mime = u"audio/ogg"_q,
++			.size = data.vsize().v,
++			.key = qba(data.vkey()),
++			.iv = qba(data.viv()),
++			.attributes = { ConvertAudio(
++				true,
++				data.vduration().v,
++				QString(),
++				QString(),
++				QByteArray()) },
++		};
++	}, [&](const auto &) { unsupported = true; });
++	return unsupported ? std::nullopt : std::make_optional(fields);
++}
++
++} // namespace
++
++std::optional<MaterializedMedia> MaterializeMedia(
++		not_null<Main::Session*> session,
++		const EnvelopeFile &file,
++		const SecretApi::MTPDecryptedMessageMedia &media,
++		TimeId date) {
++	const auto fields = ReadFileFields(media);
++	if (!fields) {
++		const auto external = (media.type()
++			== SecretApi::
++				mtpc_decryptedMessageMediaExternalDocument);
++		if (!external) {
++			return std::nullopt;
++		}
++		return MaterializeExternal(
++			session,
++			media.c_decryptedMessageMediaExternalDocument());
++	}
++	return MaterializeFile(session, file, *fields, date);
++}
++
++namespace {
++
++struct InlineThumb {
++	QByteArray bytes;
++	int32 w = 0;
++	int32 h = 0;
++};
++
++[[nodiscard]] InlineThumb MakeInlineThumb(QImage image) {
++	if (image.isNull()) {
++		return {};
++	}
++	if (image.width() > kThumbSide || image.height() > kThumbSide) {
++		image = image.scaled(
++			kThumbSide,
++			kThumbSide,
++			Qt::KeepAspectRatio,
++			Qt::SmoothTransformation);
++	}
++	auto bytes = QByteArray();
++	auto buffer = QBuffer(&bytes);
++	buffer.open(QIODevice::WriteOnly);
++	if (!image.save(&buffer, "JPG", kThumbQuality)) {
++		return {};
++	}
++	return { bytes, image.width(), image.height() };
++}
++
++[[nodiscard]] InlineThumb OutgoingThumb(const FilePrepareResult &prepared) {
++	if (!prepared.thumb.isNull()) {
++		return MakeInlineThumb(prepared.thumb);
++	}
++	const auto i = prepared.photoThumbs.find('y');
++	const auto j = prepared.photoThumbs.find('m');
++	const auto chosen = (i != end(prepared.photoThumbs))
++		? i
++		: (j != end(prepared.photoThumbs))
++		? j
++		: end(prepared.photoThumbs);
++	return (chosen != end(prepared.photoThumbs))
++		? MakeInlineThumb(chosen->second.image)
++		: InlineThumb();
++}
++
++[[nodiscard]] auto ConvertAttributesToSecret(
++	const QVector<MTPDocumentAttribute> &list)
++-> QVector<SecretApi::MTPDocumentAttribute> {
++	auto result = QVector<SecretApi::MTPDocumentAttribute>();
++	result.reserve(list.size());
++	for (const auto &attribute : list) {
++		attribute.match([&](
++			const MTPDdocumentAttributeImageSize &data) {
++			result.push_back(
++				SecretApi::MTP_documentAttributeImageSize(
++					MTP_int(data.vw().v),
++					MTP_int(data.vh().v)));
++		}, [&](const MTPDdocumentAttributeAnimated &) {
++			result.push_back(
++				SecretApi::MTP_documentAttributeAnimated());
++		}, [&](const MTPDdocumentAttributeSticker &data) {
++			result.push_back(
++				SecretApi::MTP_documentAttributeSticker(
++				MTP_string(qs(data.valt())),
++				SecretApi::MTP_inputStickerSetEmpty()));
++		}, [&](const MTPDdocumentAttributeVideo &data) {
++			using Flag
++				= SecretApi::MTPDdocumentAttributeVideo::Flag;
++			result.push_back(
++				SecretApi::MTP_documentAttributeVideo(
++					MTP_flags(data.is_round_message()
++						? Flag::f_round_message
++						: Flag(0)),
++					MTP_int(int(data.vduration().v)),
++					MTP_int(data.vw().v),
++					MTP_int(data.vh().v)));
++		}, [&](const MTPDdocumentAttributeAudio &data) {
++			using Flag
++				= SecretApi::MTPDdocumentAttributeAudio::Flag;
++			const auto flags
++				= (data.is_voice() ? Flag::f_voice : Flag(
++				0))
++				| (data.vtitle() ? Flag::f_title : Flag(0))
++				| (data.vperformer()
++					? Flag::f_performer
++					: Flag(
++					0))
++				| (data.vwaveform() ? Flag::f_waveform : Flag(
++					0));
++			result.push_back(
++				SecretApi::MTP_documentAttributeAudio(
++				MTP_flags(flags),
++				MTP_int(data.vduration().v),
++				MTP_string(
++					qs(
++					data.vtitle().value_or_empty())),
++				MTP_string(
++					qs(
++					data.vperformer().value_or_empty())),
++				MTP_bytes(
++					data.vwaveform().value_or_empty())));
++		}, [&](const MTPDdocumentAttributeFilename &data) {
++			result.push_back(
++				SecretApi::MTP_documentAttributeFilename(
++					MTP_string(qs(data.vfile_name()))));
++		}, [&](const auto &) {
++		});
++	}
++	return result;
++}
++
++} // namespace
++
++std::optional<SecretApi::MTPDecryptedMessageMedia> BuildOutgoingMedia(
++		const FilePrepareResult &prepared,
++		const FileSecret &secret,
++		const QString &caption) {
++	Expects(secret.valid());
++
++	const auto thumb = OutgoingThumb(prepared);
++	if (prepared.type == SendMediaType::Photo) {
++		auto width = 0;
++		auto height = 0;
++		prepared.photo.match(
++			[&](const MTPDphoto &data) {
++			for (const auto &size : data.vsizes().v) {
++				size.match([&](const MTPDphotoSize &data) {
++					if (data.vw().v
++						* data.vh().v
++						>= width
++						* height) {
++						width = data.vw().v;
++						height = data.vh().v;
++					}
++				}, [](const auto &) {
++				});
++			}
++		},
++			[](const auto &) {
++		});
++		return SecretApi::MTP_decryptedMessageMediaPhoto(
++			MTP_bytes(thumb.bytes),
++			MTP_int(thumb.w),
++			MTP_int(thumb.h),
++			MTP_int(width),
++			MTP_int(height),
++			MTP_int(int(secret.size)),
++			MTP_bytes(secret.key),
++			MTP_bytes(secret.iv),
++			MTP_string(caption));
++	}
++	auto attributes = QVector<SecretApi::MTPDocumentAttribute>();
++	prepared.document.match([&](const MTPDdocument &data) {
++		attributes = ConvertAttributesToSecret(data.vattributes().v);
++	}, [](const auto &) {
++	});
++	return SecretApi::MTP_decryptedMessageMediaDocument(
++		MTP_bytes(thumb.bytes),
++		MTP_int(thumb.w),
++		MTP_int(thumb.h),
++		MTP_string(prepared.filemime),
++		MTP_long(secret.size),
++		MTP_bytes(secret.key),
++		MTP_bytes(secret.iv),
++		MTP_vector<SecretApi::MTPDocumentAttribute>(attributes),
++		MTP_string(caption));
++}
++
++QByteArray SerializeMedia(const SecretApi::MTPDecryptedMessageMedia &media) {
++	auto serialized = mtpBuffer();
++	media.write(serialized);
++	return QByteArray(
++		reinterpret_cast<const char*>(serialized.constData()),
++		serialized.size() * sizeof(mtpPrime));
++}
++
++std::optional<SecretApi::MTPDecryptedMessageMedia> ParseMedia(
++		const QByteArray &serialized) {
++	if (serialized.isEmpty() || (serialized.size() % 4 != 0)) {
++		return std::nullopt;
++	}
++	const auto prime = reinterpret_cast<const mtpPrime*>(
++		serialized.constData());
++	auto from = prime;
++	const auto end = prime + serialized.size() / sizeof(mtpPrime);
++	auto result = SecretApi::MTPDecryptedMessageMedia();
++	if (!result.read(from, end)) {
++		return std::nullopt;
++	}
++	return result;
++}
++
++bool RegisterFileSecret(
++		not_null<Main::Session*> session,
++		uint64 fileId,
++		const SecretApi::MTPDecryptedMessageMedia &media) {
++	const auto fields = ReadFileFields(media);
++	if (!fields) {
++		return false;
++	}
++	auto secret = FileSecret{
++		.key = fields->key,
++		.iv = fields->iv,
++		.size = fields->size,
++	};
++	if (!secret.valid()) {
++		return false;
++	}
++	session->secretChats().registerFileSecret(fileId, std::move(secret));
++	return true;
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_media.h b/Telegram/SourceFiles/secret_chats/secret_chats_media.h
+@@ -0,0 +1,54 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "secret_chats/secret_chats_encryption.h"
++#include "secret_scheme.h"
++
++class PhotoData;
++class DocumentData;
++struct FilePrepareResult;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace SecretChats {
++
++struct EnvelopeFile;
++
++struct MaterializedMedia {
++	PhotoData *photo = nullptr;
++	DocumentData *document = nullptr;
++	QString caption;
++};
++
++[[nodiscard]] std::optional<MaterializedMedia> MaterializeMedia(
++	not_null<Main::Session*> session,
++	const EnvelopeFile &file,
++	const SecretApi::MTPDecryptedMessageMedia &media,
++	TimeId date);
++
++[[nodiscard]] QByteArray SerializeMedia(
++	const SecretApi::MTPDecryptedMessageMedia &media);
++
++[[nodiscard]] std::optional<SecretApi::MTPDecryptedMessageMedia> ParseMedia(
++	const QByteArray &serialized);
++
++[[nodiscard]] auto BuildOutgoingMedia(
++	const FilePrepareResult &prepared,
++	const FileSecret &secret,
++	const QString &caption)
++-> std::optional<SecretApi::MTPDecryptedMessageMedia>;
++
++bool RegisterFileSecret(
++	not_null<Main::Session*> session,
++	uint64 fileId,
++	const SecretApi::MTPDecryptedMessageMedia &media);
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/storage/file_download_mtproto.cpp b/Telegram/SourceFiles/storage/file_download_mtproto.cpp
+@@ -15,0 +16,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -155,0 +157,3 @@
++		if (!decryptSecretFile()) {
++			return false;
++		}
+@@ -164,0 +169,47 @@
++bool mtpFileLoader::decryptSecretFile() {
++	const auto storage = std::get_if<StorageFileLocation>(
++		&location().data);
++	if (!storage
++		|| storage->type() != StorageFileLocation::Type::Encrypted) {
++		return true;
++	}
++	const auto fail = [&](const QString &reason) {
++		LOG(("SecretChats Error: file %1 decrypt failed: %2."
++			).arg(
++				objId()
++			).arg(reason));
++		cancel(FailureReason::OtherFailure);
++		return false;
++	};
++	const auto secret = _session->secretChats().fileSecret(objId());
++	if (!secret) {
++		return fail(u"no key"_q);
++	}
++	const auto encrypted = _fileIsOpen
++		? readLoadedPartBack(0, _file.size())
++		: base::take(_data);
++	if (encrypted.isEmpty()) {
++		return fail(u"no data"_q);
++	}
++	auto decrypted = SecretChats::DecryptFile(
++		*secret,
++		bytes::make_span(encrypted));
++	if (!decrypted) {
++		return fail(u"bad size %1 for %2"_q
++			.arg(encrypted.size())
++			.arg(secret->size));
++	}
++	if (_fileIsOpen) {
++		if (!_file.resize(decrypted->size())
++			|| !_file.seek(0)
++			|| _file.write(*decrypted) != decrypted->size()) {
++			cancel(FailureReason::FileWriteFailure);
++			return false;
++		}
++	} else {
++		_data = std::move(*decrypted);
++	}
++	_fullSize = _loadSize = secret->size;
++	return true;
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/file_upload.cpp b/Telegram/SourceFiles/storage/file_upload.cpp
+@@ -27,0 +28,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -81,0 +83,7 @@
++[[nodiscard]] int64 BigFileThreshold(
++		const std::shared_ptr<FilePrepareResult> &file) {
++	return file->bigFileThresholdOverride
++		? file->bigFileThresholdOverride
++		: kUseBigFilesFrom;
++}
++
+@@ -266,0 +275,4 @@
++	if (peerIsSecretChat(itemId.peer)) {
++		session().secretChats().failUploadedFile(itemId);
++		return;
++	}
+@@ -272,0 +285,4 @@
++	if (peerIsSecretChat(itemId.peer)) {
++		session().secretChats().failUploadedFile(itemId);
++		return;
++	}
+@@ -705,1 +721,1 @@
+-			&& entry->docSize <= kUseBigFilesFrom) {
++			&& entry->docSize <= BigFileThreshold(entry->file)) {
+@@ -830,1 +846,1 @@
+-	if (entry->docSize > kUseBigFilesFrom) {
++	if (entry->docSize > BigFileThreshold(entry->file)) {
+@@ -1191,1 +1207,2 @@
+-		const auto file = (entry.docSize > kUseBigFilesFrom)
++		const auto file = (entry.docSize > BigFileThreshold(
++			entry.file))
+

@@ -1,0 +1,420 @@
+diff --git a/Telegram/SourceFiles/boxes/delete_messages_box.cpp b/Telegram/SourceFiles/boxes/delete_messages_box.cpp
+@@ -230,0 +231,8 @@
++			} else if (peer->isSecretChat()) {
++				appendDetails(
++					{
++						tr::lng_delete_for_both_hint(
++							tr::now,
++							lt_count,
++							count)
++					});
+@@ -350,1 +358,1 @@
+-		} else if (const auto user = peer->asUser()) {
++		} else if (const auto user = peer->asOneOnOne()) {
+
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_ttl_box.cpp b/Telegram/SourceFiles/boxes/secret_chat_ttl_box.cpp
+@@ -174,0 +175,91 @@
++
++void SecretChatSendTtlBox(
++		not_null<Ui::GenericBox*> box,
++		TimeId current,
++		Fn<void(TimeId)> save) {
++	box->setTitle(tr::lng_secret_chat_send_ttl());
++	box->setWidth(st::boxWideWidth);
++
++	const auto content = box->addRow(
++		object_ptr<Ui::FixedHeightWidget>(
++			box,
++			st::historyMessagesTTLPickerHeight));
++
++	const auto seconds = CreateWheel(
++		content,
++		61,
++		std::clamp(current, TimeId(0), TimeId(60)),
++		u"s"_q);
++
++	content->sizeValue(
++	) | rpl::on_next([=](const QSize &s) {
++		seconds->setGeometry(0, 0, s.width(), s.height());
++	}, content->lifetime());
++
++	const auto itemHeight = st::historyMessagesTTLPickerItemHeight;
++	content->paintRequest(
++	) | rpl::on_next(
++		[=](const QRect &clip) {
++		auto p = QPainter(content);
++		p.fillRect(clip, Qt::transparent);
++		const auto lineRect = QRect(
++			0,
++			content->height() / 2,
++			content->width(),
++			st::defaultInputField.borderActive);
++		p.fillRect(
++			lineRect.translated(0, itemHeight / 2),
++			st::activeLineFg);
++		p.fillRect(
++			lineRect.translated(0, -itemHeight / 2),
++			st::activeLineFg);
++	},
++		content->lifetime());
++
++	base::install_event_filter(
++		content,
++		[=](not_null<QEvent*> e) {
++		const auto type = e->type();
++		if (type == QEvent::Wheel) {
++			seconds->handleWheelEvent(
++				static_cast<QWheelEvent*>(
++				e.get()));
++		} else if (type == QEvent::MouseButtonPress
++			|| type == QEvent::MouseMove
++			|| type == QEvent::MouseButtonRelease) {
++			seconds->handleMouseEvent(
++				static_cast<QMouseEvent*>(
++				e.get()));
++		}
++		return base::EventFilterResult::Continue;
++	});
++	base::install_event_filter(
++		box,
++		[=](not_null<QEvent*> e) {
++		if (e->type() == QEvent::KeyPress) {
++			seconds->handleKeyEvent(
++				static_cast<QKeyEvent*>(
++				e.get()));
++		}
++		return base::EventFilterResult::Continue;
++	});
++
++	box->addButton(
++		tr::lng_settings_save(),
++		[=] {
++		const auto ttl = seconds->index();
++		const auto onstack = save;
++		box->closeBox();
++		onstack(ttl);
++	});
++	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
++	if (current > 0) {
++		box->addLeftButton(
++			tr::lng_manage_messages_ttl_disable(),
++			[=] {
++			const auto onstack = save;
++			box->closeBox();
++			onstack(0);
++		});
++	}
++}
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_ttl_box.h b/Telegram/SourceFiles/boxes/secret_chat_ttl_box.h
+@@ -17,0 +18,5 @@
++
++void SecretChatSendTtlBox(
++	not_null<Ui::GenericBox*> box,
++	TimeId current,
++	Fn<void(TimeId)> save);
+diff --git a/Telegram/SourceFiles/boxes/send_files_box.cpp b/Telegram/SourceFiles/boxes/send_files_box.cpp
+@@ -13,0 +14,1 @@
++#include "boxes/secret_chat_ttl_box.h"
+@@ -64,0 +66,1 @@
++#include "ui/text/format_values.h"
+@@ -1584,1 +1586,4 @@
+-	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives()) {
++	if (!hasSendMenu(details)
++		&& !_toPeer->isSecretChat()
++		&& !canArchiveAll()
++		&& !hasArchives()) {
+@@ -1589,1 +1594,2 @@
+-	top->setClickedCallback([=] {
++	top->setClickedCallback(
++		[=] {
+@@ -1613,3 +1619,18 @@
+-		if (result == SendMenu::FillMenuResult::Failed || _menu->empty()) {
+-			_menu = nullptr;
+-			return true;
++		if (!_toPeer->isSecretChat()) {
++			if (result == SendMenu::FillMenuResult::Failed
++				|| _menu->empty(
++			)) {
++				_menu = nullptr;
++				return true;
++			}
++		} else {
++			_menu->addAction(
++				(_secretTtl
++					? tr::lng_secret_chat_send_ttl_set(
++						tr::now,
++						lt_duration,
++						Ui::FormatTTLTiny(_secretTtl))
++					: tr::lng_secret_chat_send_ttl(
++						tr::now)),
++				[=] { editSecretTtl(); },
++				&st::menuIconTimer);
+@@ -1621,0 +1643,10 @@
++void SendFilesBox::editSecretTtl() {
++	_show->showBox(
++		Box(
++			SecretChatSendTtlBox,
++			_secretTtl,
++			crl::guard(
++			this,
++			[=](TimeId ttl) { _secretTtl = ttl; })));
++}
++
+@@ -3099,0 +3131,3 @@
++		if (_secretTtl > 0) {
++			options.ttlSeconds = _secretTtl;
++		}
+
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+@@ -47,0 +48,1 @@
++#include "data/data_secret_chat.h"
+@@ -77,0 +79,2 @@
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_instance.h"
+@@ -3587,1 +3590,11 @@
+-	return false;
++	return isSecretCoveredMedia();
++}
++
++bool HistoryItem::isSecretCoveredMedia() const {
++	const auto secret = _history->peer->asSecretChat();
++	if (!secret || !_media) {
++		return false;
++	}
++	const auto chat = _history->session().secretChats().chatByRawId(
++		secret->rawId());
++	return chat && chat->mediaCovered(id);
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp
+@@ -1178,1 +1178,1 @@
+-		return !from;
++		return !from && !_history->peer->isSecretChat();
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_secret_section.cpp b/Telegram/SourceFiles/history/view/history_view_secret_section.cpp
+@@ -28,0 +29,1 @@
++#include "history/view/controls/history_view_compose_search.h"
+@@ -165,0 +167,2 @@
++	_topBar->searchRequest(
++	) | rpl::on_next([=] { searchRequested(); }, _topBar->lifetime());
+@@ -198,0 +202,3 @@
++		if (_composeSearch) {
++			_composeSearch->hideAnimated();
++		}
+@@ -773,0 +780,56 @@
++void SecretWidget::searchRequested() {
++	if (!_composeSearch) {
++		createComposeSearch(QString());
++	}
++}
++
++void SecretWidget::createComposeSearch(const QString &query) {
++	const auto update = [=] {
++		if (_composeSearch) {
++			_composeControls->hide();
++		} else if (!_deleteChat) {
++			_composeControls->show();
++		}
++		updateControlsGeometry();
++	};
++	_composeSearch = std::make_unique<ComposeSearch>(
++		this,
++		controller(),
++		_history,
++		nullptr,
++		query);
++
++	update();
++	doSetInnerFocus();
++
++	using Activation = ComposeSearch::Activation;
++	_composeSearch->activations(
++	) | rpl::on_next([=](Activation activation) {
++		showAtPosition(activation.item->position());
++	}, _composeSearch->lifetime());
++
++	_composeSearch->destroyRequests(
++	) | rpl::take(1) | rpl::on_next([=] {
++		_composeSearch = nullptr;
++
++		update();
++		doSetInnerFocus();
++	}, _composeSearch->lifetime());
++}
++
++bool SecretWidget::searchInChatEmbedded(
++		QString query,
++		Dialogs::Key chat,
++		PeerData *searchFrom) {
++	const auto history = chat.history();
++	if (!history || history != _history) {
++		return false;
++	} else if (_composeSearch) {
++		_composeSearch->setQuery(query);
++		_composeSearch->setInnerFocus();
++		return true;
++	}
++	createComposeSearch(query);
++	return true;
++}
++
+@@ -869,0 +932,18 @@
++	if (_composeSearch) {
++		const auto hasSelection = [&] {
++			if (!_inner) {
++				return false;
++			}
++			if (!_inner->getSelectedItems().empty()) {
++				return true;
++			}
++			const auto selectedText = _inner->getSelectedText();
++			return !selectedText.rich.text.isEmpty();
++		};
++		if (hasSelection()) {
++			clearSelected();
++		} else {
++			_composeSearch->hideAnimated();
++		}
++		return;
++	}
+@@ -938,0 +1019,3 @@
++	if ((state.count > 0) && _composeSearch) {
++		_composeSearch->hideAnimated();
++	}
+@@ -1333,1 +1416,5 @@
+-	if (!_inner->getSelectedText().rich.text.isEmpty()
++	if (_composeSearch
++		&& _inner->getSelectedText().rich.text.isEmpty()
++		&& _inner->getSelectedItems().empty()) {
++		_composeSearch->setInnerFocus();
++	} else if (!_inner->getSelectedText().rich.text.isEmpty()
+
+diff --git a/Telegram/SourceFiles/mainwidget.cpp b/Telegram/SourceFiles/mainwidget.cpp
+@@ -54,0 +55,1 @@
++#include "history/view/history_view_secret_section.h"
+@@ -92,0 +94,3 @@
++#include <QtCore/QCoreApplication>
++#include <QtCore/QMimeData>
++
+@@ -97,3 +100,0 @@
+-#include <QtCore/QCoreApplication>
+-#include <QtCore/QMimeData>
+-
+@@ -906,1 +907,3 @@
+-	const auto key = (tags.empty() || inChat.sublist())
++	const auto secretChat = inChat.history()
++		&& inChat.history()->peer->isSecretChat();
++	const auto key = (tags.empty() || inChat.sublist() || secretChat)
+@@ -918,0 +922,1 @@
++		&& !secretChat
+@@ -943,0 +948,4 @@
++		} else if (secretChat) {
++			controller()->showSection(
++				std::make_shared<HistoryView::SecretMemento>(
++					inChat.history()));
+
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -58,0 +59,1 @@
++#include "history/history_item.h"
+@@ -86,0 +88,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -1867,1 +1869,6 @@
+-	const auto destroyAt = _message ? _message->mediaDestroyAt() : TimeId();
++	const auto mediaDestroyAt = _message
++		? _message->mediaDestroyAt()
++		: TimeId();
++	const auto destroyAt = mediaDestroyAt
++		? mediaDestroyAt
++		: (_message ? _message->ttlDestroyAt() : TimeId());
+@@ -1875,1 +1882,1 @@
+-			tr::lng_seconds_tiny(tr::now, lt_count, left));
++			Ui::FormatTTLTiny(left));
+@@ -8271,0 +8279,1 @@
++		SecretChats::OpenTimedMedia(_message);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -21,0 +22,3 @@
++#include "history/history.h"
++#include "history/history_item.h"
++#include "lang/lang_keys.h"
+@@ -212,0 +216,21 @@
++void Instance::openTimedMedia(not_null<SecretChatData*> peer, MsgId msgId) {
++	if (const auto chat = chatByRawId(peer->rawId())) {
++		chat->openTimedMedia(msgId);
++	}
++}
++
++void OpenTimedMedia(not_null<HistoryItem*> item) {
++	const auto history = item->history();
++	if (const auto secret = history->peer->asSecretChat()) {
++		history->session().secretChats().openTimedMedia(
++			secret,
++			item->id);
++	}
++}
++
++QString LogoutWarningText(Main::Session *session) {
++	return (session && session->secretChats().hasChats())
++		? tr::lng_secret_chat_logout_warning(tr::now)
++		: QString();
++}
++
+@@ -274,0 +299,4 @@
++	const auto ttl = file->to.options.ttlSeconds
++		? int32(file->to.options.ttlSeconds)
++		: chat->state().ttl;
++	const auto covered = CoveredMedia(*media, ttl);
+@@ -279,1 +307,4 @@
+-				MTP_flags(Flag::f_photo),
++				MTP_flags(Flag::f_photo
++					| (covered
++						? Flag::f_spoiler
++						: Flag())),
+@@ -286,1 +317,2 @@
+-			MTP_flags(Flag::f_document),
++			MTP_flags(Flag::f_document
++				| (covered ? Flag::f_spoiler : Flag())),
+@@ -319,1 +351,2 @@
+-		replyTo);
++		replyTo,
++		int32(file->to.options.ttlSeconds));
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -34,0 +35,4 @@
++void OpenTimedMedia(not_null<HistoryItem*> item);
++
++[[nodiscard]] QString LogoutWarningText(Main::Session *session);
++
+@@ -93,0 +98,1 @@
++	void openTimedMedia(not_null<SecretChatData*> peer, MsgId msgId);
+@@ -119,0 +125,3 @@
++	[[nodiscard]] bool hasChats() const {
++		return !_chats.empty();
++	}
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_information.cpp b/Telegram/SourceFiles/settings/sections/settings_information.cpp
+@@ -41,0 +42,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -68,0 +70,3 @@
++#include <QtCore/QBuffer>
++#include <QtGui/QGuiApplication>
++
+@@ -75,2 +78,0 @@
+-#include <QtCore/QBuffer>
+-#include <QtGui/QGuiApplication>
+
+diff --git a/Telegram/SourceFiles/window/window_controller.cpp b/Telegram/SourceFiles/window/window_controller.cpp
+@@ -28,0 +29,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -42,3 +42,0 @@
+-#include "styles/style_layers.h"
+-
+-#include <QtGui/QWindow>
+@@ -45,0 +44,3 @@
++#include <QtGui/QWindow>
++
++#include "styles/style_layers.h"
+@@ -630,0 +632,3 @@
++	if (account && account->sessionExists()) {
++		append(SecretChats::LogoutWarningText(&account->session()));
++	}
+

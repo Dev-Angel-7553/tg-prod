@@ -1,0 +1,1282 @@
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -1320,1 +1320,3 @@
+-		|| (item->isLocal() && !item->isEphemeral())
++		|| (item->isLocal()
++			&& !item->isEphemeral()
++			&& !item->history()->peer->isSecretChat())
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -37,0 +38,1 @@
++#include "storage/details/storage_secret_chat_log.h"
+@@ -45,0 +47,2 @@
++using ChatHelpers::kMaxInboundTtl;
++
+@@ -53,0 +57,2 @@
++constexpr auto kMaxInboundTextLength = 64 * 1024;
++
+@@ -151,0 +157,1 @@
++	restoreOutbox();
+@@ -298,1 +304,1 @@
+-		persistHistory();
++		logRemove(msgId);
+@@ -566,1 +572,1 @@
+-	persistHistory();
++	logAppend(_history.back());
+@@ -640,0 +647,1 @@
++		logRemove(msgId);
+@@ -645,1 +651,0 @@
+-	persistHistory();
+@@ -663,0 +670,1 @@
++	ttl = std::clamp(ttl, 0, kMaxInboundTtl);
+@@ -682,1 +689,1 @@
+-	persistHistory();
++	logAppend(_history.back());
+@@ -734,1 +741,1 @@
+-	persistHistory();
++	logAppend(_history.back());
+@@ -791,1 +798,1 @@
+-	persistHistory();
++	logClear();
+@@ -801,0 +809,1 @@
++	outboxLogAppend(_state.outbox.back());
+@@ -889,0 +898,1 @@
++	outboxLogUpdate(*op);
+@@ -954,0 +964,3 @@
++	if (!_state.outbox.empty()) {
++		outboxLogClear();
++	}
+@@ -1404,0 +1417,6 @@
++	if (text.size() > kMaxInboundTextLength) {
++		LOG(("SecretChats Error: dropped an over-long message in "
++			"chat %1."
++			).arg(_state.rawId));
++		return;
++	}
+@@ -1455,1 +1473,1 @@
+-		std::max(ttl, 0),
++		std::clamp(ttl, 0, kMaxInboundTtl),
+@@ -1487,1 +1505,1 @@
+-	persistHistory();
++	logAppend(_history.back());
+@@ -1540,1 +1558,7 @@
+-	_history = DeserializeHistory(_owner->loadHistory(_state.id()));
++	const auto payloads = _owner->loadHistory(_state.id());
++	_history.reserve(payloads.size());
++	for (const auto &payload : payloads) {
++		if (auto record = DeserializeRecord(payload)) {
++			_history.push_back(std::move(*record));
++		}
++	}
+@@ -1553,0 +1578,1 @@
++			logRemove(i->msgId);
+@@ -1557,1 +1581,0 @@
+-		persistHistory();
+@@ -1619,2 +1643,98 @@
+-void Chat::persistHistory() {
+-	_owner->saveHistory(_state.id(), SerializeHistory(_history));
++void Chat::logAppend(const HistoryRecord &record) {
++	_owner->logHistory(
++		_state.id(),
++		{
++			.type = Storage::details::SecretChatLogOp::Type::
++				Append,
++			.key = record.msgId,
++			.payload = SerializeRecord(record),
++		});
++}
++
++void Chat::logUpdate(const HistoryRecord &record) {
++	_owner->logHistory(
++		_state.id(),
++		{
++			.type = Storage::details::SecretChatLogOp::Type::
++				Update,
++			.key = record.msgId,
++			.payload = SerializeRecord(record),
++		});
++}
++
++void Chat::logRemove(int64 msgId) {
++	_owner->logHistory(
++		_state.id(),
++		{
++			.type = Storage::details::SecretChatLogOp::Type::
++				Remove,
++			.key = msgId,
++		});
++}
++
++void Chat::logClear() {
++	_owner->logHistory(
++		_state.id(),
++		{
++			.type = Storage::details::SecretChatLogOp::Type::
++				Clear,
++		});
++}
++
++void Chat::restoreOutbox() {
++	auto payloads = _owner->loadOutbox(_state.id());
++	if (!payloads.empty()) {
++		_state.outbox.clear();
++		_state.outbox.reserve(payloads.size());
++		for (const auto &payload : payloads) {
++			if (auto op = DeserializeOutboxOp(payload)) {
++				_state.outbox.push_back(std::move(*op));
++			}
++		}
++	} else if (!_state.outbox.empty()) {
++		for (const auto &op : _state.outbox) {
++			outboxLogAppend(op);
++		}
++		persist();
++	}
++}
++
++void Chat::outboxLogAppend(const OutboxOp &op) {
++	_owner->logOutbox(
++		_state.id(),
++		{
++			.type = Storage::details::SecretChatLogOp::Type::
++				Append,
++			.key = qint64(op.randomId),
++			.payload = SerializeOutboxOp(op),
++		});
++}
++
++void Chat::outboxLogUpdate(const OutboxOp &op) {
++	_owner->logOutbox(
++		_state.id(),
++		{
++			.type = Storage::details::SecretChatLogOp::Type::
++				Update,
++			.key = qint64(op.randomId),
++			.payload = SerializeOutboxOp(op),
++		});
++}
++
++void Chat::outboxLogRemove(uint64 randomId) {
++	_owner->logOutbox(
++		_state.id(),
++		{
++			.type = Storage::details::SecretChatLogOp::Type::
++				Remove,
++			.key = qint64(randomId),
++		});
++}
++
++void Chat::outboxLogClear() {
++	_owner->logOutbox(
++		_state.id(),
++		{
++			.type = Storage::details::SecretChatLogOp::Type::
++				Clear,
++		});
+@@ -1720,1 +1839,0 @@
+-	auto changed = false;
+@@ -1729,0 +1849,1 @@
++			const auto msgId = i->msgId;
+@@ -1733,1 +1853,1 @@
+-			changed = true;
++			logRemove(msgId);
+@@ -1736,3 +1855,0 @@
+-	if (changed) {
+-		persistHistory();
+-	}
+@@ -1842,1 +1959,1 @@
+-	persistHistory();
++	logUpdate(*i);
+@@ -1853,1 +1969,0 @@
+-	auto changed = false;
+@@ -1865,1 +1981,1 @@
+-			changed = true;
++			logUpdate(*i);
+@@ -1868,3 +1983,0 @@
+-	if (changed) {
+-		persistHistory();
+-	}
+@@ -1874,1 +1986,0 @@
+-	auto changed = false;
+@@ -1882,1 +1993,0 @@
+-			changed = true;
+@@ -1890,0 +2002,1 @@
++			logUpdate(record);
+@@ -1912,3 +2023,0 @@
+-	if (changed) {
+-		persistHistory();
+-	}
+@@ -1926,1 +2034,0 @@
+-	auto changed = false;
+@@ -1941,1 +2049,1 @@
+-			changed = true;
++			logUpdate(record);
+@@ -1944,3 +2051,0 @@
+-	if (changed) {
+-		persistHistory();
+-	}
+@@ -2039,0 +2145,1 @@
++			outboxLogRemove(i->randomId);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -32,0 +33,1 @@
++#include "storage/details/storage_secret_chat_log.h"
+@@ -666,2 +667,4 @@
+-void Instance::saveHistory(SecretChatId id, const QByteArray &serialized) {
+-	_session->local().writeSecretChatHistory(id, serialized);
++void Instance::logHistory(
++		SecretChatId id,
++		const Storage::details::SecretChatLogOp &op) {
++	_session->local().writeSecretChatHistory(id, op);
+@@ -670,1 +673,1 @@
+-QByteArray Instance::loadHistory(SecretChatId id) {
++std::vector<QByteArray> Instance::loadHistory(SecretChatId id) {
+@@ -673,0 +677,10 @@
++void Instance::logOutbox(
++		SecretChatId id,
++		const Storage::details::SecretChatLogOp &op) {
++	_session->local().writeSecretChatOutbox(id, op);
++}
++
++std::vector<QByteArray> Instance::loadOutbox(SecretChatId id) {
++	return _session->local().readSecretChatOutbox(id);
++}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -29,0 +30,4 @@
++namespace Storage::details {
++struct SecretChatLogOp;
++} // namespace Storage::details
++
+@@ -118,2 +122,8 @@
+-	void saveHistory(SecretChatId id, const QByteArray &serialized);
+-	[[nodiscard]] QByteArray loadHistory(SecretChatId id);
++	void logHistory(
++		SecretChatId id,
++		const Storage::details::SecretChatLogOp &op);
++	[[nodiscard]] std::vector<QByteArray> loadHistory(SecretChatId id);
++	void logOutbox(
++		SecretChatId id,
++		const Storage::details::SecretChatLogOp &op);
++	[[nodiscard]] std::vector<QByteArray> loadOutbox(SecretChatId id);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_store.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_store.cpp
+@@ -18,2 +18,3 @@
+-constexpr auto kStateVersion = qint32(9);
+-constexpr auto kHistoryVersion = qint32(9);
++constexpr auto kStateVersion = qint32(10);
++constexpr auto kRecordVersion = qint32(1);
++constexpr auto kOutboxOpVersion = qint32(1);
+@@ -153,18 +154,1 @@
+-			<< qint64(state.lastMsgId)
+-			<< qint32(state.outbox.size());
+-		for (const auto &op : state.outbox) {
+-			stream
+-				<< qint32(op.seq)
+-				<< quint64(op.randomId)
+-				<< qint64(op.msgId)
+-				<< ((op.service ? qint32(OpFlag::Service) : 0)
+-					| (op.sent ? qint32(
+-						OpFlag::Sent) : 0))
+-				<< op.wrapper
+-				<< qint32(op.file.kind)
+-				<< quint64(op.file.id)
+-				<< quint64(op.file.accessHash)
+-				<< qint32(op.file.parts)
+-				<< qint32(op.file.fingerprint)
+-				<< qint32(op.file.big ? 1 : 0);
+-		}
++			<< qint64(state.lastMsgId);
+@@ -290,3 +274,2 @@
+-		auto count = qint32();
+-		stream >> mtprotoV2Watermark >> lastMsgId >> count;
+-		if (stream.status() != QDataStream::Ok || count < 0) {
++		stream >> mtprotoV2Watermark >> lastMsgId;
++		if (stream.status() != QDataStream::Ok) {
+@@ -295,17 +278,13 @@
+-		outbox.reserve(count);
+-		for (auto i = qint32(0); i != count; ++i) {
+-			auto seq = qint32();
+-			auto randomId = quint64();
+-			auto msgId = qint64();
+-			auto opFlags = qint32();
+-			auto wrapper = QByteArray();
+-			stream
+-				>> seq
+-				>> randomId
+-				>> msgId
+-				>> opFlags
+-				>> wrapper;
+-			auto file = OutboxFile();
+-			if (version >= 5) {
+-				auto kind = qint32();
+-				auto big = qint32();
++		if (version < 10) {
++			auto count = qint32();
++			stream >> count;
++			if (stream.status() != QDataStream::Ok || count < 0) {
++				return std::nullopt;
++			}
++			outbox.reserve(count);
++			for (auto i = qint32(0); i != count; ++i) {
++				auto seq = qint32();
++				auto randomId = quint64();
++				auto msgId = qint64();
++				auto opFlags = qint32();
++				auto wrapper = QByteArray();
+@@ -313,12 +292,36 @@
+-					>> kind
+-					>> file.id
+-					>> file.accessHash
+-					>> file.parts
+-					>> file.fingerprint
+-					>> big;
+-				file.kind = (kind >= 0
+-					&& kind <= qint32(
+-					OutboxFileKind::Remote))
+-					? OutboxFileKind(kind)
+-					: OutboxFileKind::None;
+-				file.big = (big != 0);
++					>> seq
++					>> randomId
++					>> msgId
++					>> opFlags
++					>> wrapper;
++				auto file = OutboxFile();
++				if (version >= 5) {
++					auto kind = qint32();
++					auto big = qint32();
++					stream
++						>> kind
++						>> file.id
++						>> file.accessHash
++						>> file.parts
++						>> file.fingerprint
++						>> big;
++					file.kind = (kind >= 0
++						&& kind <= qint32(
++							OutboxFileKind::
++								Remote))
++						? OutboxFileKind(kind)
++						: OutboxFileKind::None;
++					file.big = (big != 0);
++				}
++				outbox.push_back(
++					{
++						.seq = seq,
++						.randomId = randomId,
++						.msgId = msgId,
++						.service = (opFlags & qint32(
++						OpFlag::Service)) != 0,
++						.sent = (opFlags & qint32(
++							OpFlag::Sent)) != 0,
++						.wrapper = wrapper,
++						.file = file,
++					});
+@@ -326,10 +328,0 @@
+-			outbox.push_back({
+-				.seq = seq,
+-				.randomId = randomId,
+-				.msgId = msgId,
+-				.service = (opFlags & qint32(
+-					OpFlag::Service)) != 0,
+-				.sent = (opFlags & qint32(OpFlag::Sent)) != 0,
+-				.wrapper = wrapper,
+-				.file = file,
+-			});
+@@ -510,1 +503,1 @@
+-QByteArray SerializeHistory(const std::vector<HistoryRecord> &history) {
++QByteArray SerializeRecord(const HistoryRecord &record) {
+@@ -517,29 +510,25 @@
+-		stream << qint32(kHistoryVersion) << qint32(history.size());
+-		for (const auto &record : history) {
+-			const auto screenshot = record.screenshot
+-				? qint32(RecordFlag::Screenshot)
+-				: 0;
+-			stream
+-				<< qint64(record.msgId)
+-				<< quint64(record.randomId)
+-				<< ((record.out ? qint32(RecordFlag::Out) : 0)
+-					| (record.unread ? qint32(
+-						RecordFlag::Unread) : 0)
+-					| (record.ttlChange ? qint32(
+-						RecordFlag::TtlChange) : 0)
+-					| screenshot)
+-				<< qint32(record.ttl)
+-				<< qint32(record.destroyAt)
+-				<< qint32(record.date)
+-				<< record.text
+-				<< record.mediaTl
+-				<< quint64(record.file.id)
+-				<< quint64(record.file.accessHash)
+-				<< qint64(record.file.size)
+-				<< qint32(record.file.dcId)
+-				<< qint32(record.file.fingerprint)
+-				<< quint64(record.groupedId)
+-				<< quint64(record.replyToRandomId)
+-				<< record.entitiesTl
+-				<< record.viaBotName;
+-		}
++		stream
++			<< qint32(kRecordVersion)
++			<< qint64(record.msgId)
++			<< quint64(record.randomId)
++			<< ((record.out ? qint32(RecordFlag::Out) : 0)
++				| (record.unread ? qint32(
++					RecordFlag::Unread) : 0)
++				| (record.ttlChange ? qint32(
++					RecordFlag::TtlChange) : 0)
++				| (record.screenshot ? qint32(
++					RecordFlag::Screenshot) : 0))
++			<< qint32(record.ttl)
++			<< qint32(record.destroyAt)
++			<< qint32(record.date)
++			<< record.text
++			<< record.mediaTl
++			<< quint64(record.file.id)
++			<< quint64(record.file.accessHash)
++			<< qint64(record.file.size)
++			<< qint32(record.file.dcId)
++			<< qint32(record.file.fingerprint)
++			<< quint64(record.groupedId)
++			<< quint64(record.replyToRandomId)
++			<< record.entitiesTl
++			<< record.viaBotName;
+@@ -550,4 +539,10 @@
+-std::vector<HistoryRecord> DeserializeHistory(const QByteArray &serialized) {
+-	auto result = std::vector<HistoryRecord>();
+-	if (serialized.isEmpty()) {
+-		return result;
++std::optional<HistoryRecord> DeserializeRecord(const QByteArray &payload) {
++	auto stream = QDataStream(payload);
++	stream.setVersion(QDataStream::Qt_5_1);
++	auto version = qint32();
++	stream >> version;
++	if (stream.status() != QDataStream::Ok
++		|| version < 1
++		|| version > kRecordVersion) {
++		LOG(("SecretChats Error: could not parse a history record."));
++		return std::nullopt;
+@@ -555,1 +550,70 @@
+-	auto stream = QDataStream(serialized);
++	auto result = HistoryRecord();
++	auto flags = qint32();
++	auto fileId = quint64();
++	auto fileAccessHash = quint64();
++	auto fileSize = qint64();
++	auto fileDcId = qint32();
++	auto fileFingerprint = qint32();
++	stream
++		>> result.msgId
++		>> result.randomId
++		>> flags
++		>> result.ttl
++		>> result.destroyAt
++		>> result.date
++		>> result.text
++		>> result.mediaTl
++		>> fileId
++		>> fileAccessHash
++		>> fileSize
++		>> fileDcId
++		>> fileFingerprint
++		>> result.groupedId
++		>> result.replyToRandomId
++		>> result.entitiesTl
++		>> result.viaBotName;
++	if (stream.status() != QDataStream::Ok) {
++		LOG(("SecretChats Error: could not parse a history record."));
++		return std::nullopt;
++	}
++	result.out = (flags & qint32(RecordFlag::Out)) != 0;
++	result.unread = (flags & qint32(RecordFlag::Unread)) != 0;
++	result.ttlChange = (flags & qint32(RecordFlag::TtlChange)) != 0;
++	result.screenshot = (flags & qint32(RecordFlag::Screenshot)) != 0;
++	result.file = {
++		.id = fileId,
++		.accessHash = fileAccessHash,
++		.size = fileSize,
++		.dcId = fileDcId,
++		.fingerprint = fileFingerprint,
++	};
++	return result;
++}
++
++QByteArray SerializeOutboxOp(const OutboxOp &op) {
++	auto result = QByteArray();
++	{
++		auto buffer = QBuffer(&result);
++		buffer.open(QIODevice::WriteOnly);
++		auto stream = QDataStream(&buffer);
++		stream.setVersion(QDataStream::Qt_5_1);
++		stream
++			<< qint32(kOutboxOpVersion)
++			<< qint32(op.seq)
++			<< quint64(op.randomId)
++			<< qint64(op.msgId)
++			<< ((op.service ? qint32(OpFlag::Service) : 0)
++				| (op.sent ? qint32(OpFlag::Sent) : 0))
++			<< op.wrapper
++			<< qint32(op.file.kind)
++			<< quint64(op.file.id)
++			<< quint64(op.file.accessHash)
++			<< qint32(op.file.parts)
++			<< qint32(op.file.fingerprint)
++			<< qint32(op.file.big ? 1 : 0);
++	}
++	return result;
++}
++
++std::optional<OutboxOp> DeserializeOutboxOp(const QByteArray &payload) {
++	auto stream = QDataStream(payload);
+@@ -558,2 +622,1 @@
+-	auto count = qint32();
+-	stream >> version >> count;
++	stream >> version;
+@@ -562,4 +625,3 @@
+-		|| version > kHistoryVersion
+-		|| count < 0) {
+-		LOG(("SecretChats Error: could not parse a history blob."));
+-		return result;
++		|| version > kOutboxOpVersion) {
++		LOG(("SecretChats Error: could not parse an outbox op."));
++		return std::nullopt;
+@@ -567,64 +629,19 @@
+-	result.reserve(count);
+-	for (auto i = qint32(0); i != count; ++i) {
+-		auto record = HistoryRecord();
+-		auto flags = qint32();
+-		auto ttl = qint32();
+-		auto destroyAt = qint32();
+-		auto date = qint32();
+-		stream >> record.msgId >> record.randomId >> flags;
+-		if (version >= 2) {
+-			stream >> ttl;
+-		}
+-		if (version >= 3) {
+-			stream >> destroyAt;
+-		}
+-		stream >> date >> record.text;
+-		if (version >= 4) {
+-			auto fileId = quint64();
+-			auto fileAccessHash = quint64();
+-			auto fileSize = qint64();
+-			auto fileDcId = qint32();
+-			auto fileFingerprint = qint32();
+-			stream
+-				>> record.mediaTl
+-				>> fileId
+-				>> fileAccessHash
+-				>> fileSize
+-				>> fileDcId
+-				>> fileFingerprint;
+-			record.file = {
+-				.id = fileId,
+-				.accessHash = fileAccessHash,
+-				.size = fileSize,
+-				.dcId = fileDcId,
+-				.fingerprint = fileFingerprint,
+-			};
+-		}
+-		if (version >= 5) {
+-			stream >> record.groupedId;
+-		}
+-		if (version >= 6) {
+-			stream >> record.replyToRandomId;
+-		}
+-		if (version >= 7) {
+-			stream >> record.entitiesTl;
+-		}
+-		if (version >= 8) {
+-			stream >> record.viaBotName;
+-		}
+-		if (stream.status() != QDataStream::Ok) {
+-			LOG(
+-				("SecretChats Error: could not parse history "
+-					"entries."));
+-			return {};
+-		}
+-		record.out = (flags & qint32(RecordFlag::Out)) != 0;
+-		record.unread = (flags & qint32(RecordFlag::Unread)) != 0;
+-		record.ttlChange = (flags & qint32(
+-			RecordFlag::TtlChange)) != 0;
+-		record.screenshot = (flags & qint32(
+-			RecordFlag::Screenshot)) != 0;
+-		record.ttl = ttl;
+-		record.destroyAt = destroyAt;
+-		record.date = date;
+-		result.push_back(std::move(record));
++	auto result = OutboxOp();
++	auto opFlags = qint32();
++	auto kind = qint32();
++	auto big = qint32();
++	stream
++		>> result.seq
++		>> result.randomId
++		>> result.msgId
++		>> opFlags
++		>> result.wrapper
++		>> kind
++		>> result.file.id
++		>> result.file.accessHash
++		>> result.file.parts
++		>> result.file.fingerprint
++		>> big;
++	if (stream.status() != QDataStream::Ok) {
++		LOG(("SecretChats Error: could not parse an outbox op."));
++		return std::nullopt;
+@@ -631,0 +649,8 @@
++	result.service = (opFlags & qint32(OpFlag::Service)) != 0;
++	result.sent = (opFlags & qint32(OpFlag::Sent)) != 0;
++	result.file.kind = (kind >= 0
++		&& kind <= qint32(
++		OutboxFileKind::Remote))
++		? OutboxFileKind(kind)
++		: OutboxFileKind::None;
++	result.file.big = (big != 0);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -0,0 +1,378 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "storage/details/storage_secret_chat_log.h"
++
++#include "base/crc32hash.h"
++#include "base/flat_map.h"
++#include "logs.h"
++
++#include <QtCore/QFile>
++
++namespace Storage::details {
++namespace {
++
++constexpr auto kBlockSize = int64(CtrState::kBlockSize);
++
++constexpr auto kMaxPayloadSize = qint32(4 * 1024 * 1024);
++constexpr auto kCompactThreshold = int64(128);
++
++struct FrameHeader {
++	qint32 op = 0;
++	qint32 size = 0;
++	qint64 key = 0;
++};
++
++static_assert(sizeof(FrameHeader) == kBlockSize);
++
++[[nodiscard]] QString CompactPath(const QString &path) {
++	return path + 'c';
++}
++
++[[nodiscard]] int64 BodySize(qint32 payloadSize) {
++	const auto raw = int64(payloadSize) + sizeof(qint32);
++	return (raw + kBlockSize - 1) / kBlockSize * kBlockSize;
++}
++
++[[nodiscard]] qint32 FrameChecksum(
++		const FrameHeader &header,
++		const QByteArray &payload) {
++	auto data = QByteArray();
++	data.reserve(sizeof(header) + payload.size());
++	data.append(reinterpret_cast<const char*>(&header), sizeof(header));
++	data.append(payload);
++	return base::crc32(data.constData(), data.size());
++}
++
++} // namespace
++
++int64 SecretChatLog::ReplayResult::liveCount() const {
++	auto result = int64();
++	for (const auto &[key, payload] : live) {
++		if (!payload.isEmpty()) {
++			++result;
++		}
++	}
++	return result;
++}
++
++SecretChatLog::SecretChatLog(const QString &path, EncryptionKey key)
++: _path(path)
++, _key(std::move(key)) {
++}
++
++SecretChatLog::~SecretChatLog() {
++	close();
++}
++
++std::vector<QByteArray> SecretChatLog::readAll() {
++	auto replayed = openAndReplay();
++	if (!replayed) {
++		return {};
++	}
++	auto result = std::vector<QByteArray>();
++	result.reserve(replayed->live.size());
++	for (const auto &[key, payload] : replayed->live) {
++		if (!payload.isEmpty()) {
++			result.push_back(payload);
++		}
++	}
++	if (compactRequired()) {
++		compact(std::move(*replayed));
++	}
++	return result;
++}
++
++void SecretChatLog::write(const std::vector<SecretChatLogOp> &ops) {
++	if (!ensureOpened()) {
++		return;
++	}
++	auto cleared = false;
++	for (const auto &op : ops) {
++		if (!WriteFrame(_file, op)) {
++			LOG(
++				("SecretChats Error: could not append to "
++					"history log '%1'."
++				).arg(_path));
++			break;
++		}
++		applyToCounters(op);
++		if (op.type == SecretChatLogOp::Type::Clear) {
++			cleared = true;
++		}
++	}
++	_file.flush();
++	if (cleared || compactRequired()) {
++		compactFromDisk();
++	}
++}
++
++void SecretChatLog::close() {
++	_file.close();
++	_opened = false;
++}
++
++bool SecretChatLog::ensureOpened() {
++	if (_opened) {
++		return true;
++	}
++	auto replayed = openAndReplay();
++	if (!replayed) {
++		return false;
++	}
++	if (compactRequired()) {
++		compact(std::move(*replayed));
++	}
++	return _opened;
++}
++
++auto SecretChatLog::openAndReplay() -> std::optional<ReplayResult> {
++	if (_detached) {
++		return std::nullopt;
++	}
++	if (!_file.isOpen() && !openFile()) {
++		_detached = true;
++		return std::nullopt;
++	}
++	auto replayed = replay();
++	if (!replayed) {
++		LOG(("SecretChats Error: could not replay history log '%1'."
++			).arg(_path));
++		_file.close();
++		_opened = false;
++		_detached = true;
++		return std::nullopt;
++	}
++	_frameCount = replayed->frames;
++	_liveCount = replayed->liveCount();
++	_opened = true;
++	return replayed;
++}
++
++bool SecretChatLog::openFile() {
++	if (!QFile::exists(_path) && QFile::exists(CompactPath(_path))) {
++		File::Move(CompactPath(_path), _path);
++	}
++	const auto result = _file.open(_path, File::Mode::ReadAppend, _key);
++	if (result == File::Result::Success) {
++		return true;
++	} else if (result == File::Result::LockFailed) {
++		LOG(
++			("SecretChats Error: history log '%1' is "
++				"locked.").arg(
++			_path));
++		return false;
++	}
++	LOG(("SecretChats Error: could not open history log '%1', recreating."
++		).arg(_path));
++	QFile::remove(_path);
++	return _file.open(_path, File::Mode::ReadAppend, _key)
++		== File::Result::Success;
++}
++
++auto SecretChatLog::replay() -> std::optional<ReplayResult> {
++	if (!_file.seek(0)) {
++		return std::nullopt;
++	}
++	auto result = ReplayResult();
++	auto index = base::flat_map<qint64, size_t>();
++	auto body = QByteArray();
++	const auto size = _file.size();
++	const auto rollbackToTail = [&](int64 frameStart) {
++		return _file.seek(frameStart);
++	};
++	while (_file.offset() < size) {
++		const auto frameStart = _file.offset();
++		auto header = FrameHeader();
++		const auto headerBytes = bytes::object_as_span(&header);
++		if (_file.read(headerBytes) != headerBytes.size()) {
++			if (!rollbackToTail(frameStart)) {
++				return std::nullopt;
++			}
++			break;
++		}
++		using Type = SecretChatLogOp::Type;
++		const auto type = static_cast<Type>(header.op);
++		const auto known = (header.op >= qint32(Type::Append))
++			&& (header.op <= qint32(Type::Clear));
++		const auto emptyOp
++			= (type == Type::Remove)
++			|| (type == Type::Clear);
++		const auto sane = known
++			&& (header.size >= 0)
++			&& (header.size <= kMaxPayloadSize)
++			&& (emptyOp == !header.size);
++		const auto bodySize = sane ? BodySize(header.size) : 0;
++		if (!sane
++			|| (frameStart
++				+ int64(
++				sizeof(header))
++				+ bodySize > size)) {
++			if (!rollbackToTail(frameStart)) {
++				return std::nullopt;
++			}
++			break;
++		}
++		body.resize(bodySize);
++		if (_file.read(bytes::make_detached_span(body)) != bodySize) {
++			if (!rollbackToTail(frameStart)) {
++				return std::nullopt;
++			}
++			break;
++		}
++		auto payload = QByteArray(body.constData(), header.size);
++		auto storedChecksum = qint32();
++		memcpy(
++			&storedChecksum,
++			body.constData()
++				+ header.size,
++			sizeof(storedChecksum));
++		if (storedChecksum != FrameChecksum(header, payload)) {
++			if (!rollbackToTail(frameStart)) {
++				return std::nullopt;
++			}
++			break;
++		}
++		++result.frames;
++		switch (type) {
++		case Type::Append:
++		case Type::Update: {
++			const auto i = index.find(header.key);
++			if (i != end(index)) {
++				result.live[i->second].second = std::move(
++					payload);
++			} else {
++				index.emplace(header.key, result.live.size());
++				result.live.push_back(
++					{ header.key, std::move(
++					payload) });
++			}
++		} break;
++		case Type::Remove: {
++			const auto i = index.find(header.key);
++			if (i != end(index)) {
++				result.live[i->second].second = QByteArray();
++				index.erase(i);
++			}
++		} break;
++		case Type::Clear:
++			result.live.clear();
++			index.clear();
++			break;
++		}
++	}
++	return result;
++}
++
++bool SecretChatLog::WriteFrame(File &file, const SecretChatLogOp &op) {
++	if (op.payload.size() > kMaxPayloadSize) {
++		LOG(("SecretChats Error: oversized history log frame (%1)."
++			).arg(op.payload.size()));
++		return false;
++	}
++	const auto header = FrameHeader{
++		.op = qint32(op.type),
++		.size = qint32(op.payload.size()),
++		.key = op.key,
++	};
++	const auto checksum = FrameChecksum(header, op.payload);
++	const auto frameSize = sizeof(header) + BodySize(header.size);
++	auto frame = QByteArray();
++	frame.reserve(frameSize);
++	frame.append(reinterpret_cast<const char*>(&header), sizeof(header));
++	frame.append(op.payload);
++	frame.append(
++		reinterpret_cast<const char*>(&checksum),
++		sizeof(checksum));
++	if (const auto pad = int(frameSize) - int(frame.size())) {
++		auto random = bytes::vector(pad);
++		bytes::set_random(random);
++		frame.append(
++			reinterpret_cast<const char*>(
++			random.data()),
++			pad);
++	}
++	return file.write(bytes::make_detached_span(frame));
++}
++
++void SecretChatLog::applyToCounters(const SecretChatLogOp &op) {
++	++_frameCount;
++	switch (op.type) {
++	case SecretChatLogOp::Type::Append:
++		++_liveCount;
++		break;
++	case SecretChatLogOp::Type::Update:
++		break;
++	case SecretChatLogOp::Type::Remove:
++		if (_liveCount > 0) {
++			--_liveCount;
++		}
++		break;
++	case SecretChatLogOp::Type::Clear:
++		_liveCount = 0;
++		break;
++	}
++}
++
++bool SecretChatLog::compactRequired() const {
++	const auto stale = _frameCount - _liveCount;
++	return stale >= std::max(_liveCount, kCompactThreshold);
++}
++
++void SecretChatLog::compact(ReplayResult &&replayed) {
++	const auto ready = CompactPath(_path);
++	auto fresh = File();
++	if (fresh.open(
++		ready,
++		File::Mode::Write,
++		_key) != File::Result::Success) {
++		LOG(
++			("SecretChats Error: could not create history log "
++				"compaction "
++			"'%1'."
++			).arg(ready));
++		return;
++	}
++	for (const auto &[key, payload] : replayed.live) {
++		if (payload.isEmpty()) {
++			continue;
++		}
++		const auto op = SecretChatLogOp{
++			.type = SecretChatLogOp::Type::Append,
++			.key = key,
++			.payload = payload,
++		};
++		if (!WriteFrame(fresh, op)) {
++			LOG(
++				("SecretChats Error: could not write history "
++					"log compaction "
++				"'%1'.").arg(ready));
++			fresh.close();
++			QFile::remove(ready);
++			return;
++		}
++	}
++	fresh.flush();
++	fresh.close();
++	_file.close();
++	_opened = false;
++	if (!File::Move(ready, _path)) {
++		LOG(("SecretChats Error: could not swap history log '%1'."
++			).arg(_path));
++	}
++	openAndReplay();
++}
++
++void SecretChatLog::compactFromDisk() {
++	auto replayed = openAndReplay();
++	if (!replayed || replayed->frames == replayed->liveCount()) {
++		return;
++	}
++	compact(std::move(*replayed));
++}
++
++} // namespace Storage::details
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h
+@@ -0,0 +1,65 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "storage/storage_encrypted_file.h"
++
++namespace Storage::details {
++
++struct SecretChatLogOp {
++	enum class Type : qint32 {
++		Append = 1,
++		Update = 2,
++		Remove = 3,
++		Clear = 4,
++	};
++
++	Type type = Type::Append;
++	qint64 key = 0;
++	QByteArray payload;
++};
++
++class SecretChatLog final {
++public:
++	SecretChatLog(const QString &path, EncryptionKey key);
++	~SecretChatLog();
++
++	[[nodiscard]] std::vector<QByteArray> readAll();
++	void write(const std::vector<SecretChatLogOp> &ops);
++	void close();
++
++private:
++	struct ReplayResult {
++		std::vector<std::pair<qint64, QByteArray>> live;
++		int64 frames = 0;
++
++		[[nodiscard]] int64 liveCount() const;
++	};
++
++	[[nodiscard]] bool ensureOpened();
++	std::optional<ReplayResult> openAndReplay();
++	[[nodiscard]] bool openFile();
++	[[nodiscard]] std::optional<ReplayResult> replay();
++	[[nodiscard]] static bool WriteFrame(
++		File &file, const SecretChatLogOp &op);
++	void applyToCounters(const SecretChatLogOp &op);
++	[[nodiscard]] bool compactRequired() const;
++	void compact(ReplayResult &&replayed);
++	void compactFromDisk();
++
++	const QString _path;
++	const EncryptionKey _key;
++	File _file;
++	int64 _frameCount = 0;
++	int64 _liveCount = 0;
++	bool _opened = false;
++	bool _detached = false;
++
++};
++
++} // namespace Storage::details
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -33,0 +34,1 @@
++#include "storage/details/storage_secret_chat_log.h"
+@@ -311,1 +312,9 @@
+-		push(value.history);
++		const auto pushLog = [&](FileKey key) {
++			if (key) {
++				auto name = ToFilePart(key);
++				result.emplace(name);
++				result.emplace(name + 'c');
++			}
++		};
++		pushLog(value.historyLog);
++		pushLog(value.outboxLog);
+@@ -839,0 +849,2 @@
++	_secretChatLogs.clear();
++	_secretChatOutboxLogs.clear();
+@@ -3508,1 +3519,1 @@
+-void Account::writeSecretChatHistory(
++not_null<details::SecretChatLog*> Account::secretChatLog(
+@@ -3510,8 +3521,7 @@
+-		const QByteArray &serialized) {
+-	const auto i = _secretChatsMap.find(id);
+-	if (i == _secretChatsMap.cend()) {
+-		return;
+-	} else if (serialized.isEmpty()) {
+-		if (i->second.history) {
+-			ClearKey(i->second.history, _basePath);
+-			i->second.history = 0;
++		SecretChatKeys &keys) {
++	Expects(_localKey != nullptr);
++
++	auto &log = _secretChatLogs[id];
++	if (!log) {
++		if (!keys.historyLog) {
++			keys.historyLog = GenerateKey(_basePath);
+@@ -3520,1 +3530,3 @@
+-		return;
++		log = std::make_unique<details::SecretChatLog>(
++			_basePath + ToFilePart(keys.historyLog),
++			EncryptionKey(bytes::make_vector(_localKey->data())));
+@@ -3522,3 +3534,17 @@
+-	const auto registering = !i->second.history;
+-	if (registering) {
+-		i->second.history = GenerateKey(_basePath);
++	return log.get();
++}
++
++not_null<details::SecretChatLog*> Account::secretChatOutboxLog(
++		SecretChatId id,
++		SecretChatKeys &keys) {
++	Expects(_localKey != nullptr);
++
++	auto &log = _secretChatOutboxLogs[id];
++	if (!log) {
++		if (!keys.outboxLog) {
++			keys.outboxLog = GenerateKey(_basePath);
++			writeSecretChatsIndex();
++		}
++		log = std::make_unique<details::SecretChatLog>(
++			_basePath + ToFilePart(keys.outboxLog),
++			EncryptionKey(bytes::make_vector(_localKey->data())));
+@@ -3526,4 +3552,2 @@
+-	auto data = EncryptedDescriptor(Serialize::bytearraySize(serialized));
+-	data.stream << serialized;
+-	auto file = FileWriteDescriptor(i->second.history, _basePath);
+-	file.writeEncrypted(data, _localKey);
++	return log.get();
++}
+@@ -3531,2 +3555,6 @@
+-	if (registering) {
+-		writeSecretChatsIndex();
++void Account::writeSecretChatHistory(
++		SecretChatId id,
++		const details::SecretChatLogOp &op) {
++	const auto i = _secretChatsMap.find(id);
++	if (i == _secretChatsMap.cend()) {
++		return;
+@@ -3533,0 +3562,1 @@
++	secretChatLog(id, i->second)->write({ op });
+@@ -3536,1 +3565,1 @@
+-QByteArray Account::readSecretChatHistory(SecretChatId id) const {
++std::vector<QByteArray> Account::readSecretChatHistory(SecretChatId id) {
+@@ -3538,1 +3567,1 @@
+-	if (i == _secretChatsMap.cend() || !i->second.history) {
++	if (i == _secretChatsMap.cend() || !i->second.historyLog) {
+@@ -3541,9 +3570,9 @@
+-	auto history = FileReadDescriptor();
+-	if (!ReadEncryptedFile(
+-			history,
+-		i->second.history,
+-		_basePath,
+-		_localKey)) {
+-		LOG(("App Error: could not read secret chat history %1."
+-			).arg(rawIdFromSecretChatId(id)));
+-		return {};
++	return secretChatLog(id, i->second)->readAll();
++}
++
++void Account::writeSecretChatOutbox(
++		SecretChatId id,
++		const details::SecretChatLogOp &op) {
++	const auto i = _secretChatsMap.find(id);
++	if (i == _secretChatsMap.cend()) {
++		return;
+@@ -3551,5 +3580,6 @@
+-	auto result = QByteArray();
+-	history.stream >> result;
+-	if (history.stream.status() != QDataStream::Ok) {
+-		LOG(("App Error: could not parse secret chat history %1."
+-			).arg(rawIdFromSecretChatId(id)));
++	secretChatOutboxLog(id, i->second)->write({ op });
++}
++
++std::vector<QByteArray> Account::readSecretChatOutbox(SecretChatId id) {
++	const auto i = _secretChatsMap.find(id);
++	if (i == _secretChatsMap.cend() || !i->second.outboxLog) {
+@@ -3558,1 +3588,1 @@
+-	return result;
++	return secretChatOutboxLog(id, i->second)->readAll();
+@@ -3565,0 +3596,2 @@
++	_secretChatLogs.erase(id);
++	_secretChatOutboxLogs.erase(id);
+@@ -3569,2 +3601,5 @@
+-	if (i->second.history) {
+-		ClearKey(i->second.history, _basePath);
++	if (i->second.historyLog) {
++		ClearKey(i->second.historyLog, _basePath);
++	}
++	if (i->second.outboxLog) {
++		ClearKey(i->second.outboxLog, _basePath);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -46,0 +47,2 @@
++struct SecretChatLogOp;
++class SecretChatLog;
+@@ -272,2 +274,9 @@
+-		SecretChatId id, const QByteArray &serialized);
+-	[[nodiscard]] QByteArray readSecretChatHistory(SecretChatId id) const;
++		SecretChatId id,
++		const details::SecretChatLogOp &op);
++	[[nodiscard]] std::vector<QByteArray> readSecretChatHistory(
++		SecretChatId id);
++	void writeSecretChatOutbox(
++		SecretChatId id,
++		const details::SecretChatLogOp &op);
++	[[nodiscard]] std::vector<QByteArray> readSecretChatOutbox(
++		SecretChatId id);
+@@ -420,1 +429,2 @@
+-		FileKey history = 0;
++		FileKey historyLog = 0;
++		FileKey outboxLog = 0;
+@@ -421,0 +432,7 @@
++	[[nodiscard]] not_null<details::SecretChatLog*> secretChatLog(
++		SecretChatId id,
++		SecretChatKeys &keys);
++	[[nodiscard]] not_null<details::SecretChatLog*> secretChatOutboxLog(
++		SecretChatId id,
++		SecretChatKeys &keys);
++
+@@ -422,0 +440,7 @@
++	base::flat_map<
++		SecretChatId,
++		std::unique_ptr<details::SecretChatLog>> _secretChatLogs;
++	base::flat_map<
++		SecretChatId,
++		std::unique_ptr<
++			details::SecretChatLog>> _secretChatOutboxLogs;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp
+@@ -93,2 +93,6 @@
+-		auto historyKey = quint64(0);
+-		index.stream >> peerIdSerialized >> stateKey >> historyKey;
++		auto historyLogKey = quint64(0);
++		auto outboxLogKey = quint64(0);
++		index.stream >> peerIdSerialized >> stateKey >> historyLogKey;
++		if (version >= 5) {
++			index.stream >> outboxLogKey;
++		}
+@@ -109,1 +113,4 @@
+-				.history = FileKey(historyKey),
++				.historyLog = ((version >= 4) ? FileKey(
++					historyLogKey) : 0),
++				.outboxLog = ((version >= 5) ? FileKey(
++					outboxLogKey) : 0),
+@@ -166,1 +173,1 @@
+-		+ _secretChatsMap.size() * sizeof(quint64) * 3
++		+ _secretChatsMap.size() * sizeof(quint64) * 4
+@@ -178,1 +185,2 @@
+-			<< quint64(keys.history);
++			<< quint64(keys.historyLog)
++			<< quint64(keys.outboxLog);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.h
+@@ -7,1 +7,1 @@
+-constexpr auto kSecretChatsIndexVersion = qint32(3);
++constexpr auto kSecretChatsIndexVersion = qint32(5);
+

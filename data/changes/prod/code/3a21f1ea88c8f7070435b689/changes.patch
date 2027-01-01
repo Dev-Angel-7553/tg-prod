@@ -1,0 +1,433 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -38,0 +39,1 @@
++#include "secret_chats/secret_chats_tl_view.h"
+@@ -104,0 +106,24 @@
++[[nodiscard]] std::optional<QByteArray> ExtractPendingObject(
++		const QByteArray &layer) {
++	if (layer.size() % int(sizeof(mtpPrime))) {
++		return std::nullopt;
++	}
++	const auto primes = PrimesView(layer);
++	auto from = primes.data();
++	const auto end = from + primes.size();
++	auto wrapper = SecretApi::MTPDecryptedMessageLayer();
++	if (!wrapper.read(from, end)) {
++		return std::nullopt;
++	}
++	auto serialized = mtpBuffer();
++	wrapper.c_decryptedMessageLayer().vmessage().write(serialized);
++	const auto wipe = gsl::finally([&] {
++		bytes::set_with_const(
++			bytes::make_span(serialized),
++			gsl::byte());
++	});
++	return QByteArray(
++		reinterpret_cast<const char*>(serialized.constData()),
++		serialized.size() * sizeof(mtpPrime));
++}
++
+@@ -435,0 +461,1 @@
++	WipeState(_state);
+@@ -510,4 +536,7 @@
+-		_state.state = State::Closed;
+-		clearHandshake();
+-		persist();
+-		syncPeer();
++		if (_state.state == State::Requesting
++			|| _state.state == State::Waiting) {
++			_state.state = State::Closed;
++			clearHandshake();
++			persist();
++			syncPeer();
++		}
+@@ -541,4 +570,6 @@
+-			_state.state = State::Closed;
+-			clearHandshake();
+-			persist();
+-			syncPeer();
++			if (_state.state == State::Accepting) {
++				_state.state = State::Closed;
++				clearHandshake();
++				persist();
++				syncPeer();
++			}
+@@ -650,11 +681,13 @@
+-	addTextMessage(
+-		msgId,
+-		randomId,
+-		true,
+-		false,
+-		_state.ttl,
+-		base::unixtime::now(),
+-		text.text,
+-		entities,
+-		QString(),
+-		replyToRandomId);
++	if (!addTextMessage(
++			msgId,
++			randomId,
++			true,
++			false,
++			_state.ttl,
++			base::unixtime::now(),
++			text.text,
++			entities,
++			QString(),
++			replyToRandomId)) {
++		return;
++	}
+@@ -708,1 +741,10 @@
+-	logAppend(_history.back());
++	auto &record = _history.back();
++	if (!logAppend(record)) {
++		dropSendingMedia(msgId);
++		return;
++	}
++	addLocalFileItem(
++		record,
++		tr::marked(),
++		MTP_messageMediaEmpty(),
++		document);
+@@ -710,17 +752,1 @@
+-		materializeArrived(int(_history.size()) - 1);
+-	} else {
+-		const auto itemReplyTo = recordReplyTo(_history.back());
+-		history()->addNewLocalMessage(
+-			{
+-				.id = MsgId(msgId),
+-				.flags = NewMessageFlags(_peer)
+-					| MessageFlag::HasFromId
+-					| (itemReplyTo
+-						? MessageFlag::HasReplyInfo
+-						: MessageFlag()),
+-				.from = session().userPeerId(),
+-				.replyTo = itemReplyTo,
+-				.date = date,
+-			},
+-			document,
+-			tr::marked());
++		registerArrivedIndex(int(_history.size()) - 1);
+@@ -831,1 +857,4 @@
+-	logAppend(_history.back());
++	if (!logAppend(_history.back())) {
++		dropSendingMedia(msgId);
++		return;
++	}
+@@ -894,1 +923,4 @@
+-	logAppend(_history.back());
++	if (!logAppend(_history.back())) {
++		dropSendingMedia(msgId);
++		return;
++	}
+@@ -1339,3 +1371,2 @@
+-	const auto prime = reinterpret_cast<const mtpPrime*>(
+-		object.constData());
+-	const auto end = prime + object.size() / sizeof(mtpPrime);
++	const auto primes = PrimesView(object);
++	const auto end = primes.data() + primes.size();
+@@ -1344,2 +1375,3 @@
+-		&& *prime == SecretApi::mtpc_decryptedMessageService8) {
+-		auto from = prime;
++		&& *primes.data()
++			== SecretApi::mtpc_decryptedMessageService8) {
++		auto from = primes.data();
+@@ -1376,1 +1408,1 @@
+-	auto from = prime;
++	auto from = primes.data();
+@@ -1535,1 +1567,1 @@
+-		const auto decrypted = tryDecrypt(
++		auto decrypted = tryDecrypt(
+@@ -1541,1 +1573,11 @@
+-		message.object = decrypted->object;
++		const auto wipeDecrypted = gsl::finally([&] {
++			WipeAndClear(decrypted->object);
++		});
++		auto object = ExtractPendingObject(decrypted->object);
++		if (!object) {
++			LOG(("SecretChats Error: could not parse a queued "
++				"layer in "
++				"chat %1.").arg(_state.rawId));
++			return false;
++		}
++		message.object = std::move(*object);
+@@ -1557,5 +1598,0 @@
+-		++_state.inSeqNo;
+-		if (message.version == 2 && _state.mtprotoV2Watermark < 0) {
+-			_state.mtprotoV2Watermark = message.seq;
+-		}
+-
+@@ -1568,0 +1606,14 @@
++	if (!applyInbound(message)) {
++		LOG(
++			("SecretChats Error: not accepting a message in chat "
++				"%1: its "
++			"record did not reach the disk.").arg(_state.rawId));
++		WipeAndClear(message.object);
++		return;
++	}
++	if (message.seq >= 0) {
++		++_state.inSeqNo;
++		if (message.version == 2 && _state.mtprotoV2Watermark < 0) {
++			_state.mtprotoV2Watermark = message.seq;
++		}
++	}
+@@ -1570,1 +1620,0 @@
+-	applyInbound(message);
+@@ -1596,6 +1646,10 @@
+-	applyInbound({
+-		.object = QByteArray(
+-			reinterpret_cast<const char*>(serialized.constData()),
+-			serialized.size() * sizeof(mtpPrime)),
+-		.date = base::unixtime::now(),
+-	});
++	if (!applyInbound(
++		{
++			.object = QByteArray(
++				reinterpret_cast<const char*>(
++					serialized.constData()),
++				serialized.size() * sizeof(mtpPrime)),
++			.date = base::unixtime::now(),
++		})) {
++		return;
++	}
+@@ -1605,5 +1659,4 @@
+-void Chat::applyInbound(const PendingInbound &message) {
+-	const auto prime = reinterpret_cast<const mtpPrime*>(
+-		message.object.constData());
+-	auto from = prime;
+-	const auto end = prime + message.object.size() / sizeof(mtpPrime);
++bool Chat::applyInbound(const PendingInbound &message) {
++	const auto primes = PrimesView(message.object);
++	auto from = primes.data();
++	const auto end = from + primes.size();
+@@ -1614,1 +1667,1 @@
+-		return;
++		return true;
+@@ -1615,0 +1669,1 @@
++	auto applied = true;
+@@ -1617,1 +1671,1 @@
+-		applyInboundMessage(
++		applied = applyInboundMessage(
+@@ -1628,1 +1682,1 @@
+-		applyInboundMessage(
++		applied = applyInboundMessage(
+@@ -1639,1 +1693,1 @@
+-		applyInboundMessage(
++		applied = applyInboundMessage(
+@@ -1650,1 +1704,1 @@
+-		applyInboundMessage(
++		applied = applyInboundMessage(
+@@ -1670,0 +1725,1 @@
++	return applied;
+@@ -1673,1 +1728,1 @@
+-void Chat::applyInboundMessage(
++bool Chat::applyInboundMessage(
+@@ -1687,1 +1742,1 @@
+-		return;
++		return true;
+@@ -1696,1 +1751,1 @@
+-		applyInboundText(
++		return applyInboundText(
+@@ -1704,11 +1758,0 @@
+-	} else {
+-		applyInboundMedia(
+-			message,
+-			randomId,
+-			ttl,
+-			text,
+-			entities,
+-			viaBotName,
+-			*media,
+-			groupedId,
+-			replyToRandomId);
+@@ -1715,0 +1760,10 @@
++	return applyInboundMedia(
++		message,
++		randomId,
++		ttl,
++		text,
++		entities,
++		viaBotName,
++		*media,
++		groupedId,
++		replyToRandomId);
+@@ -1718,1 +1772,1 @@
+-void Chat::applyInboundText(
++bool Chat::applyInboundText(
+@@ -1727,1 +1781,1 @@
+-		return;
++		return true;
+@@ -1731,1 +1785,1 @@
+-		return;
++		return true;
+@@ -1734,11 +1788,15 @@
+-	addTextMessage(
+-		msgId,
+-		randomId,
+-		false,
+-		true,
+-		std::clamp(ttl, 0, kMaxInboundTtl),
+-		message.date,
+-		text,
+-		entities,
+-		viaBotName,
+-		replyToRandomId);
++	if (!addTextMessage(
++			msgId,
++			randomId,
++			false,
++			true,
++			std::clamp(ttl, 0, kMaxInboundTtl),
++			message.date,
++			text,
++			entities,
++			viaBotName,
++			replyToRandomId)) {
++		_seenRandomIds.erase(randomId);
++		return false;
++	}
++	return true;
+@@ -1747,1 +1805,1 @@
+-void Chat::addTextMessage(
++bool Chat::addTextMessage(
+@@ -1771,1 +1829,4 @@
+-	logAppend(_history.back());
++	if (!logAppend(_history.back())) {
++		dropSendingMedia(msgId);
++		return false;
++	}
+@@ -1774,1 +1835,1 @@
+-		return;
++		return true;
+@@ -1798,0 +1860,1 @@
++	return true;
+@@ -1894,0 +1957,36 @@
++void Chat::addLocalFileItem(
++		HistoryRecord &record,
++		const TextWithEntities &caption,
++		const MTPMessageMedia &previewMedia,
++		DocumentData *previewDocument) {
++	const auto shownCaption = TextWithEntities{
++		caption.text,
++		RecordEntities(record, caption.text),
++	};
++	const auto replyTo = recordReplyTo(record);
++	auto fields = HistoryItemCommonFields{
++		.id = MsgId(record.msgId),
++		.flags = NewMessageFlags(_peer)
++			| MessageFlag::HasFromId
++			| (replyTo
++				? MessageFlag::HasReplyInfo
++				: MessageFlag()),
++		.from = session().userPeerId(),
++		.replyTo = replyTo,
++		.date = record.date,
++		.groupedId = record.groupedId,
++		.mediaSpoiler = isCovered(record),
++	};
++	if (previewDocument) {
++		history()->addNewLocalMessage(
++			std::move(fields),
++			previewDocument,
++			shownCaption);
++	} else {
++		history()->addNewLocalMessage(
++			std::move(fields),
++			shownCaption,
++			previewMedia);
++	}
++}
++
+@@ -2010,1 +2108,1 @@
+-void Chat::logAppend(HistoryRecord &record) {
++bool Chat::logAppend(HistoryRecord &record) {
+@@ -2026,1 +2124,1 @@
+-		return;
++		return false;
+@@ -2036,0 +2135,1 @@
++	return true;
+@@ -2590,4 +2689,3 @@
+-	const auto prime = reinterpret_cast<const mtpPrime*>(
+-		message.object.constData());
+-	auto from = prime;
+-	const auto end = prime + message.object.size() / sizeof(mtpPrime);
++	const auto primes = PrimesView(message.object);
++	auto from = primes.data();
++	const auto end = from + primes.size();
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_entities.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_entities.cpp
+@@ -10,0 +11,1 @@
++#include "secret_chats/secret_chats_tl_view.h"
+@@ -332,4 +333,3 @@
+-	const auto prime = reinterpret_cast<const mtpPrime*>(
+-		serialized.constData());
+-	auto from = prime;
+-	const auto end = prime + serialized.size() / sizeof(mtpPrime);
++	const auto primes = PrimesView(serialized);
++	auto from = primes.data();
++	const auto end = from + primes.size();
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_media_tl.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_media_tl.cpp
+@@ -9,0 +10,2 @@
++#include "secret_chats/secret_chats_tl_view.h"
++
+@@ -306,4 +308,3 @@
+-	const auto prime = reinterpret_cast<const mtpPrime*>(
+-		serialized.constData());
+-	auto from = prime;
+-	const auto end = prime + serialized.size() / sizeof(mtpPrime);
++	const auto primes = PrimesView(serialized);
++	auto from = primes.data();
++	const auto end = from + primes.size();
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_tl_view.h b/Telegram/SourceFiles/secret_chats/secret_chats_tl_view.h
+@@ -0,0 +1,49 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "secret_scheme.h"
++
++#include <QtCore/QByteArray>
++#include <cstring>
++
++namespace SecretChats {
++
++class PrimesView final {
++public:
++	explicit PrimesView(const QByteArray &data)
++	: _size(data.size() / int(sizeof(mtpPrime)))
++	, _data(reinterpret_cast<const mtpPrime*>(data.constData())) {
++		if (reinterpret_cast<quintptr>(_data) % alignof(mtpPrime)) {
++			_buffer.resize(_size);
++			std::memcpy(
++				_buffer.data(),
++				data.constData(),
++				_size * int(sizeof(mtpPrime)));
++			_data = _buffer.constData();
++		}
++	}
++
++	PrimesView(const PrimesView &) = delete;
++	PrimesView &operator=(const PrimesView &) = delete;
++
++	[[nodiscard]] const mtpPrime *data() const {
++		return _data;
++	}
++	[[nodiscard]] int size() const {
++		return _size;
++	}
++
++private:
++	mtpBuffer _buffer;
++	int _size = 0;
++	const mtpPrime *_data = nullptr;
++
++};
++
++} // namespace SecretChats

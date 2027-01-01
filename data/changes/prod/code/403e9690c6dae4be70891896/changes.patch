@@ -1,0 +1,106 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_file_access.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_file_access.cpp
+@@ -172,1 +172,1 @@
+-			releaseFileSecret(id);
++			unregisterFileSecret(id);
+@@ -258,0 +259,5 @@
++	ApplySecretExpiration(_session->data(), fileId, 1);
++	unregisterFileSecret(fileId);
++}
++
++void Instance::unregisterFileSecret(uint64 fileId) {
+@@ -280,3 +285,4 @@
+-		|| !SecretChats::ExpiredAt(
+-		_secretDestroyAt,
+-		base::unixtime::now());
++		|| (!_secretDataScrubbed
++			&& !SecretChats::ExpiredAt(
++				_secretDestroyAt,
++				base::unixtime::now()));
+@@ -287,3 +293,4 @@
+-		|| !SecretChats::ExpiredAt(
+-		_secretDestroyAt,
+-		base::unixtime::now());
++		|| (!_secretDataScrubbed
++			&& !SecretChats::ExpiredAt(
++				_secretDestroyAt,
++				base::unixtime::now()));
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -35,0 +36,1 @@
++#include "storage/details/storage_secret_chat_keystore.h"
+@@ -46,1 +46,0 @@
+-#include <QtCore/QLockFile>
+@@ -51,1 +50,0 @@
+-
+@@ -58,1 +57,3 @@
+-void RemoveSendTempFile(const QString &path, QLockFile *lock) {
++void RemoveSendTempFile(
++		const QString &path,
++		std::unique_ptr<Storage::details::SecretChatStoreLock> &lock) {
+@@ -62,2 +63,3 @@
+-	if (lock) {
+-		lock->unlock();
++	lock.reset();
++	if (!path.isEmpty()) {
++		QFile(path + kSendTempLockSuffix).remove();
+@@ -76,3 +78,3 @@
+-		auto lock = QLockFile(path + kSendTempLockSuffix);
+-		lock.setStaleLockTime(0);
+-		if (lock.tryLock()) {
++		const auto lockPath = path + kSendTempLockSuffix;
++		if (auto lock
++			= Storage::details::SecretChatStoreLock::AcquirePath(lockPath)) {
+@@ -80,1 +82,2 @@
+-			lock.unlock();
++			lock.reset();
++			QFile(lockPath).remove();
+@@ -94,1 +97,1 @@
+-	std::unique_ptr<QLockFile> tempLock;
++	std::unique_ptr<Storage::details::SecretChatStoreLock> tempLock;
+@@ -107,1 +109,0 @@
+-			_deletionTimer.cancel();
+@@ -118,1 +120,1 @@
+-		RemoveSendTempFile(send->tempPath, send->tempLock.get());
++		RemoveSendTempFile(send->tempPath, send->tempLock);
+@@ -604,2 +605,0 @@
+-	const auto raw = send.get();
+-	_existingDocumentSends.push_back(std::move(send));
+@@ -607,1 +607,1 @@
+-		raw->tempPath = QDir::temp().filePath(
++		send->tempPath = QDir::temp().filePath(
+@@ -611,7 +611,6 @@
+-		raw->tempLock = std::make_unique<QLockFile>(
+-			raw->tempPath + kSendTempLockSuffix);
+-		raw->tempLock->setStaleLockTime(0);
+-		raw->tempLock->tryLock();
+-		document->save(document->stickerOrGifOrigin(), raw->tempPath);
+-	} else {
+-		document->save(document->stickerOrGifOrigin(), QString());
++		send->tempLock = Storage::details::SecretChatStoreLock::AcquirePath(
++			send->tempPath + kSendTempLockSuffix);
++		if (!send->tempLock) {
++			LOG(("SecretChats Error: could not lock temporary send file."));
++			return;
++		}
+@@ -618,0 +618,3 @@
++	const auto path = send->tempPath;
++	_existingDocumentSends.push_back(std::move(send));
++	document->save(document->stickerOrGifOrigin(), path);
+@@ -661,1 +663,1 @@
+-	RemoveSendTempFile(send.tempPath, send.tempLock.get());
++	RemoveSendTempFile(send.tempPath, send.tempLock);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp
+@@ -43,1 +43,5 @@
+-	const auto path = basePath + u"secret-chats.db.lock"_q;
++	return AcquirePath(basePath + u"secret-chats.db.lock"_q);
++}
++
++std::unique_ptr<SecretChatStoreLock> SecretChatStoreLock::AcquirePath(
++		const QString &path) {
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.h
+@@ -26,0 +27,2 @@
++	[[nodiscard]] static std::unique_ptr<SecretChatStoreLock> AcquirePath(
++		const QString &path);
+

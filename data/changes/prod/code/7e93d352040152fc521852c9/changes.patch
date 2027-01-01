@@ -1,0 +1,95 @@
+diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
+@@ -5036,0 +5037,3 @@
++          } else if (m->is_update_sent && has_unread_message_reactions(dialog_id, m)) {
++            // only the list of unread reactions has changed
++            new_dialog_unread_reaction_count = d->unread_reaction_count;
+@@ -5251,0 +5255,4 @@
++    if (m->is_update_sent && !m->contains_unread_mention) {
++      // only the message has changed; nothing needs to be sent if the message is being deleted
++      send_update_message_mention_read(d->dialog_id, m, 0);
++    }
+@@ -5305,0 +5313,4 @@
++    if (!m->is_update_sent || has_unread_message_reactions(d->dialog_id, m)) {
++      // nothing has changed for the app or the message is being deleted
++      return;
++    }
+@@ -5355,0 +5367,4 @@
++    if (!m->is_update_sent || has_unread_poll_votes(d->dialog_id, m)) {
++      // nothing has changed for the app or the message is being deleted
++      return;
++    }
+@@ -5924,0 +5940,6 @@
++    if (need_update.need_update_silent_send_message) {
++      send_closure(G()->td(), &Td::send_update,
++                   td_api::make_object<td_api::updateChatDefaultDisableNotification>(
++                       get_chat_id_object(dialog_id, "updateChatDefaultDisableNotification"),
++                       current_settings->silent_send_message));
++    }
+@@ -6326,1 +6347,1 @@
+-    bool need_update_unread_reactions = !m->reactions->unread_reactions_.empty();
++    bool need_update_unread_reactions = m->is_update_sent && !m->reactions->unread_reactions_.empty();
+@@ -6338,0 +6360,1 @@
++    send_update_chat_unread_reaction_count(d, "hide_dialog_message_reactions");
+@@ -6355,1 +6377,3 @@
+-      send_update_message_unread_reactions(d->dialog_id, m, d->unread_reaction_count);
++      if (m->is_update_sent) {
++        send_update_message_unread_reactions(d->dialog_id, m, d->unread_reaction_count);
++      }
+@@ -7488,0 +7513,1 @@
++  MessageId next_message_id;  // known message, which immediately follows the last added message
+@@ -7584,0 +7610,9 @@
++      if (!have_next && !from_the_end && message_id == last_received_message_id && message_id < from_message_id) {
++        // there are no server messages between the message and from_message_id, because they weren't received,
++        // so the message should be attached to the next local message if there is some
++        auto message_ids = d->ordered_messages.find_messages_in_range(message_id, from_message_id);
++        if (message_ids.size() > 1u) {
++          next_message_id = message_ids[1];
++          have_next = true;
++        }
++      }
+@@ -7621,1 +7655,2 @@
+-      last_added_message_id >= d->first_database_message_id && d->last_database_message_id >= first_added_message_id;
++      td::max(last_added_message_id, next_message_id) >= d->first_database_message_id &&
++      d->last_database_message_id >= first_added_message_id;
+@@ -9195,2 +9230,4 @@
+-    send_update_message_mention_read(dialog_id, m, 0);
+-    is_update_sent = true;
++    if (m->is_update_sent) {
++      send_update_message_mention_read(dialog_id, m, 0);
++      is_update_sent = true;
++    }
+@@ -9237,1 +9274,2 @@
+-      if (message_ids.empty()) {
++      if (!any_of(message_ids,
++                  [d](MessageId message_id) { return get_message_static(d, message_id)->is_update_sent; })) {
+@@ -9331,1 +9369,3 @@
+-      send_update_message_unread_reactions(dialog_id, m, d->unread_reaction_count);
++      if (m->is_update_sent) {
++        send_update_message_unread_reactions(dialog_id, m, d->unread_reaction_count);
++      }
+@@ -9361,1 +9401,2 @@
+-      if (message_ids.empty()) {
++      if (!any_of(message_ids,
++                  [d](MessageId message_id) { return get_message_static(d, message_id)->is_update_sent; })) {
+@@ -17547,1 +17588,2 @@
+-td_api::object_ptr<td_api::ChatActionBar> MessagesManager::get_chat_action_bar_object(const Dialog *d) const {
++td_api::object_ptr<td_api::ChatActionBar> MessagesManager::get_chat_action_bar_object(const Dialog *d,
++                                                                                      bool hide_unarchive) const {
+@@ -17565,1 +17607,1 @@
+-  return d->action_bar->get_chat_action_bar_object(td_, dialog_type, false);
++  return d->action_bar->get_chat_action_bar_object(td_, dialog_type, hide_unarchive);
+@@ -27723,1 +27765,2 @@
+-                           get_chat_id_object(dialog_id, "updateChatActionBar"), get_chat_action_bar_object(user_d)));
++                           get_chat_id_object(dialog_id, "updateChatActionBar"),
++                           get_chat_action_bar_object(user_d, secret_chat_d->folder_id != FolderId::archive())));
+
+diff --git a/td/telegram/UserManager.cpp b/td/telegram/UserManager.cpp
+@@ -3580,0 +3581,3 @@
++  if (c->user_id.is_valid()) {
++    secret_chats_with_user_[c->user_id].push_back(secret_chat_id);
++  }
+@@ -10212,0 +10216,3 @@
++        if (c->user_id.is_valid()) {
++          secret_chats_with_user_[c->user_id].push_back(secret_chat_id);
++        }
+

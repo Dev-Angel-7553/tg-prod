@@ -1,0 +1,132 @@
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -1544,0 +1545,5 @@
++		if (!rewriteCatalog(catalog)) {
++			LOG(("SecretChats Error: could not rewrite the "
++				"catalog of '%1'."
++				).arg(_path));
++		}
+@@ -1550,6 +1554,0 @@
+-	if (!rewriteCatalog(catalog)) {
+-		LOG(
+-			("SecretChats Error: could not rewrite the catalog "
+-				"of '%1'."
+-			).arg(_path));
+-	}
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -872,1 +872,3 @@
+-bool SecretChatMasterKey::FileRequiresPasscode(const QString &basePath) {
++bool SecretChatMasterKey::FileRequiresPasscode(
++		const QString &basePath,
++		std::unique_ptr<SecretChatKeystore> keystore) {
+@@ -880,1 +881,0 @@
+-	auto hasOs = false;
+@@ -882,3 +883,19 @@
+-	for (const auto &wrapper : parsed->wrappers) {
+-		hasOs = hasOs || (wrapper.type == kWrapOsKeystore);
+-		hasPasscode = hasPasscode || (wrapper.type == kWrapPasscode);
++	auto osWrappers = std::vector<Wrapper>();
++	for (const auto &raw : parsed->wrappers) {
++		if (raw.type == kWrapPasscode) {
++			hasPasscode = true;
++		} else if (raw.type == kWrapOsKeystore) {
++			osWrappers.push_back(
++				Wrapper{
++					.type = raw.type,
++					.salt = raw.salt,
++					.iv = raw.iv,
++					.sealed = raw.sealed,
++					.tag = raw.tag,
++				});
++		}
++	}
++	if (osWrappers.empty()) {
++		return hasPasscode;
++	} else if (!keystore) {
++		return true;
+@@ -886,1 +903,17 @@
+-	return hasPasscode && !hasOs;
++	auto osSecret = keystore->loadOrCreate(
++		SecretChatKeystoreElement(basePath),
++		false);
++	if (!osSecret || osSecret->isEmpty()) {
++		return true;
++	}
++	const auto probe = SecretChatMasterKey(
++		basePath,
++		std::move(keystore),
++		true);
++	const auto opens = ranges::any_of(
++		osWrappers,
++		[&](const Wrapper &wrapper) {
++			return probe.opensWrapper(wrapper, *osSecret);
++		});
++	SecretChats::WipeAndClear(*osSecret);
++	return !opens;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h
+@@ -69,1 +69,2 @@
+-		const QString &basePath);
++		const QString &basePath,
++		std::unique_ptr<SecretChatKeystore> keystore);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -372,0 +373,2 @@
++					result.emplace(
++						prefix + u".corrupt"_q);
+@@ -986,0 +989,3 @@
++	for (auto &[id, keys] : _secretChatKeysWritten) {
++		SecretChats::WipeAndClear(keys);
++	}
+@@ -987,0 +993,3 @@
++	for (auto &[id, snapshot] : _secretChatKeysSnapshot) {
++		SecretChats::WipeAndClear(snapshot);
++	}
+@@ -3678,0 +3687,2 @@
++	const auto newEntry = (
++		_secretChatsMap.find(id) == _secretChatsMap.cend());
+@@ -3680,1 +3690,2 @@
+-	if (!entry.keysFile) {
++	const auto newKeysFile = !entry.keysFile;
++	if (newKeysFile) {
+@@ -3682,1 +3692,0 @@
+-		writeSecretChatsIndex();
+@@ -3710,0 +3721,6 @@
++		if (newEntry) {
++			_secretChatsMap.erase(id);
++			writeSecretChatsIndex();
++		} else if (newKeysFile) {
++			entry.keysFile = 0;
++		}
+@@ -3712,0 +3729,3 @@
++	if (newKeysFile) {
++		writeSecretChatsIndex();
++	}
+@@ -3943,1 +3962,3 @@
+-	return details::SecretChatMasterKey::FileRequiresPasscode(_basePath);
++	return details::SecretChatMasterKey::FileRequiresPasscode(
++		_basePath,
++		CreateAccountKeystore(_basePath));
+@@ -4015,1 +4036,7 @@
+-	_secretChatRecordKeys.erase(id);
++	if (const auto keys = _secretChatRecordKeys.find(id);
++		keys != _secretChatRecordKeys.cend()) {
++		for (auto &[msgId, key] : keys->second) {
++			SecretChats::WipeAndClear(key);
++		}
++		_secretChatRecordKeys.erase(keys);
++	}
+@@ -4049,2 +4076,10 @@
+-	_secretChatKeysWritten.erase(id);
+-	_secretChatKeysSnapshot.erase(id);
++	if (const auto keys = _secretChatKeysWritten.find(id);
++		keys != _secretChatKeysWritten.cend()) {
++		SecretChats::WipeAndClear(keys->second);
++		_secretChatKeysWritten.erase(id);
++	}
++	if (const auto snapshot = _secretChatKeysSnapshot.find(id);
++		snapshot != _secretChatKeysSnapshot.cend()) {
++		SecretChats::WipeAndClear(snapshot->second);
++		_secretChatKeysSnapshot.erase(id);
++	}
+

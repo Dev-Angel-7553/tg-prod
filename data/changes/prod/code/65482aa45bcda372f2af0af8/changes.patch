@@ -1,0 +1,43 @@
+diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
+@@ -15551,1 +15551,2 @@
+-      if (message_id.is_valid_scheduled() && message_id.is_scheduled_server() && dialog_id.is_valid()) {
++      if (message_id.is_valid_scheduled() && message_id.is_scheduled_server() && dialog_id.is_valid() &&
++          !td_->auth_manager_->is_bot()) {
+@@ -16400,10 +16401,1 @@
+-    if (d->dialog_id.get_type() != DialogType::SecretChat && !is_local_draft_message(d->draft_message)) {
+-      if (G()->use_message_database()) {
+-        SaveDialogDraftMessageOnServerLogEvent log_event;
+-        log_event.dialog_id_ = d->dialog_id;
+-        add_log_event(d->save_draft_message_log_event_id, get_log_event_storer(log_event),
+-                      LogEvent::HandlerType::SaveDialogDraftMessageOnServer, "draft");
+-      }
+-
+-      pending_draft_message_timeout_.set_timeout_in(d->dialog_id.get(), d->open_count > 0 ? MIN_SAVE_DRAFT_DELAY : 0);
+-    }
++    schedule_save_dialog_draft_message_on_server(d);
+@@ -16413,0 +16406,16 @@
++void MessagesManager::schedule_save_dialog_draft_message_on_server(Dialog *d) {
++  CHECK(d != nullptr);
++  if (d->dialog_id.get_type() == DialogType::SecretChat || is_local_draft_message(d->draft_message)) {
++    return;
++  }
++
++  if (G()->use_message_database()) {
++    SaveDialogDraftMessageOnServerLogEvent log_event;
++    log_event.dialog_id_ = d->dialog_id;
++    add_log_event(d->save_draft_message_log_event_id, get_log_event_storer(log_event),
++                  LogEvent::HandlerType::SaveDialogDraftMessageOnServer, "draft");
++  }
++
++  pending_draft_message_timeout_.set_timeout_in(d->dialog_id.get(), d->open_count > 0 ? MIN_SAVE_DRAFT_DELAY : 0);
++}
++
+@@ -28824,0 +28833,4 @@
++      if (m->clear_draft && m->message_id.is_local()) {
++        // the message isn't sent to the server, therefore the draft must be explicitly deleted there
++        schedule_save_dialog_draft_message_on_server(d);
++      }
+@@ -29537,1 +29549,1 @@
+-        if (user_d != nullptr && user_d->action_bar != nullptr && user_d->action_bar->can_unarchive()) {
++        if (user_d != nullptr && user_d->action_bar != nullptr && user_d->action_bar->can_report_spam()) {
+

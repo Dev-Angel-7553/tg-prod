@@ -1,0 +1,309 @@
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_ttl_box.cpp b/Telegram/SourceFiles/boxes/secret_chat_ttl_box.cpp
+@@ -20,0 +21,2 @@
++constexpr auto kMaxTtlDays = 365;
++
+@@ -49,0 +52,16 @@
++SecretChatTtlParts SecretChatTtlPartsFrom(TimeId ttl) {
++	return {
++		.days = ttl / 86400,
++		.hours = (ttl / 3600) % 24,
++		.minutes = (ttl / 60) % 60,
++		.seconds = ttl % 60,
++	};
++}
++
++TimeId SecretChatTtlSeconds(SecretChatTtlParts parts) {
++	return parts.days * 86400
++		+ parts.hours * 3600
++		+ parts.minutes * 60
++		+ parts.seconds;
++}
++
+@@ -62,1 +80,2 @@
+-	const auto hours = CreateWheel(
++	const auto parts = SecretChatTtlPartsFrom(current);
++	const auto days = CreateWheel(
+@@ -64,9 +83,6 @@
+-		24,
+-		(current / 3600) % 24,
+-		u"h"_q);
+-	const auto minutes = CreateWheel(
+-		content,
+-		60,
+-		(current / 60) % 60,
+-		u"m"_q);
+-	const auto seconds = CreateWheel(content, 60, current % 60, u"s"_q);
++		kMaxTtlDays + 1,
++		std::min(parts.days, kMaxTtlDays),
++		u"d"_q);
++	const auto hours = CreateWheel(content, 24, parts.hours, u"h"_q);
++	const auto minutes = CreateWheel(content, 60, parts.minutes, u"m"_q);
++	const auto seconds = CreateWheel(content, 60, parts.seconds, u"s"_q);
+@@ -77,3 +93,4 @@
+-		const auto third = s.width() / 3;
+-		hours->setGeometry(0, 0, third, s.height());
+-		minutes->setGeometry(third, 0, third, s.height());
++		const auto quarter = s.width() / 4;
++		days->setGeometry(0, 0, quarter, s.height());
++		hours->setGeometry(quarter, 0, quarter, s.height());
++		minutes->setGeometry(2 * quarter, 0, quarter, s.height());
+@@ -81,1 +98,1 @@
+-			2 * third,
++			3 * quarter,
+@@ -83,1 +100,1 @@
+-			s.width() - 2 * third,
++			s.width() - 3 * quarter,
+@@ -113,1 +130,3 @@
+-		return (x < minutes->x())
++		return (x < hours->x())
++			? days
++			: (x < minutes->x())
+@@ -157,3 +176,6 @@
+-		const auto ttl = hours->index() * 3600
+-			+ minutes->index() * 60
+-			+ seconds->index();
++		const auto ttl = SecretChatTtlSeconds({
++			.days = days->index(),
++			.hours = hours->index(),
++			.minutes = minutes->index(),
++			.seconds = seconds->index(),
++		});
+
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_ttl_box.h b/Telegram/SourceFiles/boxes/secret_chat_ttl_box.h
+@@ -13,0 +14,10 @@
++struct SecretChatTtlParts {
++	int days = 0;
++	int hours = 0;
++	int minutes = 0;
++	int seconds = 0;
++};
++
++[[nodiscard]] SecretChatTtlParts SecretChatTtlPartsFrom(TimeId ttl);
++[[nodiscard]] TimeId SecretChatTtlSeconds(SecretChatTtlParts parts);
++
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_secret_section.cpp b/Telegram/SourceFiles/history/view/history_view_secret_section.cpp
+@@ -75,2 +75,2 @@
+-	const auto window = history->owner().session().secretChats()
+-		.materializeAround(
++	auto &secretChats = history->owner().session().secretChats();
++	const auto window = secretChats.materializeAround(
+@@ -88,1 +88,6 @@
+-	const auto outside = window.fullCount - count;
++	auto result = Data::MessagesSlice();
++	result.fullCount = window.fullCount;
++	if (!count) {
++		result.skippedBefore = result.skippedAfter = window.fullCount;
++		return result;
++	}
+@@ -90,3 +95,1 @@
+-		if (!count) {
+-			return 0;
+-		} else if (aroundId == Data::MinMessagePosition) {
++		if (aroundId == Data::MinMessagePosition) {
+@@ -110,4 +113,6 @@
+-	auto result = Data::MessagesSlice();
+-	result.fullCount = window.fullCount;
+-	result.skippedBefore = outside + from;
+-	result.skippedAfter = outside + (count - till);
++	result.skippedBefore = secretChats.recordIndexByMsgId(
++		secret,
++		ids[from].msg);
++	result.skippedAfter = window.fullCount
++		- secretChats.recordIndexByMsgId(secret, ids[till - 1].msg)
++		- 1;
+@@ -115,3 +120,1 @@
+-	if (count) {
+-		result.nearestToAround = ids[aroundIndex];
+-	}
++	result.nearestToAround = ids[aroundIndex];
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -837,0 +838,9 @@
++int Instance::recordIndexByMsgId(
++		not_null<SecretChatData*> peer,
++		MsgId msgId) const {
++	if (const auto chat = chatByRawId(peer->rawId())) {
++		return chat->recordIndexByMsgId(msgId);
++	}
++	return 0;
++}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -118,0 +119,3 @@
++	[[nodiscard]] int recordIndexByMsgId(
++		not_null<SecretChatData*> peer,
++		MsgId msgId) const;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -338,0 +339,1 @@
++	const auto swapsAtEntry = _swapCount;
+@@ -415,0 +417,3 @@
++	if (_swapCount != swapsAtEntry) {
++		locations = resolveLocations(ops);
++	}
+@@ -418,0 +423,44 @@
++std::vector<SecretChatLogLocation> SecretChatLog::resolveLocations(
++		const std::vector<SecretChatLogOp> &ops) {
++	auto result = std::vector<SecretChatLogLocation>(ops.size());
++	auto replayed = openAndReplay();
++	if (!replayed) {
++		return result;
++	}
++	auto index = std::unordered_map<qint64, const SecretChatLogEntry*>();
++	index.reserve(replayed->live.size());
++	for (const auto &entry : replayed->live) {
++		if (!entry.payload.isEmpty()) {
++			index.emplace(entry.key, &entry);
++		}
++	}
++	const auto locate = [&](qint64 key, const QByteArray &payload) {
++		const auto i = index.find(key);
++		return (i != index.end() && i->second->payload == payload)
++			? i->second->location
++			: SecretChatLogLocation();
++	};
++	for (auto i = 0; i != int(ops.size()); ++i) {
++		const auto &op = ops[i];
++		if ((op.type == SecretChatLogOp::Type::Append)
++			|| (op.type == SecretChatLogOp::Type::Update)) {
++			result[i] = locate(op.key, op.payload);
++		} else if (op.type == SecretChatLogOp::Type::AppendBatch) {
++			auto batch = std::vector<SecretChatLogBatchEntry>();
++			if (!DecodeBatch(op.payload, &batch)) {
++				continue;
++			}
++			for (const auto &entry : batch) {
++				const auto location = locate(
++					entry.key,
++					entry.payload);
++				if (location.valid()) {
++					result[i] = location;
++					break;
++				}
++			}
++		}
++	}
++	return result;
++}
++
+@@ -1150,0 +1199,1 @@
++	++_swapCount;
+@@ -1405,0 +1455,1 @@
++		++_swapCount;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h
+@@ -170,0 +171,2 @@
++	[[nodiscard]] std::vector<SecretChatLogLocation> resolveLocations(
++		const std::vector<SecretChatLogOp> &ops);
+@@ -211,0 +214,1 @@
++	int64 _swapCount = 0;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -131,7 +130,0 @@
+-[[nodiscard]] QByteArray LegacyFallbackSecret(
+-		const QString &basePath,
+-		const QByteArray &element) {
+-	return Sha256(
+-		"tprivate scmk fallback " + basePath.toUtf8() + element);
+-}
+-
+@@ -986,0 +980,9 @@
++			osSecret = _keystore->loadOrCreate(element, false);
++			if (osSecret) {
++				LOG(("SecretChats Error: the master key file "
++					"is gone while "
++					"its OS keystore element remains, "
++					"secret chats are "
++					"locked."));
++				return false;
++			}
+@@ -1034,1 +1035,0 @@
+-	auto anyLegacyWrapper = false;
+@@ -1047,2 +1047,0 @@
+-			} else if (raw.type == kWrapLegacyFallback) {
+-				anyLegacyWrapper = true;
+@@ -1064,4 +1062,0 @@
+-	const auto legacySecret = anyLegacyWrapper
+-		? std::optional<QByteArray>(
+-			LegacyFallbackSecret(_basePath, element))
+-		: std::nullopt;
+@@ -1079,3 +1073,0 @@
+-			} else if (raw.type == kWrapLegacyFallback
+-				&& legacySecret) {
+-				secret = *legacySecret;
+@@ -1185,1 +1176,0 @@
+-		&& !anyLegacyWrapper
+@@ -1243,9 +1233,0 @@
+-	auto hasOsWrapper = false;
+-	auto hasLegacyWrapper = false;
+-	for (const auto &raw : parsed->wrappers) {
+-		if (raw.type == kWrapOsKeystore) {
+-			hasOsWrapper = true;
+-		} else if (raw.type == kWrapLegacyFallback) {
+-			hasLegacyWrapper = true;
+-		}
+-	}
+@@ -1326,20 +1308,3 @@
+-		if (hasLegacyWrapper && _osKeystore && _keystore) {
+-			const auto fresh = _keystore->loadOrCreate(
+-				element,
+-				true);
+-			if (fresh && !fresh->isEmpty()) {
+-				osSecret = fresh;
+-				target.push_back(
+-					sealWrapper(
+-					kWrapOsKeystore,
+-					*fresh));
+-				activeOs = true;
+-			}
+-		}
+-		if (!activeOs) {
+-			LOG(
+-				("SecretChats Error: no strong wrapper is "
+-					"available for "
+-				"the master key, secret chats are locked."));
+-			return false;
+-		}
++		LOG(("SecretChats Error: no strong wrapper is available for "
++			"the master key, secret chats are locked."));
++		return false;
+@@ -1399,0 +1365,22 @@
++	auto newest = qint32(0);
++	auto found = false;
++	for (const auto mirror : { false, true }) {
++		auto missing = false;
++		const auto parsed = ReadMasterFile(
++			MasterFileName(_basePath, mirror),
++			missing);
++		if (parsed) {
++			if (parsed->generation > newest) {
++				newest = parsed->generation;
++			}
++			found = true;
++		}
++	}
++	if (!found) {
++		return false;
++	}
++	const auto cacheIsCurrent = (newest == _generation);
++	const auto previous = _generation;
++	if (newest > _generation) {
++		_generation = newest;
++	}
+@@ -1410,1 +1397,2 @@
+-			if (!keptCurrent
++			if (cacheIsCurrent
++				&& !keptCurrent
+@@ -1420,0 +1409,1 @@
++		_generation = previous;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -3901,3 +3901,2 @@
+-	if (!_secretChatMaster) {
+-		_secretChatMasterTried = false;
+-	}
++	_secretChatMaster.reset();
++	_secretChatMasterTried = false;
+

@@ -1,0 +1,923 @@
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
+@@ -67,0 +68,4 @@
++#include "base/unixtime.h"
++#include "main/session/session_show.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "wallet/wallet_key_protection.h"
+@@ -560,5 +563,0 @@
+-	rpl::single(rpl::empty) | rpl::then(
+-		session().domain().local().localPasscodeChanged()
+-	) | rpl::on_next([=] {
+-		updateTopBarActionsVisibility(anim::type::instant);
+-	}, lifetime());
+@@ -566,1 +565,33 @@
+-	lockUnlock->setAccessibleName(tr::lng_shortcuts_lock(tr::now));
++	const auto refreshLock = [=] {
++		const auto remaining = session().settings().secretChatHintUntil()
++			- base::unixtime::now();
++		auto &local = session().local();
++		_secretChatLockShown = remaining > 0
++			&& !session().domainLocal().appLockEnabled()
++			&& session().domainLocal().hasPasscode()
++			&& local.selectedSecretChatsProtection()
++				== Storage::details::SecretChatMasterMode::Passcode
++			&& local.secretChatsProtection()
++				== Storage::Account::SecretChatsProtection::Locked;
++		const auto icon = _secretChatLockShown
++			? &st::dialogsSecretLockIcon
++			: nullptr;
++		lockUnlock->setIconOverride(icon, icon);
++		lockUnlock->setAccessibleName(_secretChatLockShown
++			? tr::lng_secret_protection_unlock(tr::now)
++			: tr::lng_shortcuts_lock(tr::now));
++		if (_secretChatLockShown) {
++			_secretChatLockTimer.callOnce(std::min<qint64>(
++				remaining, 8 * 86400) * 1000);
++		} else {
++			_secretChatLockTimer.cancel();
++		}
++		updateTopBarActionsVisibility(anim::type::instant);
++	};
++	_secretChatLockTimer.setCallback(refreshLock);
++	rpl::merge(
++		session().domainLocal().localPasscodeChanged(),
++		session().domainLocal().secretChatProtectionChanges(),
++		session().secretChats().lockStateChanges()
++	) | rpl::on_next(refreshLock, lifetime());
++	refreshLock();
+@@ -567,0 +599,27 @@
++		if (_secretChatLockShown) {
++			const auto show = Main::MakeSessionShow(
++				controller->uiShow(), &session());
++			Wallet::RequestProfilePasscode(
++				show,
++				tr::lng_secret_protection_create(),
++				crl::guard(this, [=](Wallet::SecureBytes bytes) {
++					if (bytes.empty() || !show->valid()) {
++						return;
++					}
++					const auto apply = [=](auto proof) {
++						if (!proof || !show->valid()
++								|| !_secretChatLockShown) {
++							return;
++						}
++						auto &domain = session().domainLocal();
++						if (!domain.chooseSecretChatProtection(
++								&session().local(), true, *proof)) {
++							show->showToast(tr::lng_secret_protection_failed(
++								tr::now));
++						}
++					};
++					Wallet::MintVerificationOnWorker(this, bytes, apply);
++				}),
++				true);
++			return;
++		}
+@@ -2041,1 +2099,2 @@
+-	const auto storyRight = session().domain().local().hasLocalPasscode()
++	const auto storyRight = (_secretChatLockShown
++		|| session().domain().local().hasLocalPasscode())
+@@ -4715,1 +4774,2 @@
+-		|| !session().domain().local().hasLocalPasscode()
++		|| (!_secretChatLockShown
++			&& !session().domain().local().hasLocalPasscode())
+
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.h b/Telegram/SourceFiles/dialogs/dialogs_widget.h
+@@ -342,0 +343,2 @@
++	bool _secretChatLockShown = false;
++	base::Timer _secretChatLockTimer;
+
+diff --git a/Telegram/SourceFiles/main/main_session_settings.cpp b/Telegram/SourceFiles/main/main_session_settings.cpp
+@@ -35,0 +36,18 @@
++bool SessionSettings::newSecretChatsEnabled() const {
++#ifdef TDESKTOP_NEW_SECRET_CHATS_DEFAULT_OFF
++	return _newSecretChatsEnabled.value_or(false);
++#else
++	return _newSecretChatsEnabled.value_or(true);
++#endif
++}
++
++rpl::producer<bool> SessionSettings::newSecretChatsEnabledValue() const {
++	return _newSecretChatsEnabledChanges.events_starting_with(
++		newSecretChatsEnabled());
++}
++
++void SessionSettings::setNewSecretChatsEnabled(bool enabled) {
++	_newSecretChatsEnabled = enabled;
++	_newSecretChatsEnabledChanges.fire_copy(enabled);
++}
++
+@@ -38,1 +56,2 @@
+-	auto size = sizeof(qint32) // kVersionTag
++	auto size = sizeof(qint64)
++		+ sizeof(qint32) // kVersionTag
+@@ -39,0 +59,1 @@
++		+ sizeof(qint32)
+@@ -227,0 +248,4 @@
++		stream << qint32(_newSecretChatsEnabled
++			? int(*_newSecretChatsEnabled)
++			: -1);
++		stream << _secretChatHintUntil;
+@@ -823,0 +848,8 @@
++	auto newSecretChatsEnabled = qint32(-1);
++	if (!stream.atEnd()) {
++		stream >> newSecretChatsEnabled;
++	}
++	auto hintUntil = qint64(0);
++	if (!stream.atEnd()) {
++		stream >> hintUntil;
++	}
+@@ -832,0 +865,4 @@
++	_secretChatHintUntil = hintUntil;
++	_newSecretChatsEnabled = (newSecretChatsEnabled == -1)
++		? std::nullopt
++		: std::optional(newSecretChatsEnabled == 1);
+
+diff --git a/Telegram/SourceFiles/main/main_session_settings.h b/Telegram/SourceFiles/main/main_session_settings.h
+@@ -40,0 +41,10 @@
++	[[nodiscard]] bool newSecretChatsEnabled() const;
++	[[nodiscard]] rpl::producer<bool> newSecretChatsEnabledValue() const;
++	[[nodiscard]] qint64 secretChatHintUntil() const {
++		return _secretChatHintUntil;
++	}
++	void setSecretChatHintUntil(qint64 until) {
++		_secretChatHintUntil = until;
++	}
++	void setNewSecretChatsEnabled(bool enabled);
++
+@@ -212,0 +223,3 @@
++	qint64 _secretChatHintUntil = 0;
++	std::optional<bool> _newSecretChatsEnabled;
++	rpl::event_stream<bool> _newSecretChatsEnabledChanges;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -27,0 +28,1 @@
++#include "main/main_domain.h"
+@@ -28,0 +30,1 @@
++#include "main/main_session_settings.h"
+@@ -91,1 +93,3 @@
+-	_session->domainLocal().localPasscodeChanged(
++	rpl::merge(
++		_session->domainLocal().localPasscodeChanged(),
++		_session->domainLocal().secretChatProtectionChanges()
+@@ -93,0 +98,3 @@
++		if (unlocked) {
++			scheduleHintRefresh();
++		}
+@@ -106,0 +114,14 @@
++void Instance::scheduleHintRefresh() {
++	if (_hintTimer.isActive()) {
++		return;
++	}
++	_hintTimer.setCallback([=] {
++		const auto until = _session->local().computeSecretChatHintUntil();
++		if (until && *until != _session->settings().secretChatHintUntil()) {
++			_session->settings().setSecretChatHintUntil(*until);
++			_session->saveSettings();
++		}
++	});
++	_hintTimer.callOnce(0);
++}
++
+@@ -157,0 +179,1 @@
++	scheduleHintRefresh();
+@@ -212,1 +234,5 @@
+-	if (_quarantinePrompted || !_locked) {
++	if (_quarantinePrompted || !_locked
++		|| (_session->local().selectedSecretChatsProtection() ==
++			Storage::details::SecretChatMasterMode::Passcode
++			&& _session->domain().local().secretChatsPasscodeSecret().isEmpty(
++				))) {
+@@ -228,0 +255,4 @@
++	if (!_session->settings().newSecretChatsEnabled()) {
++		fail(tr::lng_secret_chats_disabled(tr::now));
++		return;
++	}
+@@ -235,0 +266,4 @@
++		if (!_session->settings().newSecretChatsEnabled()) {
++			fail(tr::lng_secret_chats_disabled(tr::now));
++			return;
++		}
+@@ -306,0 +341,1 @@
++	scheduleHintRefresh();
+@@ -710,0 +746,4 @@
++	if (data.vchat().type() == mtpc_encryptedChatRequested
++		&& !_session->settings().newSecretChatsEnabled()) {
++		return;
++	}
+@@ -827,0 +867,4 @@
++	_refusedDifference.clear();
++	_refusedDifferenceQts = -1;
++	_refusedDifferenceDropped = false;
++	_inboundStorageRefused = false;
+@@ -853,0 +897,1 @@
++	scheduleHintRefresh();
+@@ -881,0 +926,1 @@
++	scheduleHintRefresh();
+@@ -885,0 +931,1 @@
++	scheduleHintRefresh();
+@@ -1039,1 +1085,2 @@
+-		if (chatByRawId(rawId)) {
++		if (!_session->settings().newSecretChatsEnabled() || chatByRawId(
++			rawId)) {
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_local_passcode.cpp b/Telegram/SourceFiles/settings/sections/settings_local_passcode.cpp
+@@ -1146,0 +1147,33 @@
++	if (controller()->session().domain().local(
++		).hasSecretChatPasscodeDependency()) {
++		const auto weak = base::make_weak(this);
++		controller()->show(Ui::MakeConfirmBox({
++			.text = tr::lng_secret_protection_remove(),
++			.confirmed = crl::guard(this, [=](Fn<void()> close) {
++				close();
++				if (!weak) {
++					return;
++				}
++				mintVerification([=](Storage::PasscodeVerification proof) {
++					if (controller()->session().domain().local(
++						).moveSecretChatsToSystem(proof)) {
++						disable();
++					} else {
++						controller()->showToast(
++							tr::lng_secret_protection_failed(tr::now));
++						setBusy(false);
++					}
++				});
++			}),
++			.cancelled = crl::guard(this, [=](Fn<void()> close) {
++				close();
++				if (weak) {
++					setBusy(false);
++				}
++			}),
++			.confirmText = tr::lng_secret_protection_move(),
++			.cancelText = tr::lng_secret_protection_keep(),
++			.verticalButtons = true,
++		}));
++		return;
++	}
+@@ -1363,0 +1397,1 @@
++		rpl::variable<bool> chatsDependent;
+@@ -1380,0 +1415,4 @@
++	state->chatsDependent = rpl::single(rpl::empty)
++		| rpl::then(local.secretChatProtectionChanges()) | rpl::map([&local] {
++			return local.hasSecretChatPasscodeDependency();
++		});
+@@ -1407,1 +1445,3 @@
+-		.shown = state->walletDependent.value(),
++		.shown = rpl::combine(state->walletDependent.value(),
++			state->chatsDependent.value(),
++			rpl::mappers::_1 || rpl::mappers::_2),
+@@ -1493,1 +1532,0 @@
+-				// The row is shown only while the wallet policy is Passcode.
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.cpp
+@@ -0,0 +1,203 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "settings/sections/settings_secret_chat_protection.h"
++
++#include "boxes/stacked_box_actions.h"
++#include "lang/lang_keys.h"
++#include "main/main_domain.h"
++#include "main/main_session.h"
++#include "main/session/session_show.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "settings/settings_builder.h"
++#include "storage/storage_account.h"
++#include "storage/storage_domain.h"
++#include "ui/layers/generic_box.h"
++#include "ui/vertical_list.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/checkbox.h"
++#include "ui/widgets/labels.h"
++#include "wallet/wallet_key_protection.h"
++#include "window/window_session_controller.h"
++
++#include "styles/style_boxes.h"
++#include "styles/style_settings.h"
++
++namespace Settings {
++namespace {
++
++using namespace Builder;
++
++using Protection = Storage::Account::SecretChatsProtection;
++using Mode = Storage::details::SecretChatMasterMode;
++
++QString ProtectionLabel(Protection protection) {
++	switch (protection) {
++	case Protection::OsKeystore: return tr::lng_secret_protection_system(
++		tr::now);
++	case Protection::Passcode: return tr::lng_secret_protection_code(tr::now);
++	case Protection::Locked: return tr::lng_secret_protection_locked(tr::now);
++	case Protection::NotReady: return tr::lng_secret_protection_auto(tr::now);
++	}
++	Unexpected("Unknown secret chat protection.");
++}
++
++void ProtectionBox(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<Main::SessionShow> show,
++		Fn<void()> enabled) {
++	const auto session = &show->session();
++	const auto selected = session->local().selectedSecretChatsProtection();
++	const auto status = session->local().hasSecretChatDatabase()
++		? session->local().secretChatsProtection()
++		: Protection::NotReady;
++	const auto supportsSystem = session->local(
++		).supportsSecretChatSystemProtection();
++	const auto passcode = enabled || !supportsSystem || (selected
++		? (*selected == Mode::Passcode)
++		: (status == Protection::Passcode));
++	const auto group = std::make_shared<Ui::RadioenumGroup<bool>>(passcode);
++	box->setTitle(tr::lng_secret_chats_protection_title());
++	const auto add = [&](bool code, const QString &label,
++		rpl::producer<QString> about) {
++		const auto radio = box->addRow(object_ptr<Ui::Radioenum<bool>>(
++			box, group, code, label, st::settingsSendType));
++		radio->setDisabled(!code && !supportsSystem);
++		const auto indent = st::defaultRadio.diameter +
++			st::settingsSendType.textPosition.x();
++		box->addRow(object_ptr<Ui::FlatLabel>(
++			box, std::move(about), st::settingsExperimentalAbout),
++			style::margins(st::boxRowPadding.left() + indent, 0,
++				st::boxRowPadding.right(), 0));
++	};
++	const auto addPasscode = [&] {
++		add(true, ProtectionLabel(Protection::Passcode),
++			tr::lng_secret_protection_code_about());
++	};
++	const auto addSystem = [&] {
++		add(false, ProtectionLabel(Protection::OsKeystore),
++			tr::lng_secret_protection_system_about());
++	};
++	if (enabled) {
++		addPasscode();
++		box->addSkip(st::boxOptionListSkip);
++		addSystem();
++	} else {
++		addSystem();
++		box->addSkip(st::boxOptionListSkip);
++		addPasscode();
++	}
++	const auto busy = box->lifetime().make_state<bool>(false);
++	const auto apply = [=](bool code, Storage::PasscodeVerification proof) {
++		if (!show->valid() || selected != session->local(
++			).selectedSecretChatsProtection()) {
++			box->closeBox();
++			return;
++		}
++		if (!session->domain().local().chooseSecretChatProtection(
++				&session->local(), code, proof)) {
++			*busy = false;
++			show->showToast(tr::lng_secret_protection_failed(tr::now));
++			return;
++		}
++		if (enabled) {
++			enabled();
++		}
++		box->closeBox();
++	};
++	auto action = group->value() | rpl::map([=](bool code) {
++		if (enabled) {
++			if (!code) {
++				return tr::lng_secret_protection_use_system(tr::now);
++			}
++			return session->domain().local().hasPasscode()
++				? tr::lng_secret_protection_use_code(tr::now)
++				: tr::lng_passcode_create_title(tr::now);
++		}
++		return (code && status == Protection::Locked && selected ==
++			Mode::Passcode)
++			? tr::lng_secret_protection_unlock(tr::now)
++			: tr::lng_settings_save(tr::now);
++	});
++	Ui::StackedBoxActions actions(box);
++	box->addSkip(st::boxOptionListSkip);
++	actions.add(std::move(action))->setClickedCallback([=] {
++		if (*busy || !show->valid()) {
++			return;
++		}
++		*busy = true;
++		const auto code = group->current();
++		if (!code && !session->domain().local().hasPasscode()) {
++			apply(false, {});
++			return;
++		}
++		Wallet::RequestProfilePasscode(show, tr::lng_secret_protection_create(
++			),
++			crl::guard(box, [=](Wallet::SecureBytes bytes) {
++				if (bytes.empty() || !show->valid()) {
++					*busy = false;
++					return;
++				}
++				Wallet::MintVerificationOnWorker(box, bytes, crl::guard(box,
++					[=](std::optional<Storage::PasscodeVerification> proof) {
++						if (proof) {
++							apply(code, *proof);
++						} else {
++							*busy = false;
++						}
++					}));
++			}));
++	});
++	actions.add(tr::lng_cancel())->setClickedCallback([=] {
++		box->closeBox();
++	});
++}
++
++} // namespace
++
++void ChooseInitialSecretChatProtection(
++		not_null<Window::SessionController*> controller,
++		Fn<void()> enabled) {
++	const auto session = &controller->session();
++	if (session->local().selectedSecretChatsProtection()) {
++		enabled();
++		return;
++	}
++	const auto show = Main::MakeSessionShow(controller->uiShow(), session);
++	show->showBox(Box(ProtectionBox, show, std::move(enabled)));
++}
++
++void BuildSecretChatsProtection(Builder::SectionBuilder &builder) {
++	const auto session = builder.session();
++	const auto controller = builder.controller();
++	auto label = rpl::single(rpl::empty) | rpl::then(rpl::merge(
++		session->domain().local().secretChatProtectionChanges(),
++		session->domain().local().localPasscodeChanged(),
++		session->secretChats().lockStateChanges()
++	)) | rpl::map([=] {
++		if (session->local().hasSecretChatDatabase()) {
++			return ProtectionLabel(session->local().secretChatsProtection());
++		}
++		const auto policy = session->local().selectedSecretChatsProtection();
++		return !policy ? ProtectionLabel(Protection::NotReady)
++			: ProtectionLabel((*policy == Mode::Passcode) ?
++				Protection::Passcode : Protection::OsKeystore);
++	});
++	builder.addButton({
++		.id = u"secret_chats/protection"_q,
++		.title = tr::lng_secret_chats_protection_title(),
++		.st = &st::settingsButtonNoIcon,
++		.label = std::move(label),
++		.onClick = [=] {
++			const auto show = Main::MakeSessionShow(controller->uiShow(),
++				session);
++			show->showBox(Box(ProtectionBox, show, Fn<void()>()));
++		},
++	});
++}
++
++} // namespace Settings
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.h b/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.h
+@@ -0,0 +1,26 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Settings::Builder {
++class SectionBuilder;
++} // namespace Settings::Builder
++
++namespace Settings {
++
++void ChooseInitialSecretChatProtection(
++	not_null<Window::SessionController*> controller,
++	Fn<void()> enabled);
++
++void BuildSecretChatsProtection(Builder::SectionBuilder &builder);
++
++} // namespace Settings
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp
+@@ -9,0 +10,2 @@
++#include "settings/sections/settings_secret_chat_protection.h"
++
+@@ -15,1 +16,0 @@
+-#include "main/main_domain.h"
+@@ -17,1 +18,1 @@
+-#include "secret_chats/secret_chats_instance.h"
++#include "main/main_session_settings.h"
+@@ -19,2 +19,0 @@
+-#include "storage/storage_account.h"
+-#include "storage/storage_domain.h"
+@@ -22,2 +20,0 @@
+-#include "ui/wrap/vertical_layout.h"
+-#include "ui/vertical_list.h"
+@@ -32,62 +29,1 @@
+-void BuildSecretChatsProtectionBanner(SectionBuilder &builder) {
+-	const auto session = builder.session();
+-	const auto local = &session->domain().local();
+-	auto protection = rpl::single(
+-		rpl::empty
+-	) | rpl::then(
+-		rpl::merge(
+-			local->localPasscodeChanged(),
+-			session->secretChats().lockStateChanges()
+-		)) | rpl::map([=] {
+-		return session->local().secretChatsProtection();
+-	}) | rpl::distinct_until_changed();
+-	auto text = std::move(protection) | rpl::map(
+-		[](Storage::Account::SecretChatsProtection protection) {
+-		auto status = QString();
+-		auto about = QString();
+-		switch (protection) {
+-		case Storage::Account::SecretChatsProtection::OsKeystore:
+-			status = tr::lng_secret_chats_protection_keystore(
+-				tr::now);
+-			about = tr::
+-				lng_secret_chats_protection_keystore_about(
+-				tr::now);
+-			break;
+-		case Storage::Account::SecretChatsProtection::Passcode:
+-			status = tr::lng_secret_chats_protection_passcode(
+-				tr::now);
+-			about = tr::
+-				lng_secret_chats_protection_passcode_about(
+-				tr::now);
+-			break;
+-		case Storage::Account::SecretChatsProtection::Locked:
+-		case Storage::Account::SecretChatsProtection::NotReady:
+-			status = tr::lng_secret_chats_protection_locked(
+-				tr::now);
+-			about = tr::lng_secret_chats_protection_locked_about(
+-				tr::now);
+-			break;
+-		}
+-		auto result = tr::marked();
+-		const auto title
+-			= tr::lng_secret_chats_protection_title(tr::now);
+-		result.append(Ui::Text::Bold(title));
+-		result.append(u"\n"_q);
+-		result.append(Ui::Text::Bold(std::move(status)));
+-		result.append(u"\n"_q);
+-		result.append(std::move(about));
+-		return result;
+-	});
+-	builder.add([=, text = std::move(text)](
+-			const WidgetContext &ctx) mutable {
+-		auto layout = object_ptr<Ui::VerticalLayout>(ctx.container);
+-		Ui::AddDividerText(layout.data(), std::move(text));
+-		return SectionBuilder::WidgetToAdd{
+-			.widget = std::move(layout)
+-		};
+-	});
+-}
+-
+-} // namespace
+-
+-void BuildSecretChatsSection(Builder::SectionBuilder &builder) {
++void BuildSecretChatsOptions(SectionBuilder &builder) {
+@@ -95,9 +30,0 @@
+-	builder.addDivider();
+-
+-	builder.addSkip(st::settingsPrivacySkip);
+-	builder.addSubsectionTitle({
+-		.id = u"secret_chats/section"_q,
+-		.title = tr::lng_settings_secret_chats(),
+-		.keywords = { u"secret"_q, u"chats"_q, u"encrypted"_q },
+-	});
+-
+@@ -124,1 +50,0 @@
+-	builder.addSkip();
+@@ -151,0 +78,7 @@
++	BuildSecretChatsProtection(builder);
++}
++
++} // namespace
++
++void BuildSecretChatsSection(Builder::SectionBuilder &builder) {
++	const auto session = builder.session();
+@@ -153,2 +86,33 @@
+-	if (session->local().hasSecretChatDatabase()) {
+-		BuildSecretChatsProtectionBanner(builder);
++	builder.addSubsectionTitle({
++		.id = u"secret_chats/section"_q,
++		.title = tr::lng_settings_secret_chats(),
++		.keywords = { u"secret"_q, u"chats"_q, u"encrypted"_q },
++	});
++	const auto controller = builder.controller();
++	const auto enable = builder.addButton({
++		.id = u"secret_chats/enable"_q,
++		.title = tr::lng_settings_enable_new_secret_chats(),
++		.st = &st::settingsButtonNoIcon,
++		.keywords = { u"secret"_q, u"chats"_q, u"encrypted"_q },
++		.highlight = { .rippleShape = true },
++	});
++	if (enable) {
++		enable->toggleOn(
++			session->settings().newSecretChatsEnabledValue(),
++			true);
++		enable->addClickHandler([=] {
++			const auto save = [=](bool value) {
++				session->settings().setNewSecretChatsEnabled(value);
++				session->saveSettings();
++			};
++			if (session->settings().newSecretChatsEnabled()) {
++				save(false);
++			} else {
++				ChooseInitialSecretChatProtection(controller, [=] {
++					save(true);
++				});
++			}
++		});
++	}
++	if (!enable && !session->settings().newSecretChatsEnabled()) {
++		return;
+@@ -155,0 +120,5 @@
++	builder.scope([&] {
++		BuildSecretChatsOptions(builder);
++	}, enable ? enable->toggledValue() : rpl::producer<bool>());
++	builder.addSkip();
++	builder.addDivider();
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -3607,1 +3607,1 @@
+-bool Account::ensureSecretChatMaster() {
++bool Account::ensureSecretChatMaster(bool useSystemKeystore) {
+@@ -3614,1 +3614,1 @@
+-			true,
++			useSystemKeystore,
+@@ -3632,0 +3633,4 @@
++bool Account::supportsSecretChatSystemProtection() const {
++	return CreateAccountKeystore(_basePath) != nullptr;
++}
++
+@@ -3765,0 +3770,20 @@
++std::optional<details::SecretChatMasterMode>
++	Account::selectedSecretChatsProtection() const {
++	return details::SecretChatMasterKey::SelectedProtection(_basePath);
++}
++
++bool Account::chooseSecretChatsProtection(details::SecretChatMasterMode mode)
++	{
++	const auto existing = hasSecretChatDatabase()
++		|| QFile::exists(_basePath + u"scmk"_q)
++		|| QFile::exists(_basePath + u"scmkb"_q);
++	if (!ensureSecretChatMaster(existing || mode ==
++		details::SecretChatMasterMode::OsKeystore)) {
++		return false;
++	}
++	return (selectedSecretChatsProtection() == mode &&
++		_secretChatMaster->mode() == mode)
++		|| _secretChatMaster->chooseProtection(mode, _owner->domainLocal(
++			).secretChatsPasscodeSecret());
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -305,0 +306,1 @@
++	[[nodiscard]] bool supportsSecretChatSystemProtection() const;
+@@ -317,0 +319,5 @@
++	[[nodiscard]] std::optional<details::SecretChatMasterMode>
++		selectedSecretChatsProtection() const;
++	[[nodiscard]] bool chooseSecretChatsProtection(
++		details::SecretChatMasterMode mode);
++	[[nodiscard]] std::optional<qint64> computeSecretChatHintUntil();
+@@ -582,1 +588,1 @@
+-	bool ensureSecretChatMaster();
++	bool ensureSecretChatMaster(bool useSystemKeystore = true);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -34,0 +35,49 @@
++std::optional<qint64> Account::computeSecretChatHintUntil() {
++	if (!_secretChatMaster || _secretChatsIndexUnreadable) {
++		return std::nullopt;
++	}
++	const auto mode = _secretChatMaster->mode();
++	if (mode == details::SecretChatMasterMode::Locked) {
++		return std::nullopt;
++	} else if (mode != details::SecretChatMasterMode::Passcode) {
++		return 0;
++	}
++	auto latest = TimeId(0);
++	for (const auto id : secretChatsIds()) {
++		for (const auto filter : { Database::HeadFilter::Inbound,
++				Database::HeadFilter::Outbound }) {
++			const auto rows = querySecretChatHeads(id, {
++				.filter = filter,
++				.limit = 1,
++				.newestFirst = true,
++				.orderByDate = true,
++			});
++			if (!rows) {
++				return std::nullopt;
++			} else if (!rows->empty()) {
++				const auto head = SecretChats::DeserializeHead(
++					rows->front().value);
++				if (!head) {
++					return std::nullopt;
++				}
++				latest = std::max(latest, head->date);
++			}
++		}
++	}
++	if (!latest) {
++		return 0;
++	}
++	constexpr auto kDay = 86400;
++	auto key = _secretChatMaster->subkey("dialogs-lock-hint:"
++		+ QByteArray::number(latest));
++	if (key.size() < 4) {
++		return std::nullopt;
++	}
++	const auto offset = (quint32(uchar(key[0])) << 24)
++		| (quint32(uchar(key[1])) << 16)
++		| (quint32(uchar(key[2])) << 8)
++		| quint32(uchar(key[3]));
++	SecretChats::WipeAndClear(key);
++	return qint64(latest) + 6 * kDay + offset % (2 * kDay + 1);
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -1119,0 +1120,3 @@
++	if (hasSecretChatPasscodeDependency()) {
++		return SetPasscodeResult::Failed;
++	}
+@@ -1293,0 +1297,3 @@
++	if (secretChatsMayUsePasscode()) {
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.h b/Telegram/SourceFiles/storage/storage_domain.h
+@@ -177,0 +178,11 @@
++	[[nodiscard]] bool hasSecretChatPasscodeDependency() const;
++	[[nodiscard]] bool secretChatsMayUsePasscode() const;
++	[[nodiscard]] rpl::producer<> secretChatProtectionChanges() const {
++		return _secretChatProtectionChanges.events();
++	}
++	[[nodiscard]] bool moveSecretChatsToSystem(PasscodeVerification
++		verification);
++	[[nodiscard]] bool chooseSecretChatProtection(
++		not_null<Account*> account,
++		bool usePasscode,
++		PasscodeVerification verification);
+@@ -253,0 +265,1 @@
++	rpl::event_stream<> _secretChatProtectionChanges;
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp
+@@ -17,0 +18,73 @@
++bool Domain::secretChatsMayUsePasscode() const {
++	for (const auto &entry : _owner->accounts()) {
++		const auto &local = entry.account->local();
++		if (details::SecretChatMasterKey::FileHasPasscodeWrapper(
++			local.basePath())) {
++			return true;
++		}
++	}
++	return false;
++}
++
++bool Domain::hasSecretChatPasscodeDependency() const {
++	for (const auto &entry : _owner->accounts()) {
++		const auto &local = entry.account->local();
++		if (local.selectedSecretChatsProtection() ==
++			details::SecretChatMasterMode::Passcode) {
++			return true;
++		}
++	}
++	return false;
++}
++
++bool Domain::moveSecretChatsToSystem(PasscodeVerification verification) {
++	const auto verified = accepts(verification);
++	_verificationNonce = 0;
++	if (!verified || _secretChatsPasscodeSecret.isEmpty()) {
++		return false;
++	}
++	auto changed = std::vector<not_null<Account*>>();
++	for (const auto &entry : _owner->accounts()) {
++		auto &account = entry.account->local();
++		if (account.selectedSecretChatsProtection() !=
++			details::SecretChatMasterMode::Passcode) {
++			continue;
++		}
++		account.retrySecretChatMaster();
++		if (!account.chooseSecretChatsProtection(
++			details::SecretChatMasterMode::OsKeystore)) {
++			for (const auto previous : changed) {
++				if (!previous->chooseSecretChatsProtection(
++					details::SecretChatMasterMode::Passcode)) {
++					LOG((
++						"SecretChats Error: could not restore the previous "
++						"protection method."));
++				}
++			}
++			return false;
++		}
++		changed.push_back(&account);
++	}
++	_secretChatProtectionChanges.fire({});
++	return true;
++}
++
++bool Domain::chooseSecretChatProtection(
++		not_null<Account*> account,
++		bool usePasscode,
++		PasscodeVerification verification) {
++	const auto verified = accepts(verification);
++	_verificationNonce = 0;
++	if ((hasPasscode() && !verified) || (usePasscode && !hasPasscode())) {
++		return false;
++	}
++	account->retrySecretChatMaster();
++	if (!account->chooseSecretChatsProtection(usePasscode
++			? details::SecretChatMasterMode::Passcode
++			: details::SecretChatMasterMode::OsKeystore)) {
++		return false;
++	}
++	_secretChatProtectionChanges.fire({});
++	return true;
++}
++
+@@ -46,0 +120,4 @@
++		if (local.selectedSecretChatsProtection() ==
++			details::SecretChatMasterMode::Passcode) {
++			continue;
++		}
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_key_protection.cpp b/Telegram/SourceFiles/wallet/wallet_key_protection.cpp
+@@ -423,0 +424,1 @@
++		rpl::producer<QString> about,
+@@ -443,1 +444,1 @@
+-			tr::lng_wallet_protection_create_about(),
++			std::move(about),
+@@ -1313,0 +1315,1 @@
++				tr::lng_wallet_protection_create_about(),
+@@ -1471,0 +1474,26 @@
++void RequestProfilePasscode(
++	std::shared_ptr<Main::SessionShow> show,
++	rpl::producer<QString> createAbout,
++	Fn<void(SecureBytes)> done,
++	bool unlockSecretChats) {
++	if (show->session().domain().local().hasPasscode()) {
++		show->showBox(Box(WalletPasscodeBox, WalletPasscodeBoxArgs{
++			.show = show,
++			.check = WalletPasscodeCheck::KeyData,
++			.unlockSecretChats = unlockSecretChats,
++			.passed = [=](WalletPasscodeGate gate) { done(std::move(
++				gate.passcode)); },
++			.cancelled = [=] { done({}); },
++		}));
++	} else {
++		show->showBox(Box(
++			WalletPasscodeCreateBox,
++			show,
++			show->session().wallet().vault().clearEpoch(),
++			std::move(createAbout),
++			[=] { return show->valid(); },
++			[=](WalletPasscodeCreated result) { done(std::move(
++				result.passcode)); }));
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_key_protection.h b/Telegram/SourceFiles/wallet/wallet_key_protection.h
+@@ -181,0 +182,6 @@
++void RequestProfilePasscode(
++	std::shared_ptr<Main::SessionShow> show,
++	rpl::producer<QString> createAbout,
++	Fn<void(SecureBytes)> done,
++	bool unlockSecretChats = false);
++
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_unlock.cpp b/Telegram/SourceFiles/wallet/wallet_unlock.cpp
+@@ -635,0 +636,1 @@
++		|| local.secretChatsMayUsePasscode()
+@@ -682,1 +683,3 @@
+-			tr::lng_passcode_check_title(),
++			args.unlockSecretChats
++				? tr::lng_secret_chats_unlock_title()
++				: tr::lng_passcode_check_title(),
+@@ -860,1 +863,3 @@
+-	state->submit = box->addButton(tr::lng_passcode_submit(), submit);
++	state->submit = box->addButton(args.unlockSecretChats
++		? tr::lng_secret_protection_unlock()
++		: tr::lng_passcode_submit(), submit);
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_unlock.h b/Telegram/SourceFiles/wallet/wallet_unlock.h
+@@ -122,0 +123,1 @@
++	bool unlockSecretChats = false;
+
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -1210,0 +1211,3 @@
++	if (!_peer->session().settings().newSecretChatsEnabled()) {
++		return;
++	}
+

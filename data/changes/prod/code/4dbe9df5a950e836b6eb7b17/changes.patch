@@ -1,0 +1,366 @@
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -12,0 +13,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -47,0 +49,2 @@
++	+ int64(8)
++	+ int64(8)
+@@ -152,0 +156,11 @@
++[[nodiscard]] QByteArray JournalTag(
++		const QByteArray &key,
++		const QByteArray &prev,
++		const QByteArray &body) {
++	auto data = QByteArray();
++	data.reserve(prev.size() + body.size());
++	data.append(prev);
++	data.append(body);
++	return HmacSha256(ConstSpan(key), ConstSpan(data));
++}
++
+@@ -191,0 +206,3 @@
++, _journalKey(DeriveKey(
++	_key,
++	"tprivate secret chat log journal v2 " + role))
+@@ -196,0 +214,13 @@
++	SecretChats::WipeAndClear(_macKey);
++	SecretChats::WipeAndClear(_anchorKey);
++	SecretChats::WipeAndClear(_catalogKey);
++	SecretChats::WipeAndClear(_journalKey);
++	SecretChats::WipeAndClear(_journalTag);
++	SecretChats::WipeAndClear(_journalMac);
++	SecretChats::WipeAndClear(_catalogTag);
++	SecretChats::WipeAndClear(_chain.prev);
++	SecretChats::WipeAndClear(_synced.prev);
++	SecretChats::WipeAndClear(_floor.mac);
++	bytes::set_with_const(
++		bytes::make_span(const_cast<bytes::vector &>(_key.data())),
++		gsl::byte());
+@@ -211,1 +241,1 @@
+-	if (compactRequired()) {
++	if (_autoCompact && compactRequired()) {
+@@ -281,1 +311,1 @@
+-	if (_tornTail) {
++	if (_tornTail && !rebuildTornTail()) {
+@@ -291,0 +322,9 @@
++	if (_floorStuck) {
++		if (!storeAnchor()) {
++			LOG(("SecretChats Error: could not raise the floor "
++				"of '%1', "
++				"dropping the batch.").arg(_path));
++			return locations;
++		}
++		_floorStuck = false;
++	}
+@@ -296,0 +336,2 @@
++	const auto chainAtEntry = _chain.seq;
++	const auto syncedAtEntry = _synced.seq;
+@@ -299,0 +341,10 @@
++		if (!FrameOpValid(op)) {
++			LOG(("SecretChats Error: bad history log op (size "
++				"%1, type %2) "
++				"dropped for '%3'.").arg(
++					op.payload.size()
++				).arg(
++					int(op.type)
++				).arg(_path));
++			continue;
++		}
+@@ -311,0 +363,1 @@
++				.records = _recordCount,
+@@ -340,2 +392,17 @@
+-	if (reachedDisk && (_chain.seq > _journalSeq)) {
+-		appendJournalEntry();
++	if (_durable && !reachedDisk) {
++		_tornTail = true;
++	} else if (reachedDisk && (syncedAtEntry == chainAtEntry)) {
++		_synced = _chain;
++	}
++	if (reachedDisk
++		&& (_chain.seq == _synced.seq)
++		&& (_chain.seq > _journalSeq)
++		&& !appendJournalEntry()
++		&& !storeAnchor()) {
++		_floorStuck = true;
++	} else if (reachedDisk
++		&& !_tornTail
++		&& (_chain.seq > _journalSeq)
++		&& (_chain.seq > _floor.seq)
++		&& !storeAnchor()) {
++		_floorStuck = true;
+@@ -343,1 +410,3 @@
+-	if (cleared || (_autoCompact && compactRequired())) {
++	if (_tornTail) {
++		(void)rebuildTornTail();
++	} else if (cleared || (_autoCompact && compactRequired())) {
+@@ -357,1 +426,3 @@
+-std::vector<SecretChatLogEntry> SecretChatLog::compactNow(bool force) {
++std::vector<SecretChatLogEntry> SecretChatLog::compactNow(
++		bool force,
++		bool *ok) {
+@@ -358,0 +430,3 @@
++	if (ok) {
++		*ok = false;
++	}
+@@ -363,0 +438,3 @@
++		if (ok) {
++			*ok = true;
++		}
+@@ -382,0 +460,3 @@
++	if (ok) {
++		*ok = true;
++	}
+@@ -418,1 +498,1 @@
+-		&& (_floor.mac != _journalMac)) {
++		&& !EqualBytes(_floor.mac, _journalMac)) {
+@@ -437,0 +518,3 @@
++	if (_hadFloor && (_floor.seq > _synced.seq)) {
++		_synced = { .prev = _floor.mac, .seq = _floor.seq };
++	}
+@@ -441,1 +524,2 @@
+-		|| (_chain.seq > _floor.seq)) {
++		|| ((_chain.seq > _floor.seq)
++			&& (_chain.seq <= _synced.seq))) {
+@@ -462,1 +546,1 @@
+-		&& (_floor.mac != _journalMac)) {
++		&& !EqualBytes(_floor.mac, _journalMac)) {
+@@ -495,0 +580,1 @@
++	auto healPersisted = true;
+@@ -506,0 +592,14 @@
++			auto persisted = storeAnchor();
++			if (!persisted) {
++				LOG(("SecretChats Error: could not store the "
++					"anchor of '%1'."
++					).arg(_path));
++			}
++			if (_hadJournal) {
++				_journalSeq = _chain.seq;
++				_journalMac = _chain.prev;
++				if (!compactJournal()) {
++					persisted = false;
++				}
++			}
++			healPersisted = persisted;
+@@ -538,0 +638,3 @@
++	if (!_freshGeneration && _hadFloor && (_floor.seq > _synced.seq)) {
++		_synced = { .prev = _floor.mac, .seq = _floor.seq };
++	}
+@@ -545,1 +647,2 @@
+-		|| (_chain.seq > _floor.seq)) {
++		|| ((_chain.seq > _floor.seq)
++			&& (_chain.seq <= _synced.seq))) {
+@@ -553,1 +656,1 @@
+-	if (_tornTail && !_compacting) {
++	if (_tornTail && !_compacting && healPersisted) {
+@@ -619,0 +723,8 @@
++		_file.flush();
++		if (!SyncPathToDisk(_path)) {
++			LOG(("SecretChats Error: could not sync fresh log "
++				"'%1' to disk."
++				).arg(_path));
++		} else {
++			_synced = chain;
++		}
+@@ -758,1 +869,3 @@
+-		if (storedMac != FrameMac(
++		if (!EqualBytes(
++			storedMac,
++			FrameMac(
+@@ -763,1 +876,1 @@
+-				header.size + sizeof(storedChecksum))) {
++				header.size + sizeof(storedChecksum)))) {
+@@ -910,1 +1023,3 @@
+-	if (storedMac != FrameMac(
++	if (!EqualBytes(
++		storedMac,
++		FrameMac(
+@@ -915,1 +1030,1 @@
+-			header.size + sizeof(storedChecksum))) {
++			header.size + sizeof(storedChecksum)))) {
+@@ -970,1 +1085,1 @@
+-		auto records = entry.frames;
++		auto records = entry.records;
+@@ -1060,0 +1176,2 @@
++	} else {
++		_synced = chain;
+@@ -1063,0 +1181,1 @@
++	_floorStuck = false;
+@@ -1114,4 +1232,1 @@
+-	const auto emptyOp = (op.type == SecretChatLogOp::Type::Remove)
+-		|| (op.type == SecretChatLogOp::Type::Clear);
+-	if (op.payload.size() > kMaxPayloadSize
+-		|| (op.payload.isEmpty() != emptyOp)) {
++	if (!FrameOpValid(op)) {
+@@ -1228,0 +1344,1 @@
++				.records = live,
+@@ -1302,1 +1418,2 @@
+-	if (!SyncPathToDisk(ready)) {
++	const auto syncedToDisk = SyncPathToDisk(ready);
++	if (!syncedToDisk) {
+@@ -1311,0 +1429,4 @@
++		if (syncedToDisk) {
++			// Every new frame was fsynced before the swap.
++			_synced = chain;
++		}
+@@ -1342,0 +1464,11 @@
++bool SecretChatLog::rebuildTornTail() {
++	auto replayed = openAndReplay();
++	if (!replayed || _tornTail) {
++		return false;
++	}
++	_compacting = true;
++	_tornTail = !compact(std::move(*replayed));
++	_compacting = false;
++	return !_tornTail;
++}
++
+@@ -1373,0 +1506,1 @@
++	_synced = {};
+@@ -1400,4 +1533,2 @@
+-		const auto tag = HmacSha256(
+-			ConstSpan(_journalTag),
+-			ConstSpan(body));
+-		if (entry.mid(kAnchorBodySize) != tag) {
++		const auto tag = JournalTag(_journalKey, _journalTag, body);
++		if (!EqualBytes(entry.mid(kAnchorBodySize), tag)) {
+@@ -1420,1 +1551,1 @@
+-		compactJournal();
++		(void)compactJournal();
+@@ -1424,1 +1555,1 @@
+-void SecretChatLog::appendJournalEntry() {
++bool SecretChatLog::appendJournalEntry() {
+@@ -1431,1 +1562,1 @@
+-		return;
++		return false;
+@@ -1440,3 +1571,4 @@
+-	const auto tag = HmacSha256(
+-		ConstSpan(_journalTag),
+-		ConstSpan(entry.left(kAnchorBodySize)));
++	const auto tag = JournalTag(
++		_journalKey,
++		_journalTag,
++		entry.left(kAnchorBodySize));
+@@ -1447,1 +1579,1 @@
+-		return;
++		return false;
+@@ -1453,0 +1586,1 @@
++	return true;
+@@ -1456,1 +1589,1 @@
+-void SecretChatLog::compactJournal() {
++bool SecretChatLog::compactJournal() {
+@@ -1462,1 +1595,1 @@
+-			return;
++			return false;
+@@ -1472,4 +1605,4 @@
+-		auto tag = QByteArray(kMacSize, char(0));
+-		const auto next = HmacSha256(
+-			ConstSpan(tag),
+-			ConstSpan(entry.left(kAnchorBodySize)));
++		const auto next = JournalTag(
++			_journalKey,
++			QByteArray(kMacSize, char(0)),
++			entry.left(kAnchorBodySize));
+@@ -1482,1 +1615,1 @@
+-			return;
++			return false;
+@@ -1489,1 +1622,1 @@
+-		return;
++		return false;
+@@ -1493,0 +1627,1 @@
++	return true;
+@@ -1583,1 +1717,1 @@
+-			&entry.live,
++			&entry.records,
+@@ -1584,0 +1719,4 @@
++			sizeof(entry.records));
++		memcpy(
++			&entry.live,
++			body.constData() + 16 + kMacSize + 16,
+@@ -1585,0 +1724,4 @@
++		memcpy(
++			&entry.reserved,
++			body.constData() + 16 + kMacSize + 24,
++			sizeof(entry.reserved));
+@@ -1623,0 +1766,4 @@
++		&entry.records,
++		sizeof(entry.records));
++	memcpy(
++		body.data() + 16 + kMacSize + 16,
+@@ -1625,0 +1772,4 @@
++	memcpy(
++		body.data() + 16 + kMacSize + 24,
++		&entry.reserved,
++		sizeof(entry.reserved));
+@@ -1668,0 +1819,4 @@
++			&entry.records,
++			sizeof(entry.records));
++		memcpy(
++			body.data() + 16 + kMacSize + 16,
+@@ -1670,0 +1825,4 @@
++		memcpy(
++			body.data() + 16 + kMacSize + 24,
++			&entry.reserved,
++			sizeof(entry.reserved));
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h
+@@ -89,1 +89,2 @@
+-		bool force = false);
++		bool force = false,
++		bool *ok = nullptr);
+@@ -119,0 +121,1 @@
++		int64 records = 0;
+@@ -120,0 +123,2 @@
++		// Pad encrypted entries to the cipher block size.
++		int64 reserved = 0;
+@@ -161,0 +166,1 @@
++	[[nodiscard]] bool rebuildTornTail();
+@@ -164,2 +169,2 @@
+-	void appendJournalEntry();
+-	void compactJournal();
++	[[nodiscard]] bool appendJournalEntry();
++	[[nodiscard]] bool compactJournal();
+@@ -171,1 +176,1 @@
+-	const EncryptionKey _key;
++	EncryptionKey _key;
+@@ -174,0 +180,1 @@
++	QByteArray _journalKey;
+@@ -179,0 +186,1 @@
++	SecretChatLogChain _synced;
+@@ -196,0 +204,1 @@
++	bool _floorStuck = false;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.cpp
+@@ -115,0 +116,7 @@
++[[nodiscard]] bool FrameOpValid(const SecretChatLogOp &op) {
++	const auto emptyOp = (op.type == SecretChatLogOp::Type::Remove)
++		|| (op.type == SecretChatLogOp::Type::Clear);
++	return (op.payload.size() <= kMaxPayloadSize)
++		&& (op.payload.isEmpty() == emptyOp);
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.h
+@@ -25,0 +26,1 @@
++[[nodiscard]] bool FrameOpValid(const SecretChatLogOp &op);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_file_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_file_history.cpp
+@@ -463,0 +464,1 @@
++		auto shredded = true;
+@@ -467,2 +468,1 @@
+-			(void)keyLog->write(
+-				{{
++			keyLog->write({{
+@@ -476,1 +476,10 @@
+-			(void)keyLog->compactNow(true);
++			keyLog->compactNow(true, &shredded);
++		}
++		if (shredded) {
++			SecretChats::WipeAndClear(key->second);
++			keys.erase(key);
++		} else {
++			LOG(
++				("SecretChats Error: could not shred removed "
++					"record key %1 "
++				"of chat %2.").arg(msgId).arg(id.bare));
+@@ -478,2 +486,0 @@
+-		SecretChats::WipeAndClear(key->second);
+-		keys.erase(key);
+

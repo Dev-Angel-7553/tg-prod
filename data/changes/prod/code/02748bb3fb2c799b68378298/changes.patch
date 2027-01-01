@@ -1,0 +1,726 @@
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.cpp
+@@ -60,1 +60,2 @@
+-	const auto passcode = enabled || !supportsSystem || (selected
++	const auto passcode = !supportsSystem
++		|| (selected
+@@ -169,0 +171,7 @@
++	auto &domain = session->domain().local();
++	if (!domain.hasPasscode()
++		&& session->local().supportsSecretChatSystemProtection()
++		&& domain.chooseSecretChatProtection(&session->local(), false, {})) {
++		enabled();
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp
+@@ -60,1 +60,2 @@
+-			bool allowCreate) override;
++			bool allowCreate,
++			BeforeCreate beforeCreate) override;
+@@ -64,1 +65,1 @@
+-	void remove(const QByteArray &element) override;
++	bool remove(const QByteArray &element) override;
+@@ -68,0 +70,1 @@
++
+@@ -127,1 +129,2 @@
+-		bool allowCreate) {
++		bool allowCreate,
++		BeforeCreate beforeCreate) {
+@@ -172,0 +176,4 @@
++		if (beforeCreate && !beforeCreate(fresh)) {
++			SecretChats::WipeAndClear(fresh);
++			return std::nullopt;
++		}
+@@ -215,1 +222,1 @@
+-inline void KeychainKeystore::remove(const QByteArray &element) {
++inline bool KeychainKeystore::remove(const QByteArray &element) {
+@@ -228,0 +236,1 @@
++		CFRelease(item);
+@@ -233,0 +242,1 @@
++			return false;
+@@ -235,4 +244,3 @@
+-		CFRelease(item);
+-	} else if (find != errSecItemNotFound) {
+-		LOG(("SecretChats Error: keychain delete failed (%1)."
+-			).arg(int(find)));
++		return true;
++	} else if (find == errSecItemNotFound) {
++		return true;
+@@ -239,0 +248,3 @@
++	LOG(("SecretChats Error: keychain delete failed (%1)."
++		).arg(int(find)));
++	return false;
+@@ -323,1 +334,2 @@
+-			bool allowCreate) override;
++			bool allowCreate,
++			BeforeCreate beforeCreate) override;
+@@ -327,1 +339,1 @@
+-	void remove(const QByteArray &element) override;
++	bool remove(const QByteArray &element) override;
+@@ -348,1 +360,2 @@
+-		bool allowCreate) {
++		bool allowCreate,
++		BeforeCreate beforeCreate) {
+@@ -360,0 +374,4 @@
++	if (beforeCreate && !beforeCreate(fresh)) {
++		SecretChats::WipeAndClear(fresh);
++		return std::nullopt;
++	}
+@@ -427,1 +444,1 @@
+-inline void DpapiKeystore::remove(const QByteArray &element) {
++inline bool DpapiKeystore::remove(const QByteArray &element) {
+@@ -429,1 +446,5 @@
+-	if (QFile::exists(_path) && !QFile::remove(_path)) {
++	if (PathIsReparse(_path)) {
++		return false;
++	} else if (!QFile::exists(_path)) {
++		return true;
++	} else if (!QFile::remove(_path)) {
+@@ -432,0 +454,1 @@
++		return false;
+@@ -433,0 +456,1 @@
++	return true;
+@@ -777,1 +800,2 @@
+-			bool allowCreate) override;
++			bool allowCreate,
++			BeforeCreate beforeCreate) override;
+@@ -781,1 +805,2 @@
+-	void remove(const QByteArray &element) override;
++	bool remove(const QByteArray &element) override;
++
+@@ -786,1 +811,2 @@
+-		bool allowCreate) {
++		bool allowCreate,
++		BeforeCreate beforeCreate) {
+@@ -865,0 +892,4 @@
++	if (beforeCreate && !beforeCreate(fresh)) {
++		SecretChats::WipeAndClear(fresh);
++		return std::nullopt;
++	}
+@@ -893,1 +923,1 @@
+-inline void SecretServiceKeystore::remove(const QByteArray &element) {
++inline bool SecretServiceKeystore::remove(const QByteArray &element) {
+@@ -896,1 +926,1 @@
+-		return;
++		return false;
+@@ -901,1 +931,1 @@
+-		return;
++		return false;
+@@ -903,0 +934,1 @@
++	auto removed = true;
+@@ -907,0 +939,1 @@
++			removed = false;
+@@ -911,2 +943,2 @@
+-				"the element for removal, it stays "
+-				"in the keyring."));
++					"the element for removal, it stays "
++					"in the keyring."));
+@@ -923,0 +956,1 @@
++			removed = false;
+@@ -928,0 +962,1 @@
++			removed = false;
+@@ -932,2 +966,2 @@
+-				"element needs a prompt, it stays in "
+-				"the keyring."));
++					"element needs a prompt, it stays in "
++					"the keyring."));
+@@ -935,0 +970,1 @@
++	return removed;
+@@ -953,1 +988,1 @@
+-void RemoveSecretChatKeystoreElement(const QString &basePath) {
++[[nodiscard]] bool RemoveSecretChatKeystoreElement(const QString &basePath) {
+@@ -955,2 +990,2 @@
+-	if (keystore) {
+-		keystore->remove(SecretChatKeystoreElement(basePath));
++	if (!keystore) {
++		return true;
+@@ -957,0 +993,3 @@
++	const auto element = SecretChatKeystoreElement(basePath);
++	return keystore->remove(element)
++		&& keystore->confirmsAbsent(element);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.h
+@@ -19,1 +19,1 @@
+-void RemoveSecretChatKeystoreElement(const QString &basePath);
++[[nodiscard]] bool RemoveSecretChatKeystoreElement(const QString &basePath);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -17,0 +18,1 @@
++#include <QtCore/QDir>
+@@ -18,0 +20,2 @@
++#include <QtCore/QFileInfo>
++#include <limits>
+@@ -180,0 +184,30 @@
++	const auto removeChecked = [](const QString &name) {
++		if (!QFile::exists(name)) {
++			return true;
++		}
++		const auto info = QFileInfo(name);
++		const auto parent = QFileInfo(info.absolutePath());
++		if (info.isSymLink()
++			|| parent.isSymLink()
++			|| !parent.isDir()) {
++			return false;
++		}
++		return QFile::remove(name);
++	};
++	const auto removeTemps = [&](const QString &target) {
++		const auto dir = QDir(QFileInfo(target).absolutePath());
++		const auto pattern = QFileInfo(TempFileName(target)).fileName()
++			+ u"*"_q;
++		const auto temps = dir.entryInfoList(
++			{ pattern },
++			QDir::Files | QDir::Hidden | QDir::System);
++		for (const auto &temp : temps) {
++			if (!removeChecked(temp.absoluteFilePath())) {
++				LOG(("SecretChats Error: could not remove a "
++					"master key "
++					"file."));
++				return false;
++			}
++		}
++		return true;
++	};
+@@ -184,1 +217,1 @@
+-			if (QFile::exists(name) && !QFile::remove(name)) {
++			if (!removeChecked(name)) {
+@@ -190,0 +224,3 @@
++		if (!removeTemps(path)) {
++			return false;
++		}
+@@ -194,1 +230,4 @@
+-		if (QFile::exists(name) && !QFile::remove(name)) {
++		if (!removeChecked(name)) {
++			LOG(("SecretChats Error: could not remove a "
++				"master key "
++				"file."));
+@@ -197,0 +237,3 @@
++	if (!removeTemps(anchorPath)) {
++		return false;
++	}
+@@ -200,1 +242,1 @@
+-		if (QFile::exists(name) && !QFile::remove(name)) {
++		if (!removeChecked(name)) {
+@@ -206,0 +249,3 @@
++	if (!removeTemps(markerPath)) {
++		return false;
++	}
+@@ -367,0 +413,1 @@
++	auto generation = _generation;
+@@ -369,1 +415,4 @@
+-		++_generation;
++		if (generation == std::numeric_limits<qint32>::max()) {
++			return false;
++		}
++		++generation;
+@@ -385,2 +434,2 @@
+-		reinterpret_cast<const char*>(&_generation),
+-		sizeof(_generation));
++		reinterpret_cast<const char*>(&generation),
++		sizeof(generation));
+@@ -401,3 +450,1 @@
+-	if (!WriteGenerationAnchor(_key, element, anchorPath, _generation)) {
+-		return false;
+-	}
++	const auto mainPath = MasterFileName(_basePath, false);
+@@ -406,2 +453,6 @@
+-	if (!WriteMasterFile(mirrorPath, out)) {
+-		RestoreMasterFile(anchorPath, previousAnchor);
++	const auto previousMain = ReadMasterBytes(mainPath);
++	const auto initial = previousMain.isEmpty() && previousMirror.isEmpty();
++	const auto anchor = [&] {
++		return WriteGenerationAnchor(_key, element, anchorPath, generation);
++	};
++	if (initial && !anchor()) {
+@@ -410,4 +461,19 @@
+-	if ((_explicitProtection && ReadMasterBytes(mirrorPath) != out)
+-		|| !WriteMasterFile(MasterFileName(_basePath, false), out)) {
+-		RestoreMasterFile(mirrorPath, previousMirror);
+-		RestoreMasterFile(anchorPath, previousAnchor);
++	const auto mirrorWritten = WriteMasterFile(mirrorPath, out);
++	const auto verified = mirrorWritten
++		&& (!_explicitProtection || ReadMasterBytes(mirrorPath) == out);
++	const auto ready = verified && (initial || anchor());
++	if (!ready || !WriteMasterFile(mainPath, out)) {
++		if (ready && ReadMasterBytes(mainPath) == out) {
++			RestoreMasterFile(mainPath, previousMain);
++		}
++		if (!initial && verified) {
++			RestoreMasterFile(anchorPath, previousAnchor);
++		}
++		if (mirrorWritten || ReadMasterBytes(mirrorPath) == out) {
++			RestoreMasterFile(mirrorPath, previousMirror);
++		}
++		if (initial
++			&& !QFile::exists(mirrorPath)
++			&& !QFile::exists(mainPath)) {
++			RestoreMasterFile(anchorPath, previousAnchor);
++		}
+@@ -415,0 +482,1 @@
++	_generation = generation;
+@@ -460,20 +527,13 @@
+-				LOG(
+-					("SecretChats Warning: a master key "
+-						"creation was "
+-					"interrupted, recreating its OS "
+-					"keystore element."));
+-				SecretChats::WipeAndClear(*osSecret);
+-				osSecret = std::nullopt;
+-				_keystore->remove(element);
+-			}
+-			osSecret = _keystore->loadOrCreate(element, true);
+-			if (!osSecret || osSecret->isEmpty()) {
+-				LOG(
+-					("SecretChats Warning: OS keystore "
+-						"failed at creation."));
+-				osSecret = std::nullopt;
+-			} else if (!WriteCreationMarker(_basePath, element, *osSecret)) {
+-				SecretChats::WipeAndClear(*osSecret);
+-				osSecret = std::nullopt;
+-				_keystore->remove(element);
+-				return false;
++			} else {
++				auto markerFailed = false;
++				const auto prepare = [&](const QByteArray &secret) {
++					markerFailed = !WriteCreationMarker(
++						_basePath,
++						element,
++						secret);
++					return !markerFailed;
++				};
++				osSecret = _keystore->loadOrCreate(element, true, prepare);
++				if (markerFailed) {
++					return false;
++				}
+@@ -763,1 +823,3 @@
+-	if (!anchored || anchoredGeneration > _generation) {
++	const auto migrating = parsed->version == kLegacyVersion
++		&& !QFile::exists(anchorPath);
++	if ((!anchored && !migrating) || anchoredGeneration > _generation) {
+@@ -903,1 +965,3 @@
+-		const QByteArray &passcodeSecret) {
++		const QByteArray &passcodeSecret,
++		bool &added) {
++	added = false;
+@@ -965,0 +1030,1 @@
++	added = true;
+@@ -1118,0 +1184,36 @@
++bool SecretChatMasterKey::dropPasscodeWrapper(
++		const QByteArray &passcodeSecret) {
++	if (_mode == SecretChatMasterMode::Locked
++		|| _key.isEmpty()
++		|| passcodeSecret.isEmpty()) {
++		return false;
++	}
++	auto candidate = std::vector<Wrapper>();
++	auto hasOs = false;
++	for (const auto &wrapper : _wrappers) {
++		if (wrapper.type == kWrapPasscode
++			&& opensWrapper(wrapper, passcodeSecret)) {
++			continue;
++		}
++		if (wrapper.type == kWrapOsKeystore) {
++			hasOs = true;
++		}
++		candidate.push_back(wrapper);
++	}
++	if (candidate.size() == _wrappers.size()) {
++		return true;
++	} else if (candidate.empty()) {
++		return false;
++	} else if (_explicitProtection
++		&& candidate.front().type != _wrappers.front().type) {
++		return false;
++	} else if (!writeWrappers(candidate)) {
++		return false;
++	}
++	_wrappers = std::move(candidate);
++	_mode = hasOs
++		? SecretChatMasterMode::OsKeystore
++		: SecretChatMasterMode::Passcode;
++	return true;
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -914,1 +914,4 @@
+-		RemoveSecretChatKeystoreElement(_basePath);
++		if (!RemoveSecretChatKeystoreElement(_basePath)) {
++			LOG(("SecretChats Error: OS keystore element stays "
++				"until the next reset."));
++		}
+@@ -1932,0 +1936,4 @@
++	if (const auto i = _draftCursorsMap.find(peer);
++			i != _draftCursorsMap.end() && i->second == FileKey(0)) {
++		return false;
++	}
+@@ -3651,1 +3658,3 @@
+-		const QByteArray &newSecret) {
++		const QByteArray &newSecret,
++		bool &added) {
++	added = false;
+@@ -3656,1 +3665,1 @@
+-		if (!_secretChatMaster->addPasscodeWrapper(newSecret)) {
++		if (!_secretChatMaster->addPasscodeWrapper(newSecret, added)) {
+@@ -3682,1 +3691,1 @@
+-	if (!master.addPasscodeWrapper(newSecret)) {
++	if (!master.addPasscodeWrapper(newSecret, added)) {
+@@ -3692,1 +3701,3 @@
+-		const QByteArray &passcodeSecret) {
++		const QByteArray &passcodeSecret,
++		bool &droppedPasscodeWrapper) {
++	droppedPasscodeWrapper = false;
+@@ -3695,0 +3707,2 @@
++	droppedPasscodeWrapper = passcodeSecret.isEmpty()
++		&& details::SecretChatMasterKey::FileHasPasscodeWrapper(_basePath);
+@@ -3766,0 +3780,26 @@
++bool Account::secretChatsDropPasscodeWrapper(
++		const QByteArray &currentSecret,
++		const QByteArray &passcodeSecret) {
++	if (!QFile::exists(_basePath + u"scmk"_q)) {
++		return true;
++	}
++	auto master = details::SecretChatMasterKey(
++		_basePath,
++		CreateAccountKeystore(_basePath),
++		true,
++		hasSecretChatDatabase());
++	if (!master.loadOrCreate(currentSecret, false)
++		&& !master.loadOrCreate(passcodeSecret, false)) {
++		LOG(("SecretChats Error: could not open the master key to "
++			"drop the "
++			"passcode wrapper."));
++		return false;
++	} else if (!master.dropPasscodeWrapper(passcodeSecret)) {
++		LOG(("SecretChats Error: could not drop the passcode "
++			"wrapper."));
++		return false;
++	}
++	retrySecretChatMaster();
++	return true;
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -313,1 +313,2 @@
+-		const QByteArray &newSecret);
++		const QByteArray &newSecret,
++		bool &added);
+@@ -315,1 +316,2 @@
+-		const QByteArray &passcodeSecret);
++		const QByteArray &passcodeSecret,
++		bool &droppedPasscodeWrapper);
+@@ -320,0 +323,3 @@
++	[[nodiscard]] bool secretChatsDropPasscodeWrapper(
++		const QByteArray &currentSecret,
++		const QByteArray &passcodeSecret);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_drafts.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_drafts.cpp
+@@ -38,0 +39,7 @@
++		auto &map = (part == DraftPart::Text) ? _draftsMap : _draftCursorsMap;
++		if (const auto i = map.find(peer);
++				i != map.end() && i->second == FileKey(0)) {
++			map.erase(i);
++			_mapChanged = true;
++			writeMap();
++		}
+@@ -54,0 +62,21 @@
++		auto &map = (part == DraftPart::Text) ? _draftsMap : _draftCursorsMap;
++		const auto markPendingClear = [&] {
++			auto i = map.find(peer);
++			const auto legacyKey = (i != map.end())
++				? i->second
++				: FileKey(0);
++			if (legacyKey) {
++				details::ClearKey(legacyKey, _basePath);
++				auto name = _basePath + details::ToFilePart(legacyKey);
++				if (details::KeyAlreadyUsed(name)) {
++					return;
++				}
++			}
++			if (i != map.end()) {
++				i->second = FileKey(0);
++			} else {
++				map.emplace(peer, FileKey(0));
++			}
++			_mapChanged = true;
++			writeMap();
++		};
+@@ -56,0 +85,1 @@
++			markPendingClear();
+@@ -61,0 +91,1 @@
++			markPendingClear();
+@@ -91,0 +122,7 @@
++	const auto &map = (part == DraftPart::Text)
++		? _draftsMap
++		: _draftCursorsMap;
++	if (const auto i = map.find(peer);
++			i != map.end() && i->second == FileKey(0)) {
++		return false;
++	}
+@@ -113,0 +151,24 @@
++	for (const auto part : { DraftPart::Text, DraftPart::Cursor }) {
++		auto &map = (part == DraftPart::Text) ? _draftsMap : _draftCursorsMap;
++		for (auto i = map.begin(); i != map.end();) {
++			if (!peerIsSecretChat(i->first)) {
++				++i;
++				continue;
++			}
++			const auto id = peerToSecretChat(i->first);
++			if (i->second == FileKey(0)) {
++				if (hasStoredSecretChat(id)
++						&& (!_secretChatDatabase
++							|| !_secretChatDatabase->erase(
++								id.bare,
++								Collection::Draft,
++								int(part)))) {
++					return false;
++				}
++				i = map.erase(i);
++				writeMapDelayed();
++				continue;
++			}
++			++i;
++		}
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -1183,1 +1183,4 @@
+-	if (!secretChatsRefreshWrappers(QByteArray())) {
++	auto refreshed = added;
++	refreshed.clear();
++	if (!secretChatsRefreshWrappers(QByteArray(), refreshed)) {
++		secretChatsDropOsKeystoreWrappers(added);
+@@ -1187,1 +1189,0 @@
+-	setSecretChatsPasscodeSecret({});
+@@ -1190,0 +1193,2 @@
++		secretChatsRestorePasscodeWrappers(refreshed);
++		secretChatsDropOsKeystoreWrappers(added);
+@@ -1195,0 +1200,1 @@
++	setSecretChatsPasscodeSecret({});
+@@ -1216,1 +1221,2 @@
+-	if (!secretChatsAddPasscodeWrapper(secretChatsSecret)) {
++	auto passcodeAdded = std::vector<not_null<Account*>>();
++	if (!secretChatsAddPasscodeWrapper(secretChatsSecret, passcodeAdded)) {
+@@ -1221,0 +1228,1 @@
++		secretChatsDropPasscodeWrappers(passcodeAdded, secretChatsSecret);
+@@ -1228,0 +1236,1 @@
++		secretChatsDropPasscodeWrappers(passcodeAdded, secretChatsSecret);
+@@ -1240,0 +1249,1 @@
++		secretChatsDropPasscodeWrappers(passcodeAdded, secretChatsSecret);
+@@ -1247,1 +1256,2 @@
+-	if (!secretChatsRefreshWrappers(_secretChatsPasscodeSecret)) {
++	auto added = std::vector<not_null<Account*>>();
++	if (!secretChatsRefreshWrappers(_secretChatsPasscodeSecret, added)) {
+@@ -1301,1 +1311,2 @@
+-	auto added = std::vector<not_null<Account*>>();
++	auto osAdded = std::vector<not_null<Account*>>();
++	auto passcodeAdded = std::vector<not_null<Account*>>();
+@@ -1306,1 +1317,2 @@
+-				_secretChatsPasscodeSecret)) {
++				_secretChatsPasscodeSecret,
++				passcodeAdded)) {
+@@ -1317,1 +1329,1 @@
+-		if (!secretChatsAddOsKeystoreWrappers(added)) {
++		if (!secretChatsAddOsKeystoreWrappers(osAdded)) {
+@@ -1323,1 +1335,4 @@
+-		secretChatsDropOsKeystoreWrappers(added);
++		secretChatsDropOsKeystoreWrappers(osAdded);
++		secretChatsDropPasscodeWrappers(
++			passcodeAdded,
++			_secretChatsPasscodeSecret);
+@@ -1359,1 +1374,2 @@
+-	if (!secretChatsRefreshWrappers(QByteArray())) {
++	auto added = std::vector<not_null<Account*>>();
++	if (!secretChatsRefreshWrappers(QByteArray(), added)) {
+@@ -1362,0 +1379,1 @@
++		secretChatsRestorePasscodeWrappers(added);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.h b/Telegram/SourceFiles/storage/storage_domain.h
+@@ -248,1 +248,2 @@
+-		const QByteArray &newSecret);
++		const QByteArray &newSecret,
++		std::vector<not_null<Account*>> &passcodeAdded);
+@@ -250,1 +251,2 @@
+-		const QByteArray &secret);
++		const QByteArray &secret,
++		std::vector<not_null<Account*>> &added);
+@@ -254,0 +257,5 @@
++	void secretChatsDropPasscodeWrappers(
++		const std::vector<not_null<Account*>> &passcodeAdded,
++		const QByteArray &passcodeSecret);
++	void secretChatsRestorePasscodeWrappers(
++		std::vector<not_null<Account*>> &added);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp
+@@ -18,0 +19,1 @@
++#include <functional>
+@@ -27,0 +29,6 @@
++		const auto accountFolderSafe = [&]() {
++			const auto folder = QFileInfo(QDir(path).absolutePath());
++			return folder.exists()
++				&& folder.isDir()
++				&& !folder.isSymLink();
++		};
+@@ -33,1 +40,3 @@
+-			details::RemoveSecretChatKeystoreElement(path);
++			if (!details::RemoveSecretChatKeystoreElement(path)) {
++				return false;
++			}
+@@ -38,1 +47,5 @@
+-		if (!details::RemoveSecretChatMasterFiles(path)) {
++		if (!accountFolderSafe()
++			|| !details::RemoveSecretChatMasterFiles(path)) {
++			return false;
++		}
++		if (!accountFolderSafe()) {
+@@ -41,8 +54,38 @@
+-		const auto entries = dir.entryInfoList({
+-			u"secret-chats.db"_q,
+-			u"secret-chats.db-*"_q,
+-			u"secret-chats.db.anchor"_q,
+-			u"secret-chats.db.anchor-*"_q,
+-			u"scmedia_*"_q,
+-			u"keysecret_scmk"_q,
+-		}, QDir::AllEntries | QDir::Hidden | QDir::System);
++		const auto entries = dir.entryInfoList(
++			{
++				u"secret-chats.db"_q,
++				u"secret-chats.db-*"_q,
++				u"secret-chats.db.anchor"_q,
++				u"secret-chats.db.anchor-*"_q,
++				u"scmedia_*"_q,
++				u"scmk*"_q,
++				u"keysecret_scmk*"_q,
++			},
++			QDir::AllEntries | QDir::Hidden | QDir::System);
++		const std::function<bool(const QString &)> removeTree = [&](
++				const QString &directory) -> bool {
++			const auto directoryInfo = QFileInfo(directory);
++			if (directoryInfo.isSymLink()
++				|| !directoryInfo.isDir()
++				|| !accountFolderSafe()) {
++				return false;
++			}
++			const auto children = QDir(directory).entryInfoList(
++				QDir::AllEntries
++				| QDir::Hidden
++				| QDir::System
++				| QDir::NoDotAndDotDot);
++			for (const auto &child : children) {
++				const auto childInfo = QFileInfo(child.absoluteFilePath());
++				if (childInfo.isSymLink() || !accountFolderSafe()) {
++					return false;
++				} else if (childInfo.isDir()) {
++					if (!removeTree(child.absoluteFilePath())) {
++						return false;
++					}
++				} else if (!QFile::remove(child.absoluteFilePath())) {
++					return false;
++				}
++			}
++			return accountFolderSafe() && QDir().rmdir(directory);
++		};
+@@ -50,1 +93,4 @@
+-			if (entry.isDir() && !entry.isSymLink()
++			const auto entryInfo = QFileInfo(entry.absoluteFilePath());
++			if (entryInfo.isSymLink() || !accountFolderSafe()) {
++				return false;
++			} else if (entryInfo.isDir()
+@@ -52,1 +98,1 @@
+-				if (!QDir(entry.absoluteFilePath()).removeRecursively()) {
++				if (!removeTree(entry.absoluteFilePath())) {
+@@ -59,1 +105,8 @@
+-		if (!details::SyncDirectoryToDisk(path + u"scmk"_q)) {
++		if (!accountFolderSafe()
++			|| !details::SyncDirectoryToDisk(path + u"scmk"_q)) {
++			return false;
++		}
++		if (!accountFolderSafe()) {
++			return false;
++		}
++		if (!details::RemoveSecretChatKeystoreElement(path)) {
+@@ -62,1 +114,0 @@
+-		details::RemoveSecretChatKeystoreElement(path);
+@@ -104,0 +157,1 @@
++			auto restoreFailed = false;
+@@ -107,0 +161,1 @@
++					restoreFailed = true;
+@@ -112,0 +167,3 @@
++			if (restoreFailed) {
++				_secretChatProtectionChanges.fire({});
++			}
+@@ -141,1 +198,2 @@
+-		const QByteArray &newSecret) {
++		const QByteArray &newSecret,
++		std::vector<not_null<Account*>> &passcodeAdded) {
+@@ -146,1 +204,3 @@
+-		if (!entry.account->local().secretChatsAddPasscodeWrapper(
++		auto &local = entry.account->local();
++		auto addedWrapper = false;
++		if (!local.secretChatsAddPasscodeWrapper(
+@@ -148,1 +208,3 @@
+-				newSecret)) {
++				newSecret,
++				addedWrapper)) {
++			secretChatsDropPasscodeWrappers(passcodeAdded, newSecret);
+@@ -149,0 +212,2 @@
++		} else if (addedWrapper) {
++			passcodeAdded.push_back(&local);
+@@ -155,1 +219,5 @@
+-bool Domain::secretChatsRefreshWrappers(const QByteArray &secret) {
++bool Domain::secretChatsRefreshWrappers(
++		const QByteArray &secret,
++		std::vector<not_null<Account*>> &added) {
++	auto &refreshed = added;
++	refreshed.clear();
+@@ -157,2 +225,8 @@
+-		if (!entry.account->local().secretChatsRefreshWrappers(
+-			secret)) {
++		auto &local = entry.account->local();
++		auto droppedPasscodeWrapper = false;
++		if (!local.secretChatsRefreshWrappers(
++				secret,
++				droppedPasscodeWrapper)) {
++			if (secret.isEmpty()) {
++				secretChatsRestorePasscodeWrappers(refreshed);
++			}
+@@ -160,0 +235,3 @@
++		if (droppedPasscodeWrapper) {
++			refreshed.push_back(&local);
++		}
+@@ -164,0 +242,17 @@
++void Domain::secretChatsRestorePasscodeWrappers(
++		std::vector<not_null<Account*>> &added) {
++	auto &refreshed = added;
++	for (const auto &account : refreshed) {
++		auto addedWrapper = false;
++		if (!account->secretChatsAddPasscodeWrapper(
++				QByteArray(),
++				_secretChatsPasscodeSecret,
++				addedWrapper)) {
++			LOG(("SecretChats Error: could not restore a secret "
++				"chat "
++				"master key after the passcode change "
++				"failed."));
++		}
++	}
++}
++
+@@ -214,0 +309,15 @@
++void Domain::secretChatsDropPasscodeWrappers(
++		const std::vector<not_null<Account*>> &passcodeAdded,
++		const QByteArray &passcodeSecret) {
++	for (const auto &account : passcodeAdded) {
++		if (!account->secretChatsDropPasscodeWrapper(
++				_secretChatsPasscodeSecret,
++				passcodeSecret)) {
++			LOG(("SecretChats Error: could not restore a secret "
++				"chat "
++				"master key after the passcode change "
++				"failed."));
++		}
++	}
++}
++
+

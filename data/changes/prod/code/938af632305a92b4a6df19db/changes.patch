@@ -1,0 +1,338 @@
+diff --git a/Telegram/SourceFiles/api/api_messages_search.cpp b/Telegram/SourceFiles/api/api_messages_search.cpp
+@@ -101,0 +102,7 @@
++		if (const auto secret = _history->peer->asSecretChat()) {
++			if (const auto chat
++				= _history->session().secretChats().chatByRawId(
++					secret->rawId())) {
++				chat->wipeSearchCache();
++			}
++		}
+@@ -205,0 +213,3 @@
++		if (chat) {
++			chat->wipeSearchCache();
++		}
+
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+@@ -2136,0 +2137,2 @@
++		} else if (const auto database = secretChatCache(id)) {
++			clearByTag(id, database);
+@@ -4167,1 +4169,2 @@
+-	if (_photoItems.contains(i->second.get())) {
++	if (_photoItems.contains(i->second.get())
++		|| i->second->activeMediaView()) {
+@@ -4175,0 +4179,7 @@
++void Session::removeReleasedSecretPhoto(not_null<const PhotoData*> photo) {
++	if (_releasedSecretPhotos.contains(photo->id)
++		&& secretPhotoIfExists(photo->id) == photo.get()) {
++		removeSecretPhoto(photo->id);
++	}
++}
++
+@@ -4511,1 +4521,2 @@
+-	if (_documentItems.contains(i->second.get())) {
++	if (_documentItems.contains(i->second.get())
++		|| i->second->activeMediaView()) {
+@@ -4518,0 +4530,29 @@
++void Session::removeReleasedSecretDocument(
++		not_null<const DocumentData*> document) {
++	if (_releasedSecretDocuments.contains(document->id)
++		&& secretDocumentIfExists(document->id) == document.get()) {
++		removeSecretDocument(document->id);
++	}
++}
++
++bool Session::secretMediaInUse(uint64 id) const {
++	if (const auto photo = secretPhotoIfExists(id)) {
++		if (_photoItems.contains(photo)
++			|| photo->activeMediaView()
++			|| photo->loading()
++			|| photo->uploading()) {
++			return true;
++		}
++	}
++	if (const auto document = secretDocumentIfExists(id)) {
++		if (_documentItems.contains(document)
++			|| document->activeMediaView()
++			|| document->loading()
++			|| document->uploading()
++			|| document->goodThumbnailGenerating()) {
++			return true;
++		}
++	}
++	return false;
++}
++
+@@ -5636,9 +5676,1 @@
+-				if (_releasedSecretPhotos.contains(photo->id)) {
+-					const auto s = _secretPhotos.find(photo->id);
+-					if (s != _secretPhotos.end()
+-						&& s->second.get() == photo.get()) {
+-						_releasedSecretPhotos.erase(photo->id);
+-						_photosScheduledForCacheClear.erase(s->second.get());
+-						_secretPhotos.erase(s);
+-					}
+-				}
++				removeReleasedSecretPhoto(photo);
+@@ -5667,8 +5699,1 @@
+-			if (_releasedSecretDocuments.contains(document->id)) {
+-				const auto s = _secretDocuments.find(document->id);
+-				if (s != _secretDocuments.end()
+-					&& s->second.get() == document.get()) {
+-					_releasedSecretDocuments.erase(document->id);
+-					_secretDocuments.erase(s);
+-				}
+-			}
++			removeReleasedSecretDocument(document);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -17,0 +18,1 @@
++#include "secret_chats/secret_chats_delete.h"
+@@ -426,0 +428,5 @@
++	[[nodiscard]] bool collectReadDeadlines(
++		const std::vector<HistoryRecord> &heads,
++		TimeId readAt,
++		bool outbound,
++		base::flat_map<int64, TimeId> &deadlines);
+@@ -521,1 +527,1 @@
+-	std::vector<Storage::details::DeletionTarget> _pendingScrub;
++	std::vector<PendingScrub> _pendingScrub;
+@@ -526,0 +533,1 @@
++	const void *_searchOwner = nullptr;
+@@ -527,0 +535,1 @@
++	base::flat_set<int64> _retainedUnreadableHidden;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp
+@@ -244,0 +245,1 @@
++	auto readabilityChanged = false;
+@@ -252,0 +254,1 @@
++		const auto wasUnreadable = record.payloadUnreadable;
+@@ -255,0 +258,10 @@
++		readabilityChanged = readabilityChanged
++			|| (record.payloadUnreadable != wasUnreadable);
++		if (!record.payloadUnreadable
++			&& _retainedUnreadableHidden.contains(record.msgId)) {
++			_retainedUnreadableHidden.remove(record.msgId);
++			readabilityChanged = true;
++		}
++	}
++	if (readabilityChanged) {
++		invalidateSearchCache();
+@@ -258,0 +271,66 @@
++bool Chat::collectReadDeadlines(
++		const std::vector<HistoryRecord> &heads,
++		TimeId readAt,
++		bool outbound,
++		base::flat_map<int64, TimeId> &deadlines) {
++	const auto append = [&](const HistoryRecord &record) {
++		const auto waitsForOpen = outbound
++			? peerReportsOpen(record)
++			: countdownOnOpen(record);
++		if (record.payloadUnreadable || !waitsForOpen) {
++			deadlines.emplace(record.msgId, readAt + record.ttl);
++		}
++	};
++	auto requests = std::vector<std::pair<
++		int64,
++		Storage::details::SecretChatLogLocation>>();
++	auto wanted = std::vector<int>();
++	requests.reserve(heads.size());
++	wanted.reserve(heads.size());
++	for (auto i = 0; i != int(heads.size()); ++i) {
++		const auto &head = heads[i];
++		if (const auto cached = cachedHead(head.msgId)) {
++			if (cached->payloadLoaded) {
++				append(*cached);
++				continue;
++			}
++		}
++		requests.push_back({
++			head.msgId,
++			{
++				.offset = head.payloadOffset,
++				.seq = head.payloadSeq,
++				.mac = head.payloadMac,
++			},
++		});
++		wanted.push_back(i);
++	}
++	if (requests.empty()) {
++		return true;
++	}
++	auto payloads = _owner->loadHistoryPayloads(id(), requests);
++	if (!payloads) {
++		return false;
++	}
++	const auto wipe = gsl::finally([&] {
++		for (auto &payload : *payloads) {
++			WipeAndClear(payload);
++		}
++	});
++	for (auto i = 0; i != int(wanted.size()); ++i) {
++		auto record = heads[wanted[i]];
++		const auto wipeRecord = gsl::finally([&] { WipeRecord(record); });
++		ApplyHistoryPayload(
++			record,
++			(i < int(payloads->size())) ? payloads->at(i) : QByteArray());
++		if (const auto cached = cachedHead(record.msgId)) {
++			if (cached->payloadUnreadable != record.payloadUnreadable) {
++				cached->payloadUnreadable = record.payloadUnreadable;
++				invalidateSearchCache();
++			}
++		}
++		append(record);
++	}
++	return true;
++}
++
+@@ -612,0 +691,1 @@
++	auto deadlines = std::vector<TimeId>(msgIds.size(), 0);
+@@ -621,0 +701,3 @@
++		if (cached) {
++			deadlines[i] = cached->destroyAt;
++		}
+@@ -649,0 +732,1 @@
++		deadlines[i] = record->destroyAt;
+@@ -653,1 +736,1 @@
+-	for (auto begin = 0; begin != int(pending.size()); begin += kBatch) {
++	for (auto begin = 0; begin < int(pending.size()); begin += kBatch) {
+@@ -681,1 +764,4 @@
+-			if (payloads && !ExpiredAt(entry.record.destroyAt, now)) {
++			if (payloads
++				&& !ExpiredAt(
++					entry.record.destroyAt,
++					base::unixtime::now())) {
+@@ -687,1 +773,3 @@
+-				preview.text = ExpiredAt(entry.record.destroyAt, now)
++				preview.text = ExpiredAt(
++					entry.record.destroyAt,
++					base::unixtime::now())
+@@ -700,0 +789,7 @@
++		deadlines[index] = deadlines[source];
++	}
++	for (auto i = 0; i != int(result.size()); ++i) {
++		if (ExpiredAt(deadlines[i], base::unixtime::now())) {
++			WipeAndClear(result[i].text);
++			result[i] = {};
++		}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp
+@@ -3,1 +2,0 @@
+-#include "base/unixtime.h"
+@@ -10,1 +8,0 @@
+-#include "secret_chats/secret_chats_lifetime.h"
+@@ -13,1 +10,0 @@
+-
+@@ -16,5 +12,0 @@
+-Storage::details::DeletionTarget DeletionTargetFor(
+-		const HistoryRecord &record) {
+-	return { record.msgId, record.randomId };
+-}
+-
+@@ -27,1 +19,1 @@
+-			targets.push_back(DeletionTargetFor(record));
++			targets.push_back({ record.msgId, record.randomId });
+@@ -67,1 +59,1 @@
+-					targets.push_back(DeletionTargetFor(record));
++					targets.push_back({ record.msgId, record.randomId });
+@@ -100,0 +93,14 @@
++	auto indexes = std::vector<int>();
++	indexes.reserve(std::min(targets.size(), std::size_t{ 256 }));
++	for (const auto &target : targets) {
++		const auto record = cachedHead(target.msgId);
++		if (!record || record->randomId != target.randomId) {
++			continue;
++		}
++		indexes.push_back(int(record - _history.data()));
++		if (indexes.size() == 256) {
++			ensureExpiredMediaFiles(indexes);
++			indexes.clear();
++		}
++	}
++	ensureExpiredMediaFiles(indexes);
+@@ -129,2 +135,2 @@
+-		if (!ranges::contains(_pendingScrub, target)) {
+-			_pendingScrub.push_back(target);
++		if (ranges::contains(_pendingScrub, target, &PendingScrub::target)) {
++			continue;
+@@ -131,0 +138,7 @@
++		const auto record = cachedHead(target.msgId);
++		_pendingScrub.push_back({
++			.target = target,
++			.file = (record && record->randomId == target.randomId)
++				? record->file
++				: EnvelopeFile(),
++		});
+@@ -150,2 +163,6 @@
+-	for (std::size_t n = 0; n != count; ++n) {
+-		const auto target = _pendingScrub[n];
++	const auto batch = std::vector<PendingScrub>(
++		begin(_pendingScrub),
++		begin(_pendingScrub) + count);
++	_pendingScrub.erase(begin(_pendingScrub), begin(_pendingScrub) + count);
++	for (const auto &pending : batch) {
++		const auto target = pending.target;
+@@ -153,13 +170,5 @@
+-		auto i = ranges::find(
+-			_history,
+-			target.msgId,
+-			&HistoryRecord::msgId);
+-		if (i == end(_history) || i->randomId != target.randomId) {
+-			continue;
+-		}
+-		const auto index = int(i - begin(_history));
+-		if (ExpiredAt(i->destroyAt, base::unixtime::now())) {
+-			ensureExpiredMediaFile(index);
+-		}
+-		ensurePayloadAt(index);
+-		scrubRecordMedia(*i);
++		auto record = HistoryRecord();
++		record.msgId = target.msgId;
++		record.randomId = target.randomId;
++		record.file = pending.file;
++		scrubRecordMedia(record);
+@@ -171,1 +180,1 @@
+-		i = ranges::find(
++		const auto i = ranges::find(
+@@ -175,1 +184,1 @@
+-		if (i != end(_history)) {
++		if (i != end(_history) && i->randomId == target.randomId) {
+@@ -181,1 +189,0 @@
+-	_pendingScrub.erase(begin(_pendingScrub), begin(_pendingScrub) + count);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_delete.h b/Telegram/SourceFiles/secret_chats/secret_chats_delete.h
+@@ -2,0 +3,1 @@
++#include "secret_chats/secret_chats_store.h"
+@@ -7,4 +8,4 @@
+-struct HistoryRecord;
+-
+-[[nodiscard]] Storage::details::DeletionTarget DeletionTargetFor(
+-	const HistoryRecord &record);
++struct PendingScrub {
++	Storage::details::DeletionTarget target;
++	EnvelopeFile file;
++};
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -307,0 +308,1 @@
++	std::optional<SecretChatId> _deferredReplayAfter;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -908,0 +909,1 @@
++	_secretChatPendingHidden.clear();
+@@ -3905,0 +3907,1 @@
++	_secretChatPendingHidden.remove(id);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -445,2 +445,1 @@
+-			&& db->eraseIndexedMessages(id.bare)
+-			&& db->clearDeferredInbound(id.bare);
++			&& db->eraseIndexedMessages(id.bare);
+@@ -497,1 +496,1 @@
+-	return db->searchMessages(
++	auto result = db->searchMessages(
+@@ -505,0 +505,4 @@
++	if (pending.tokens.empty()) {
++		_secretChatPendingHidden.remove(id);
++	}
++	return result;
+

@@ -1,0 +1,934 @@
+diff --git a/Telegram/SourceFiles/api/api_messages_search.cpp b/Telegram/SourceFiles/api/api_messages_search.cpp
+@@ -9,0 +10,2 @@
++#include "storage/storage_account.h"
++
+@@ -97,0 +100,3 @@
++	if (_history->peer->isSecretChat()) {
++		_history->session().local().releaseSecretChatSearch(this);
++	}
+@@ -200,1 +205,3 @@
+-	if (chat && !query.isEmpty()) {
++	if (!chat || query.isEmpty()) {
++		_history->session().local().releaseSecretChatSearch(this);
++	} else {
+@@ -204,1 +211,2 @@
+-			kSearchPerPage);
++			kSearchPerPage,
++			this);
+
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -1422,9 +1422,3 @@
+-	if (const auto peer = session->data().peerLoaded(file->to.peer)) {
+-		if (const auto secret = peer->asSecretChat()) {
+-			auto action = SendAction(
+-				session->data().history(peer),
+-				file->to.options);
+-			action.clearDraft = false;
+-			action.replyTo = file->to.replyTo;
+-			session->api().sendAction(action);
+-			session->secretChats().sendFile(secret, file);
++	if (peerIsSecretChat(file->to.peer)) {
++		const auto peer = session->data().peerLoaded(file->to.peer);
++		if (!peer) {
+@@ -1432,0 +1427,8 @@
++		auto action = SendAction(
++			session->data().history(peer),
++			file->to.options);
++		action.clearDraft = false;
++		action.replyTo = file->to.replyTo;
++		session->api().sendAction(action);
++		session->secretChats().sendFile(peer->asSecretChat(), file);
++		return;
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -105,0 +106,1 @@
++#include "secret_chats/secret_chats_sticker_sets.h"
+@@ -3135,0 +3137,4 @@
++	auto &sets = _session->secretChats().stickerSets();
++	if (sets.refreshFileReference(task, requestId, current)) {
++		return;
++	}
+@@ -3165,0 +3171,15 @@
++		if (peerIsSecretChat(data.peer)) {
++			const auto item = _session->data().message(data);
++			const auto media = item ? item->media() : nullptr;
++			const auto doc = media ? media->document() : nullptr;
++			const auto sticker = (doc && !doc->isSecretFile())
++				? doc->sticker()
++				: nullptr;
++			const auto set = sticker
++				? sticker->setOrigin()
++				: Data::FileOrigin();
++			if (set) {
++				return refreshFileReference(set, std::move(handler));
++			}
++			return fail();
++		}
+
+diff --git a/Telegram/SourceFiles/core/click_handler_types.cpp b/Telegram/SourceFiles/core/click_handler_types.cpp
+@@ -560,1 +560,2 @@
+-		const auto canTryIv = (my.sessionWindow.get() != nullptr);
++		const auto canTryIv = my.sessionWindow.get()
++			&& !peerIsSecretChat(my.itemId.peer);
+
+diff --git a/Telegram/SourceFiles/core/ui_integration.cpp b/Telegram/SourceFiles/core/ui_integration.cpp
+@@ -465,1 +465,2 @@
+-	const auto url = context.value<ClickHandlerContext>().keepWebAuthTokens
++	const auto my = context.value<ClickHandlerContext>();
++	const auto url = my.keepWebAuthTokens
+@@ -500,1 +500,0 @@
+-		const auto my = context.value<ClickHandlerContext>();
+@@ -515,3 +515,4 @@
+-	} else if (Iv::PreferForUri(url)
+-		&& !context.value<ClickHandlerContext>().ignoreIv) {
+-		const auto my = context.value<ClickHandlerContext>();
++	} else if (peerIsSecretChat(my.itemId.peer)) {
++		File::OpenUrl(original);
++		return true;
++	} else if (Iv::PreferForUri(url) && !my.ignoreIv) {
+@@ -530,2 +531,1 @@
+-	const auto skip = context.value<ClickHandlerContext>().skipBotAutoLogin;
+-	if (skip || !BotAutoLogin(url, domain, context)) {
++	if (my.skipBotAutoLogin || !BotAutoLogin(url, domain, context)) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp
+@@ -37,0 +38,40 @@
++void ApplyHistoryPayload(HistoryRecord &record, const QByteArray &payload) {
++	record.payloadLoaded = true;
++	if (payload.isEmpty()) {
++		LOG(
++			("SecretChats Error: payload of record %1 is "
++				"no longer "
++			"readable.").arg(record.msgId));
++		record.payloadUnreadable = true;
++		return;
++	}
++	if (record.payloadSealed) {
++		if (!ApplyPayload(record, payload)) {
++			LOG(
++				("SecretChats Error: could not parse "
++					"the payload of "
++				"record %1.").arg(record.msgId));
++			record.payloadUnreadable = true;
++		} else {
++			record.payloadUnreadable = false;
++		}
++	} else {
++		auto legacy = DeserializeRecord(payload);
++		if (!legacy) {
++			LOG(
++				("SecretChats Error: could not parse "
++					"legacy record %1."
++				).arg(record.msgId));
++			record.payloadUnreadable = true;
++			return;
++		}
++		record.text = std::move(legacy->text);
++		record.entitiesTl = std::move(legacy->entitiesTl);
++		record.mediaTl = std::move(legacy->mediaTl);
++		record.file = legacy->file;
++		record.viaBotName = std::move(legacy->viaBotName);
++		record.payloadUnreadable = false;
++	}
++	RefreshMediaFlags(record);
++}
++
+@@ -59,7 +99,23 @@
+-void Chat::ensureExpiredMediaPayloads(const std::vector<int> &expired) {
+-	auto indexes = std::vector<int>();
+-	for (const auto index : expired) {
+-		const auto &record = _history[index];
+-		if (record.hasMedia && !record.payloadLoaded) {
+-			indexes.push_back(index);
+-		}
++void Chat::ensureExpiredMediaFile(int index) {
++	auto &record = _history[index];
++	if (!record.hasMedia || record.payloadLoaded || record.file.valid()) {
++		return;
++	}
++	auto payloads = _owner->loadHistoryPayloads(
++		id(),
++		{{ record.msgId, HistoryPayloadLocation(record) }});
++	if (!payloads) {
++		LOG(("SecretChats Error: could not read payloads of chat %1."
++			).arg(_state.rawId));
++		return;
++	}
++	auto cleanup = HistoryRecord();
++	cleanup.msgId = record.msgId;
++	cleanup.payloadSealed = record.payloadSealed;
++	ApplyHistoryPayload(
++		cleanup,
++		payloads->empty() ? QByteArray() : payloads->front());
++	record.file = cleanup.file;
++	WipeRecordPayload(cleanup);
++	for (auto &payload : *payloads) {
++		WipeAndClear(payload);
+@@ -67,1 +122,0 @@
+-	ensurePayloadsAt(indexes, true);
+@@ -71,2 +126,1 @@
+-		const std::vector<int> &indexes,
+-		bool includeExpired) {
++		const std::vector<int> &indexes) {
+@@ -84,2 +138,1 @@
+-		if (!includeExpired
+-			&& ExpiredAt(
++		if (ExpiredAt(
+@@ -110,1 +163,1 @@
+-	applyPayloads(wanted, *payloads, includeExpired);
++	applyPayloads(wanted, *payloads);
+@@ -118,2 +171,1 @@
+-		const std::vector<QByteArray> &payloads,
+-		bool includeExpired) {
++		const std::vector<QByteArray> &payloads) {
+@@ -122,2 +174,1 @@
+-		if (!includeExpired
+-			&& ExpiredAt(
++		if (ExpiredAt(
+@@ -129,37 +180,3 @@
+-		record.payloadLoaded = true;
+-		if (j >= int(payloads.size()) || payloads[j].isEmpty()) {
+-			LOG(
+-				("SecretChats Error: payload of record %1 is "
+-					"no longer "
+-				"readable.").arg(record.msgId));
+-			record.payloadUnreadable = true;
+-			continue;
+-		}
+-		if (record.payloadSealed) {
+-			if (!ApplyPayload(record, payloads[j])) {
+-				LOG(
+-					("SecretChats Error: could not parse "
+-						"the payload of "
+-					"record %1.").arg(record.msgId));
+-				record.payloadUnreadable = true;
+-			} else {
+-				record.payloadUnreadable = false;
+-			}
+-		} else {
+-			auto legacy = DeserializeRecord(payloads[j]);
+-			if (!legacy) {
+-				LOG(
+-					("SecretChats Error: could not parse "
+-						"legacy record %1."
+-					).arg(record.msgId));
+-				record.payloadUnreadable = true;
+-				continue;
+-			}
+-			record.text = std::move(legacy->text);
+-			record.entitiesTl = std::move(legacy->entitiesTl);
+-			record.mediaTl = std::move(legacy->mediaTl);
+-			record.file = legacy->file;
+-			record.viaBotName = std::move(legacy->viaBotName);
+-			record.payloadUnreadable = false;
+-		}
+-		RefreshMediaFlags(record);
++		ApplyHistoryPayload(
++			record,
++			(j < int(payloads.size())) ? payloads[j] : QByteArray());
+@@ -177,0 +195,1 @@
++	record.externalStickerVerified = false;
+@@ -415,2 +433,3 @@
+-	const auto index = ensureHead(msgId.bare);
+-	if (index < 0) {
++	const auto cached = cachedHead(msgId.bare);
++	if (cached && ExpiredAt(cached->destroyAt, base::unixtime::now())) {
++		WipeRecordPayload(*cached);
+@@ -417,0 +437,2 @@
++	} else if (cached && cached->payloadLoaded) {
++		return cached->text;
+@@ -419,3 +440,29 @@
+-	auto &record = _history[index];
+-	if (ExpiredAt(record.destroyAt, base::unixtime::now())) {
+-		WipeRecordPayload(record);
++	auto record = cached
++		? std::make_optional(*cached)
++		: readHead(msgId.bare);
++	if (!record) {
++		return {};
++	}
++	const auto wipeRecord = gsl::finally([&] { WipeRecord(*record); });
++	if (ExpiredAt(record->destroyAt, base::unixtime::now())) {
++		return {};
++	}
++	auto payloads = _owner->loadHistoryPayloads(id(), {{
++		record->msgId,
++		{
++			.offset = record->payloadOffset,
++			.seq = record->payloadSeq,
++			.mac = record->payloadMac,
++		},
++	}});
++	if (!payloads) {
++		LOG(("SecretChats Error: could not read payloads of chat %1."
++			).arg(_state.rawId));
++		return {};
++	}
++	const auto wipePayloads = gsl::finally([&] {
++		for (auto &payload : *payloads) {
++			WipeAndClear(payload);
++		}
++	});
++	if (ExpiredAt(record->destroyAt, base::unixtime::now())) {
+@@ -424,2 +471,4 @@
+-	ensurePayloadAt(index);
+-	return ExpiredAt(record.destroyAt, base::unixtime::now())
++	ApplyHistoryPayload(
++		*record,
++		payloads->empty() ? QByteArray() : payloads->front());
++	return ExpiredAt(record->destroyAt, base::unixtime::now())
+@@ -427,1 +476,1 @@
+-		: record.text;
++		: std::move(record->text);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp
+@@ -9,0 +10,1 @@
++#include "secret_chats/secret_chats_lifetime.h"
+@@ -95,1 +96,1 @@
+-	ensureExpiredMediaPayloads(expiredRecordIndexes(base::unixtime::now()));
++	const auto now = base::unixtime::now();
+@@ -102,1 +103,5 @@
+-			ensurePayloadAt(int(i - begin(_history)));
++			const auto index = int(i - begin(_history));
++			if (ExpiredAt(i->destroyAt, now)) {
++				ensureExpiredMediaFile(index);
++			}
++			ensurePayloadAt(index);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -34,0 +35,1 @@
++#include "secret_chats/secret_chats_sticker_sets.h"
+@@ -39,0 +41,1 @@
++#include "storage/file_upload_prepare.h"
+@@ -88,0 +91,1 @@
++, _stickerSets(std::make_unique<StickerSets>(session))
+@@ -451,0 +455,4 @@
++	if (Storage::NeedsUploadPreparation(*file)) {
++		LOG(("SecretChats Error: unfinished file preparation."));
++		return;
++	}
+@@ -467,0 +475,5 @@
++				if (disk.error() != QFileDevice::NoError
++					|| plain.size() != disk.size()) {
++					WipeAndClear(plain);
++					return;
++				}
+@@ -525,0 +538,1 @@
++	file->videoCover.reset();
+@@ -577,5 +590,6 @@
+-	const auto media = BuildExternalDocument(document);
+-	if (!media) {
+-		LOG(("SecretChats Error: bad sticker for chat "
+-			"%1.").arg(peer->rawId()));
+-		return;
++	if (document.type() == mtpc_document) {
++		_stickerSets->send(
++			chat,
++			_session->data().processDocument(document),
++			replyTo,
++			document);
+@@ -583,4 +596,0 @@
+-	chat->sendSticker(
+-		_session->data().processDocument(document),
+-		*media,
+-		replyTo);
+@@ -600,7 +610,1 @@
+-	const auto media = BuildExternalDocument(document);
+-	if (!media) {
+-		LOG(("SecretChats Error: bad sticker for chat "
+-			"%1.").arg(peer->rawId()));
+-		return;
+-	}
+-	chat->sendSticker(document, *media, replyTo);
++	_stickerSets->send(chat, document, replyTo);
+@@ -616,1 +620,3 @@
+-		&& sticker->set) {
++		&& sticker->set
++		&& document->hasRemoteLocation()
++		&& !document->isSecretFile()) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_media.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_media.cpp
+@@ -18,0 +19,1 @@
++#include "secret_chats/secret_chats_sticker_sets.h"
+@@ -217,0 +219,15 @@
++[[nodiscard]] std::optional<QString> ExternalStickerSetName(
++		const SecretApi::MTPDdecryptedMessageMediaExternalDocument &data) {
++	for (const auto &attribute : data.vattributes().v) {
++		if (attribute.type() == SecretApi::mtpc_documentAttributeSticker) {
++			const auto &sticker = attribute.c_documentAttributeSticker();
++			const auto &set = sticker.vstickerset();
++			if (set.type() == SecretApi::mtpc_inputStickerSetShortName) {
++				const auto &named = set.c_inputStickerSetShortName();
++				return qs(named.vshort_name());
++			}
++		}
++	}
++	return std::nullopt;
++}
++
+@@ -221,1 +237,4 @@
+-			MTPDdecryptedMessageMediaExternalDocument &data) {
++			MTPDdecryptedMessageMediaExternalDocument &data,
++		const QByteArray &reference,
++		const HistoryRecord &record,
++		SecretChatId chatId) {
+@@ -224,0 +244,13 @@
++	const auto local = record.externalStickerVerified
++		|| (record.out && !reference.isEmpty());
++	if (!local) {
++		if (const auto name = ExternalStickerSetName(data)) {
++			auto &sets = session->secretChats().stickerSets();
++			return MaterializedMedia{ .document = sets.resolve(
++				*name,
++				data.vid().v,
++				data.vdc_id().v,
++				chatId,
++				{ record.msgId, record.randomId }) };
++		}
++	}
+@@ -227,1 +259,6 @@
+-		return MaterializedMedia{ .document = existing };
++		if (!record.externalStickerVerified
++			|| (existing->sticker() && existing->dcId() == data.vdc_id().v)) {
++			return MaterializedMedia{ .document = existing };
++		} else if (!existing->isNull()) {
++			return std::nullopt;
++		}
+@@ -229,1 +265,0 @@
+-	const auto reference = qba(data.vfile_reference());
+@@ -234,1 +270,1 @@
+-		data.vdate().v,
++		data.vdate().v ? data.vdate().v : record.date,
+@@ -250,7 +286,8 @@
+-		const EnvelopeFile &file,
+-		const SecretApi::MTPDecryptedMessageMedia &media,
+-		TimeId date,
+-		SecretChatId chatId,
+-		TimeId destroyAt,
+-		Storage::details::DeletionTarget target) {
+-	const auto fields = ReadFileFields(media);
++		const HistoryRecord &record,
++		SecretChatId chatId) {
++	auto reference = QByteArray();
++	const auto media = ParseMedia(record.mediaTl, &reference);
++	if (!media) {
++		return std::nullopt;
++	}
++	const auto fields = ReadFileFields(*media);
+@@ -258,1 +295,1 @@
+-		const auto external = (media.type()
++		const auto external = (media->type()
+@@ -266,1 +303,4 @@
+-			media.c_decryptedMessageMediaExternalDocument());
++			media->c_decryptedMessageMediaExternalDocument(),
++			reference,
++			record,
++			chatId);
+@@ -270,1 +310,1 @@
+-		file,
++		record.file,
+@@ -272,1 +312,1 @@
+-		date,
++		record.date,
+@@ -274,2 +314,2 @@
+-		destroyAt,
+-		target);
++		record.destroyAt,
++		{ record.msgId, record.randomId });
+@@ -326,1 +366,2 @@
+-	const QVector<MTPDocumentAttribute> &list)
++	const QVector<MTPDocumentAttribute> &list,
++	const QString &shortName = {})
+@@ -340,0 +382,4 @@
++			const auto set = Data::FromInputSet(data.vstickerset());
++			const auto &name = shortName.isEmpty()
++				? set.shortName
++				: shortName;
+@@ -343,2 +388,6 @@
+-				MTP_string(qs(data.valt())),
+-				SecretApi::MTP_inputStickerSetEmpty()));
++					MTP_string(qs(data.valt())),
++					name.isEmpty()
++						? SecretApi::MTPInputStickerSet(
++							SecretApi::MTP_inputStickerSetEmpty())
++						: SecretApi::MTP_inputStickerSetShortName(
++							MTP_string(name))));
+@@ -468,1 +517,3 @@
+-	const auto thumb = OutgoingThumb(prepared);
++	const auto thumb = OutgoingThumb(prepared.videoCover
++		? *prepared.videoCover
++		: prepared);
+@@ -518,1 +569,2 @@
+-		const MTPDocument &document) {
++		const MTPDocument &document,
++		const QString &shortName) {
+@@ -532,2 +584,1 @@
+-			ConvertAttributesToSecret(data.vattributes().v)),
+-		MTP_bytes(data.vfile_reference().v));
++			ConvertAttributesToSecret(data.vattributes().v, shortName)));
+@@ -537,1 +588,2 @@
+-		not_null<DocumentData*> document) {
++		not_null<DocumentData*> document,
++		const QString &shortName) {
+@@ -558,1 +610,2 @@
+-				attributes))));
++				attributes))),
++		shortName);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_media.h b/Telegram/SourceFiles/secret_chats/secret_chats_media.h
+@@ -27,1 +27,1 @@
+-struct EnvelopeFile;
++struct HistoryRecord;
+@@ -37,6 +37,2 @@
+-	const EnvelopeFile &file,
+-	const SecretApi::MTPDecryptedMessageMedia &media,
+-	TimeId date,
+-	SecretChatId chatId,
+-	TimeId destroyAt = 0,
+-	Storage::details::DeletionTarget target = {});
++	const HistoryRecord &record,
++	SecretChatId chatId);
+@@ -64,1 +60,3 @@
+-[[nodiscard]] auto BuildExternalDocument(const MTPDocument &document)
++[[nodiscard]] auto BuildExternalDocument(
++	const MTPDocument &document,
++	const QString &shortName)
+@@ -67,1 +65,3 @@
+-[[nodiscard]] auto BuildExternalDocument(not_null<DocumentData*> document)
++[[nodiscard]] auto BuildExternalDocument(
++	not_null<DocumentData*> document,
++	const QString &shortName)
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_sticker_sets.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_sticker_sets.cpp
+@@ -0,0 +1,220 @@
++#include "secret_chats/secret_chats_sticker_sets.h"
++
++#include "data/data_document.h"
++#include "data/data_file_origin.h"
++#include "data/data_groups.h"
++#include "data/data_media_types.h"
++#include "data/data_secret_chat.h"
++#include "data/data_session.h"
++#include "data/stickers/data_stickers.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "secret_chats/secret_chats_media.h"
++#include "storage/download_manager_mtproto.h"
++
++namespace SecretChats {
++namespace {
++
++[[nodiscard]] bool ValidShortName(const QString &name) {
++	return !name.isEmpty()
++		&& name.size() <= 64
++		&& ranges::all_of(name, [](QChar ch) {
++			return (ch >= 'a' && ch <= 'z')
++				|| (ch >= 'A' && ch <= 'Z')
++				|| (ch >= '0' && ch <= '9')
++				|| ch == '_';
++		});
++}
++
++[[nodiscard]] DocumentData *FindSticker(
++		Data::StickersSet *set,
++		DocumentId id,
++		int32 dcId) {
++	if (set) {
++		for (const auto document : set->stickers) {
++			if (document->id == id && document->dcId() == dcId
++				&& document->sticker()) {
++				return document;
++			}
++		}
++	}
++	return nullptr;
++}
++
++} // namespace
++
++StickerSets::StickerSets(not_null<Main::Session*> session)
++: _session(session)
++, _api(&session->mtp()) {
++}
++
++Data::StickersSet *StickerSets::cached(const QString &shortName) const {
++	for (const auto &[id, set] : _session->data().stickers().sets()) {
++		if (!set->shortName.compare(shortName, Qt::CaseInsensitive)) {
++			return set.get();
++		}
++	}
++	return nullptr;
++}
++
++void StickerSets::request(StickerSetIdentifier set, Done done) {
++	const auto key = std::make_pair(set.id, set.shortName.toLower());
++	auto &callbacks = _pending[key];
++	callbacks.push_back(std::move(done));
++	if (callbacks.size() > 1) {
++		return;
++	}
++	const auto finish = [=](Data::StickersSet *result) {
++		auto callbacks = _pending.take(key);
++		for (auto &callback : *callbacks) {
++			callback(result);
++		}
++	};
++	_api.request(
++		MTPmessages_GetStickerSet(
++			Data::InputStickerSet(set),
++			MTP_int(0)
++		)).done([=](const MTPmessages_StickerSet &result) {
++		if (result.type() == mtpc_messages_stickerSet) {
++			const auto &data = result.c_messages_stickerSet();
++			const auto &info = data.vset().data();
++			const auto name = qs(info.vshort_name());
++			const auto matches = set.id
++				? (info.vid().v == set.id)
++				: !name.compare(set.shortName, Qt::CaseInsensitive);
++			if (matches) {
++				finish(_session->data().stickers().feedSetFull(data));
++				return;
++			}
++		}
++		finish(nullptr);
++	}).fail([=] {
++		finish(nullptr);
++	}).send();
++}
++
++void StickerSets::send(
++		not_null<Chat*> chat,
++		not_null<DocumentData*> document,
++		MsgId replyTo,
++		const MTPDocument &original) {
++	const auto submit = [=, weak = base::make_weak(chat.get())](
++			const QString &name) {
++		const auto live = weak.get();
++		if (!live || live->state().state != State::Ready
++			|| !_session->secretChats().updatesAllowed()) {
++			return;
++		}
++		const auto media = (original.type() == mtpc_document)
++			? BuildExternalDocument(original, name)
++			: BuildExternalDocument(document, name);
++		if (media) {
++			live->sendSticker(document, *media, replyTo);
++		}
++	};
++	const auto sticker = document->sticker();
++	const auto set = sticker ? sticker->set : StickerSetIdentifier();
++	if (!set.id || !set.shortName.isEmpty()) {
++		submit(set.shortName);
++		return;
++	}
++	const auto &sets = _session->data().stickers().sets();
++	const auto i = sets.find(set.id);
++	if (i != end(sets) && !i->second->shortName.isEmpty()) {
++		submit(i->second->shortName);
++		return;
++	}
++	request(set, [=](Data::StickersSet *result) {
++		submit(result ? result->shortName : QString());
++	});
++}
++
++DocumentData *StickerSets::resolve(
++		const QString &shortName,
++		DocumentId id,
++		int32 dcId,
++		SecretChatId chatId,
++		Storage::details::DeletionTarget target) {
++	if (!ValidShortName(shortName)) {
++		return nullptr;
++	}
++	if (const auto set = cached(shortName)) {
++		if (const auto doc = FindSticker(set, id, dcId)) {
++			const auto raw = rawIdFromSecretChatId(chatId);
++			if (const auto chat = _session->secretChats().chatByRawId(raw)) {
++				chat->rememberVerifiedSticker(target, doc, shortName);
++			}
++			return doc;
++		} else if (!(set->flags & Data::StickersSetFlag::NotLoaded)) {
++			return nullptr;
++		}
++	}
++	request({ .shortName = shortName }, [=](Data::StickersSet *set) {
++		const auto document = FindSticker(set, id, dcId);
++		const auto msgId = MsgId(target.msgId);
++		auto &owner = _session->secretChats();
++		const auto chat = owner.chatByRawId(rawIdFromSecretChatId(chatId));
++		if (!document || !chat || !owner.updatesAllowed()
++			|| !chat->recordMatches(target.msgId, target.randomId)
++			|| !chat->recordAccessible(msgId)) {
++			return;
++		}
++		chat->rememberVerifiedSticker(target, document, shortName);
++		auto &data = _session->data();
++		const auto item = data.message(chat->peer()->id, msgId);
++		if (item && !item->media()) {
++			item->overrideMedia(
++				std::make_unique<Data::MediaFile>(
++					item,
++					document,
++					Data::MediaFile::Args{
++						.skipPremiumEffect = !_session->premium(),
++						.spoiler = chat->mediaCovered(msgId),
++					}));
++			if (data.groups().isGrouped(item)) {
++				data.groups().refreshMessage(item);
++			} else {
++				data.requestItemViewRefresh(item);
++			}
++			data.notifyItemDataChange(item);
++		}
++	});
++	return nullptr;
++}
++
++bool StickerSets::refreshFileReference(
++		not_null<Storage::DownloadMtprotoTask*> task,
++		int requestId,
++		const QByteArray &current) {
++	const auto location = std::get_if<StorageFileLocation>(
++		&task->location().data);
++	if (!location
++		|| location->type() != StorageFileLocation::Type::Document) {
++		return false;
++	}
++	const auto id = location->objectId();
++	const auto document = _session->data().documentIfExists(id);
++	const auto sticker = (document && !document->isSecretFile())
++		? document->sticker()
++		: nullptr;
++	if (!sticker || sticker->set.id
++		|| !ValidShortName(sticker->set.shortName)) {
++		return false;
++	}
++	const auto dc = location->dcId();
++	request(sticker->set, crl::guard(task, [=](Data::StickersSet *set) {
++		auto updates = Data::UpdatedFileReferences();
++		if (const auto verified = FindSticker(set, id, dc)) {
++			updates.data.emplace(
++				Data::DocumentFileLocationId{ id },
++				verified->fileReference());
++		}
++		task->refreshFileReferenceFrom(updates, requestId, current);
++	}));
++	return true;
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_sticker_sets.h b/Telegram/SourceFiles/secret_chats/secret_chats_sticker_sets.h
+@@ -0,0 +1,58 @@
++#pragma once
++
++#include "data/data_types.h"
++#include "mtproto/sender.h"
++#include "storage/details/storage_secret_chat_deletion_snapshot.h"
++
++class DocumentData;
++
++namespace Storage {
++class DownloadMtprotoTask;
++} // namespace Storage
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Data {
++class StickersSet;
++} // namespace Data
++
++namespace SecretChats {
++
++class Chat;
++
++class StickerSets final {
++public:
++	explicit StickerSets(not_null<Main::Session*> session);
++
++	void send(
++		not_null<Chat*> chat,
++		not_null<DocumentData*> document,
++		MsgId replyTo,
++		const MTPDocument &original = MTP_documentEmpty(MTP_long(0)));
++	[[nodiscard]] DocumentData *resolve(
++		const QString &shortName,
++		DocumentId id,
++		int32 dcId,
++		SecretChatId chatId,
++		Storage::details::DeletionTarget target);
++
++	[[nodiscard]] bool refreshFileReference(
++		not_null<Storage::DownloadMtprotoTask*> task,
++		int requestId,
++		const QByteArray &current);
++
++private:
++	using Done = Fn<void(Data::StickersSet*)>;
++
++	[[nodiscard]] Data::StickersSet *cached(const QString &shortName) const;
++	void request(StickerSetIdentifier set, Done done);
++
++	const not_null<Main::Session*> _session;
++	MTP::Sender _api;
++	base::flat_map<std::pair<uint64, QString>, std::vector<Done>> _pending;
++
++};
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp
+@@ -571,0 +572,1 @@
++			"PRAGMA temp.auto_vacuum=INCREMENTAL;"
+@@ -965,0 +967,14 @@
++void SecretChatDatabase::releaseSearch(const void *searchOwner) {
++	if (_searchOwner != searchOwner) {
++		return;
++	}
++	_searchOwner = nullptr;
++	_searchQuery.reset();
++	_searchChat = 0;
++	_searchGeneration.clear();
++	(void)Execute(
++		_handle,
++		"DELETE FROM search_matches; DELETE FROM search_hidden;"
++		"PRAGMA temp.incremental_vacuum;");
++}
++
+@@ -972,1 +987,2 @@
+-		std::span<const qint64> hidden)
++		std::span<const qint64> hidden,
++		const void *searchOwner)
+@@ -983,0 +1000,1 @@
++	_searchOwner = searchOwner;
+
+diff --git a/Telegram/SourceFiles/storage/localimageloader.cpp b/Telegram/SourceFiles/storage/localimageloader.cpp
+@@ -36,0 +37,1 @@
++#include "storage/file_upload_prepare.h"
+@@ -1267,0 +1269,10 @@
++	if (peerIsSecretChat(_to.peer)
++		&& Storage::NeedsUploadPreparation(*_result)) {
++		Storage::PrepareSecretUploadContent(*_result);
++		filesize = _result->filesize;
++		if (filesize <= 0 || filesize > kFileSizePremiumLimit) {
++			return;
++		}
++		_filepath.clear();
++		_content = std::move(_result->content);
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -402,0 +403,1 @@
++			const void *searchOwner,
+@@ -410,0 +412,2 @@
++	void releaseSecretChatSearch(const void *searchOwner);
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -325,0 +326,1 @@
++		const void *searchOwner,
+@@ -344,1 +345,8 @@
+-	return db->searchMessages(id.bare, query, below, limit, now, hidden);
++	return db->searchMessages(
++		id.bare, query, below, limit, now, hidden, searchOwner);
++}
++
++void Account::releaseSecretChatSearch(const void *searchOwner) {
++	if (_secretChatDatabase) {
++		_secretChatDatabase->releaseSearch(searchOwner);
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -69,0 +70,1 @@
++constexpr auto kPendingAccountReset = qint32(-0x525354);
+@@ -726,0 +728,5 @@
++	if (count == kPendingAccountReset && info.stream.atEnd()) {
++		return finishResetFromScratch()
++			? StartModernResult::Success
++			: StartModernResult::Failed;
++	}
+@@ -951,1 +957,5 @@
+-	if (!writeKeyDataChecked(*_keyData, prepareAccountsInfo({ 0 }))) {
++	auto pending = EncryptedDescriptor(sizeof(qint32));
++	pending.stream << kPendingAccountReset;
++	if (!writeKeyDataChecked(
++			*_keyData,
++			PrepareEncrypted(pending, _localKey))) {
+@@ -957,0 +968,9 @@
++	return finishResetFromScratch();
++}
++
++bool Domain::finishResetFromScratch() {
++	if (!eraseSecretChatStores()) {
++		LOG(("SecretChats Error: could not clear the discarded "
++			"account stores."));
++		return false;
++	}
+@@ -961,0 +981,3 @@
++	if (!writeKeyDataChecked(*_keyData, prepareAccountsInfo({ 0 }))) {
++		return false;
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.h b/Telegram/SourceFiles/storage/storage_domain.h
+@@ -221,0 +222,2 @@
++	[[nodiscard]] bool finishResetFromScratch();
++	[[nodiscard]] bool eraseSecretChatStores();
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp
+@@ -12,0 +13,2 @@
++#include "storage/details/storage_secret_chat_file.h"
++#include "storage/details/storage_secret_chat_keystore.h"
+@@ -15,0 +18,2 @@
++#include <QtCore/QDir>
++
+@@ -17,0 +22,45 @@
++bool Domain::eraseSecretChatStores() {
++	for (auto index = 0;
++			index != Main::Domain::kPremiumMaxAccounts;
++			++index) {
++		const auto account = Main::Account(_owner, _dataName, index);
++		const auto path = account.local().basePath();
++		const auto dir = QDir(path);
++		const auto folder = QFileInfo(dir.absolutePath());
++		if (folder.isSymLink()) {
++			return false;
++		} else if (!folder.exists()) {
++			details::RemoveSecretChatKeystoreElement(path);
++			continue;
++		} else if (!folder.isDir() || !dir.isReadable()) {
++			return false;
++		}
++		if (!details::RemoveSecretChatMasterFiles(path)) {
++			return false;
++		}
++		const auto entries = dir.entryInfoList({
++			u"secret-chats.db"_q,
++			u"secret-chats.db-*"_q,
++			u"secret-chats.db.anchor"_q,
++			u"secret-chats.db.anchor-*"_q,
++			u"scmedia_*"_q,
++			u"keysecret_scmk"_q,
++		}, QDir::AllEntries | QDir::Hidden | QDir::System);
++		for (const auto &entry : entries) {
++			if (entry.isDir() && !entry.isSymLink()
++				&& entry.fileName().startsWith(u"scmedia_"_q)) {
++				if (!QDir(entry.absoluteFilePath()).removeRecursively()) {
++					return false;
++				}
++			} else if (!QFile::remove(entry.absoluteFilePath())) {
++				return false;
++			}
++		}
++		if (!details::SyncDirectoryToDisk(path + u"scmk"_q)) {
++			return false;
++		}
++		details::RemoveSecretChatKeystoreElement(path);
++	}
++	return true;
++}
++
+

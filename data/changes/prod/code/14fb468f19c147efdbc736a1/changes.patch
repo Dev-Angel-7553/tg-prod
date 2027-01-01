@@ -1,0 +1,1160 @@
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+@@ -2294,0 +2295,1 @@
++		auto secret = std::vector<not_null<HistoryItem*>>();
+@@ -2297,1 +2298,4 @@
+-			if (item->isUnreadMention() || item->isIncomingUnreadMedia()) {
++			if (item->history()->peer->isSecretChat()) {
++				secret.push_back(item);
++			} else if (item->isUnreadMention()
++				|| item->isIncomingUnreadMedia()) {
+@@ -2301,0 +2306,3 @@
++		for (const auto &item : secret) {
++			SecretChats::OpenTimedMedia(item);
++		}
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keys.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_keys.cpp
+@@ -11,0 +12,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -121,3 +122,5 @@
+-	return _master.subkey(
+-		"chatstate:" + QByteArray::number(_chatId)
+-	).left(kKeySize);
++	auto derived = _master.subkey(
++		"chatstate:" + QByteArray::number(_chatId));
++	auto key = derived.left(kKeySize);
++	SecretChats::WipeAndClear(derived);
++	return key;
+@@ -127,3 +130,5 @@
+-	return _master.subkey(
+-		"chatstate mac:" + QByteArray::number(_chatId)
+-	).left(kMacSize);
++	auto derived = _master.subkey(
++		"chatstate mac:" + QByteArray::number(_chatId));
++	auto key = derived.left(kMacSize);
++	SecretChats::WipeAndClear(derived);
++	return key;
+@@ -174,1 +179,4 @@
+-	if (!EqualBytes(tag, HmacSha256(macKey(), body))) {
++	auto hmacKey = macKey();
++	const auto seal = HmacSha256(hmacKey, body);
++	SecretChats::WipeAndClear(hmacKey);
++	if (!EqualBytes(tag, seal)) {
+@@ -185,1 +193,1 @@
+-	const auto iv = data.mid(kHeaderSize, kIvSize);
++	auto iv = data.mid(kHeaderSize, kIvSize);
+@@ -187,1 +195,4 @@
+-	auto state = CtrState(ConstSpan(encryptionKey()), ConstSpan(iv));
++	auto key = encryptionKey();
++	auto state = CtrState(ConstSpan(key), ConstSpan(iv));
++	SecretChats::WipeAndClear(key);
++	SecretChats::WipeAndClear(iv);
+@@ -197,0 +209,1 @@
++		SecretChats::WipeAndClear(plain);
+@@ -200,1 +212,1 @@
+-	return FileReadResult{
++	auto result = FileReadResult{
+@@ -203,0 +216,2 @@
++	SecretChats::WipeAndClear(plain);
++	return result;
+@@ -208,1 +222,1 @@
+-	const auto iv = RandomBytes(kIvSize);
++	auto iv = RandomBytes(kIvSize);
+@@ -224,1 +238,3 @@
+-	auto state = CtrState(ConstSpan(encryptionKey()), ConstSpan(iv));
++	auto key = encryptionKey();
++	auto state = CtrState(ConstSpan(key), ConstSpan(iv));
++	SecretChats::WipeAndClear(key);
+@@ -235,1 +251,6 @@
+-	out.append(HmacSha256(macKey(), out));
++	auto hmacKey = macKey();
++	out.append(HmacSha256(hmacKey, out));
++	SecretChats::WipeAndClear(hmacKey);
++	SecretChats::WipeAndClear(plain);
++	SecretChats::WipeAndClear(sealed);
++	SecretChats::WipeAndClear(iv);
+@@ -241,0 +263,1 @@
++			SecretChats::WipeAndClear(out);
+@@ -251,0 +274,1 @@
++			SecretChats::WipeAndClear(out);
+@@ -259,0 +283,1 @@
++		SecretChats::WipeAndClear(out);
+@@ -265,0 +290,1 @@
++		SecretChats::WipeAndClear(out);
+@@ -267,0 +293,1 @@
++	SecretChats::WipeAndClear(out);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -19,0 +20,1 @@
++#include <unordered_set>
+@@ -580,1 +580,0 @@
+-	auto healPersisted = true;
+@@ -584,39 +584,13 @@
+-		if (_tornTail && (_chain.seq + 1 == _floor.seq)) {
+-			LOG(
+-				("SecretChats Warning: history log '%1' has "
+-					"a torn floor "
+-				"frame %2, healing the prefix.").arg(
+-					_path
+-				).arg(_floor.seq));
+-			_floor = { .seq = _chain.seq, .mac = _chain.prev };
+-			auto persisted = storeAnchor();
+-			if (!persisted) {
+-				LOG(("SecretChats Error: could not store the "
+-					"anchor of '%1'."
+-					).arg(_path));
+-			}
+-			if (_hadJournal) {
+-				_journalSeq = _chain.seq;
+-				_journalMac = _chain.prev;
+-				if (!compactJournal()) {
+-					persisted = false;
+-				}
+-			}
+-			healPersisted = persisted;
+-		} else {
+-			LOG(
+-				("SecretChats Error: history log '%1' "
+-					"truncated behind the "
+-				"anchor (floor %2, file %3), quarantining."
+-				).arg(
+-					_path
+-				).arg(
+-					_floor.seq
+-				).arg(_chain.seq));
+-			if (!quarantineCurrent()) {
+-				_file.close();
+-				_opened = false;
+-				_detached = true;
+-				return std::nullopt;
+-			}
+-			replayed = ReplayResult{ .frames = _chain.seq };
++		LOG(("SecretChats Error: history log '%1' truncated behind "
++			"the "
++			"anchor (floor %2, file %3), quarantining."
++			).arg(
++				_path
++			).arg(
++				_floor.seq
++			).arg(_chain.seq));
++		if (!quarantineCurrent()) {
++			_file.close();
++			_opened = false;
++			_detached = true;
++			return std::nullopt;
+@@ -623,0 +598,1 @@
++		replayed = ReplayResult{ .frames = _chain.seq };
+@@ -656,1 +631,1 @@
+-	if (_tornTail && !_compacting && healPersisted) {
++	if (_tornTail && !_compacting) {
+@@ -687,1 +662,3 @@
+-		_freshGeneration = !existed || (_file.size() == 0);
++		_freshGeneration = (!existed || (_file.size() == 0))
++			&& !_hadFloor
++			&& !_hadJournal;
+@@ -714,0 +692,5 @@
++		if ((_hadFloor || _hadJournal) && !_freshGeneration) {
++			_chain = {};
++			_tornTail = false;
++			return result;
++		}
+@@ -716,0 +699,1 @@
++		_liveKeys.clear();
+@@ -963,0 +947,7 @@
++	_liveKeys.clear();
++	_liveKeys.reserve(index.size());
++	for (const auto &entry : result.live) {
++		if (!entry.payload.isEmpty()) {
++			_liveKeys.emplace(entry.key);
++		}
++	}
+@@ -1069,0 +1060,1 @@
++		auto key = qint64();
+@@ -1076,1 +1067,1 @@
+-				nullptr)) {
++				&key)) {
+@@ -1087,25 +1078,11 @@
+-		const auto applyOp = [&](
+-				qint32 type,
+-				const QByteArray &data,
+-				int64 &liveCount,
+-				int64 &recordCount) {
+-			if (type == qint32(SecretChatLogOp::Type::Append)) {
+-				++liveCount;
+-				++recordCount;
+-			} else if (type == qint32(
+-				SecretChatLogOp::Type::AppendBatch)) {
+-				const auto count = BatchRecordCount(data);
+-				liveCount += count;
+-				recordCount += count;
+-			} else if (type == qint32(
+-				SecretChatLogOp::Type::Update)) {
+-				++recordCount;
+-			} else if (type == qint32(
+-				SecretChatLogOp::Type::Clear)) {
+-				liveCount = 0;
+-			} else if (type == qint32(
+-				SecretChatLogOp::Type::Remove)) {
+-				liveCount = std::max(liveCount - 1, int64(0));
+-			}
+-		};
+-		applyOp(op, payload, live, records);
++		auto liveKeys = std::unordered_set<qint64>();
++		using Type = SecretChatLogOp::Type;
++		if (!ApplyCounters(
++				static_cast<Type>(op),
++				key,
++				payload,
++				liveKeys,
++				live,
++				records)) {
++			continue;
++		}
+@@ -1136,1 +1113,10 @@
+-			applyOp(nextOp, payload, live, records);
++			if (!ApplyCounters(
++					static_cast<Type>(nextOp),
++					nextKey,
++					payload,
++					liveKeys,
++					live,
++					records)) {
++				ok = false;
++				break;
++			}
+@@ -1144,0 +1131,1 @@
++		_liveKeys = std::move(liveKeys);
+@@ -1160,0 +1148,1 @@
++	_liveKeys.clear();
+@@ -1286,23 +1274,7 @@
+-	switch (op.type) {
+-	case SecretChatLogOp::Type::Append:
+-	case SecretChatLogOp::Type::Update:
+-		++_recordCount;
+-		if (op.type == SecretChatLogOp::Type::Append) {
+-			++_liveCount;
+-		}
+-		break;
+-	case SecretChatLogOp::Type::AppendBatch:
+-		_recordCount += BatchRecordCount(op.payload);
+-		_liveCount += BatchRecordCount(op.payload);
+-		break;
+-	case SecretChatLogOp::Type::Format:
+-		break;
+-	case SecretChatLogOp::Type::Remove:
+-		if (_liveCount > 0) {
+-			--_liveCount;
+-		}
+-		break;
+-	case SecretChatLogOp::Type::Clear:
+-		_liveCount = 0;
+-		break;
+-	}
++	ApplyCounters(
++		op.type,
++		op.key,
++		op.payload,
++		_liveKeys,
++		_liveCount,
++		_recordCount);
+@@ -1418,2 +1390,1 @@
+-	const auto syncedToDisk = SyncPathToDisk(ready);
+-	if (!syncedToDisk) {
++	if (!SyncPathToDisk(ready)) {
+@@ -1421,0 +1393,3 @@
++		fresh.close();
++		QFile::remove(ready);
++		return false;
+@@ -1429,4 +1403,2 @@
+-		if (syncedToDisk) {
+-			// Every new frame was fsynced before the swap.
+-			_synced = chain;
+-		}
++		// Every new frame was fsynced before the swap.
++		_synced = chain;
+@@ -1511,0 +1484,1 @@
++	SecretChats::WipeAndClear(_journalTag);
+@@ -1519,1 +1492,2 @@
+-	_journalMac = {};
++	SecretChats::WipeAndClear(_journalMac);
++	SecretChats::WipeAndClear(_journalTag);
+@@ -1526,0 +1501,1 @@
++	auto tag = QByteArray();
+@@ -1533,1 +1508,2 @@
+-		const auto tag = JournalTag(_journalKey, _journalTag, body);
++		SecretChats::WipeAndClear(tag);
++		tag = JournalTag(_journalKey, _journalTag, body);
+@@ -1540,0 +1517,1 @@
++		SecretChats::WipeAndClear(mac);
+@@ -1541,0 +1519,1 @@
++		SecretChats::WipeAndClear(_journalTag);
+@@ -1543,0 +1522,1 @@
++		SecretChats::WipeAndClear(_journalMac);
+@@ -1546,0 +1526,2 @@
++	SecretChats::WipeAndClear(tag);
++	SecretChats::WipeAndClear(mac);
+@@ -1580,0 +1562,1 @@
++	SecretChats::WipeAndClear(_journalTag);
+@@ -1582,0 +1565,1 @@
++	SecretChats::WipeAndClear(_journalMac);
+@@ -1624,0 +1608,1 @@
++	SecretChats::WipeAndClear(_journalTag);
+@@ -1669,0 +1654,1 @@
++	SecretChats::WipeAndClear(_catalogTag);
+@@ -1676,0 +1662,1 @@
++	SecretChats::WipeAndClear(_catalogTag);
+@@ -1728,0 +1715,1 @@
++		SecretChats::WipeAndClear(_catalogTag);
+@@ -1788,0 +1776,1 @@
++	SecretChats::WipeAndClear(_catalogTag);
+@@ -1854,0 +1843,1 @@
++	SecretChats::WipeAndClear(_catalogTag);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.cpp
+@@ -47,12 +46,0 @@
+-[[nodiscard]] int64 BatchRecordCount(const QByteArray &payload) {
+-	if (payload.size() < kBatchHeaderSize) {
+-		return 0;
+-	}
+-	auto count = qint32();
+-	memcpy(
+-		&count,
+-		payload.constData() + 2 * sizeof(qint32),
+-		sizeof(count));
+-	return (count > 0) ? int64(count) : 0;
+-}
+-
+@@ -119,2 +107,55 @@
+-	return (op.payload.size() <= kMaxPayloadSize)
+-		&& (op.payload.isEmpty() == emptyOp);
++	if (op.payload.size() > kMaxPayloadSize
++		|| (op.payload.isEmpty() != emptyOp)) {
++		return false;
++	}
++	auto decoded = std::vector<SecretChatLogBatchEntry>();
++	return (op.type != SecretChatLogOp::Type::AppendBatch)
++		|| DecodeBatch(op.payload, &decoded);
++}
++
++[[nodiscard]] bool ApplyCounters(
++		SecretChatLogOp::Type type,
++		qint64 key,
++		const QByteArray &payload,
++		std::unordered_set<qint64> &liveKeys,
++		int64 &liveCount,
++		int64 &recordCount) {
++	const auto keyedWrite = [&](
++		qint64 recordKey,
++		const QByteArray &data) {
++		++recordCount;
++		if (data.isEmpty()) {
++			if (liveKeys.erase(recordKey)) {
++				--liveCount;
++			}
++		} else if (liveKeys.emplace(recordKey).second) {
++			++liveCount;
++		}
++	};
++	switch (type) {
++	case SecretChatLogOp::Type::Append:
++	case SecretChatLogOp::Type::Update:
++		keyedWrite(key, payload);
++		break;
++	case SecretChatLogOp::Type::AppendBatch: {
++		auto records = std::vector<SecretChatLogBatchEntry>();
++		if (!DecodeBatch(payload, &records)) {
++			return false;
++		}
++		for (const auto &record : records) {
++			keyedWrite(record.key, record.payload);
++		}
++	} break;
++	case SecretChatLogOp::Type::Format:
++		break;
++	case SecretChatLogOp::Type::Remove:
++		if (liveKeys.erase(key)) {
++			--liveCount;
++		}
++		break;
++	case SecretChatLogOp::Type::Clear:
++		liveKeys.clear();
++		liveCount = 0;
++		break;
++	}
++	return true;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.h
+@@ -26,0 +27,7 @@
++[[nodiscard]] bool ApplyCounters(
++		SecretChatLogOp::Type type,
++		qint64 key,
++		const QByteArray &payload,
++		std::unordered_set<qint64> &liveKeys,
++		int64 &liveCount,
++		int64 &recordCount);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -13,0 +14,1 @@
++#include "storage/details/storage_secret_chat_master_file.h"
+@@ -41,16 +42,1 @@
+-constexpr auto kMagic = "TSCM";
+-constexpr auto kVersion = qint32(2);
+-constexpr auto kLegacyVersion = qint32(1);
+-constexpr auto kWrapOsKeystore = qint32(1);
+-constexpr auto kWrapLegacyFallback = qint32(2);
+-constexpr auto kWrapPasscode = qint32(3);
+-constexpr auto kKeySize = int64(32);
+-constexpr auto kSaltSize = int64(32);
+-constexpr auto kIvSize = int64(16);
+-constexpr auto kTagSize = int64(32);
+-constexpr auto kWrapperSize = int64(
+-	sizeof(qint32) + kSaltSize + kIvSize + kKeySize + kTagSize);
+-constexpr auto kWrapperPayloadSize = int64(
+-	kSaltSize + kIvSize + kKeySize + kTagSize);
+-constexpr auto kMaxWrappers = 3;
+-constexpr auto kMaxMasterFileSize = int64(1024) * 1024;
++using namespace SecretChatMasterFile;
+@@ -107,102 +93,4 @@
+-struct RawWrapper final {
+-	qint32 type = 0;
+-	QByteArray salt;
+-	QByteArray iv;
+-	QByteArray sealed;
+-	QByteArray tag;
+-};
+-
+-struct RawMaster final {
+-	qint32 version = 0;
+-	QByteArray element;
+-	std::vector<RawWrapper> wrappers;
+-};
+-
+-[[nodiscard]] qint32 ReadInt(const QByteArray &data, int offset) {
+-	auto result = qint32();
+-	memcpy(&result, data.constData() + offset, sizeof(result));
+-	return result;
+-}
+-
+-[[nodiscard]] std::optional<RawMaster> ParseMasterFile(
+-		const QByteArray &data) {
+-	if (data.size() < 8 || memcmp(data.constData(), kMagic, 4) != 0) {
+-		return std::nullopt;
+-	}
+-	auto result = RawMaster();
+-	result.version = ReadInt(data, 4);
+-	if (result.version == kLegacyVersion) {
+-		if (data.size() < 16) {
+-			return std::nullopt;
+-		}
+-		auto wrapper = RawWrapper();
+-		wrapper.type = ReadInt(data, 8);
+-		const auto elementSize = ReadInt(data, 12);
+-		if (elementSize <= 0
+-			|| elementSize > 4096
+-			|| data.size() != 16
+-				+ elementSize
+-				+ kWrapperPayloadSize) {
+-			return std::nullopt;
+-		}
+-		auto offset = 16;
+-		result.element = data.mid(offset, elementSize);
+-		offset += elementSize;
+-		wrapper.salt = data.mid(offset, kSaltSize);
+-		offset += kSaltSize;
+-		wrapper.iv = data.mid(offset, kIvSize);
+-		offset += kIvSize;
+-		wrapper.sealed = data.mid(offset, kKeySize);
+-		offset += kKeySize;
+-		wrapper.tag = data.mid(offset, kTagSize);
+-		offset += kTagSize;
+-		if (offset != data.size()
+-			|| (wrapper.type != kWrapOsKeystore
+-				&& wrapper.type != kWrapLegacyFallback)) {
+-			return std::nullopt;
+-		}
+-		result.wrappers.push_back(std::move(wrapper));
+-		return result;
+-	} else if (result.version != kVersion) {
+-		return std::nullopt;
+-	}
+-	if (data.size() < 12) {
+-		return std::nullopt;
+-	}
+-	const auto elementSize = ReadInt(data, 8);
+-	if (elementSize <= 0
+-		|| elementSize > 4096
+-		|| data.size() < 12 + elementSize + sizeof(qint32)) {
+-		return std::nullopt;
+-	}
+-	auto offset = 12;
+-	result.element = data.mid(offset, elementSize);
+-	offset += elementSize;
+-	const auto count = ReadInt(data, offset);
+-	offset += sizeof(qint32);
+-	if (count <= 0
+-		|| count > kMaxWrappers
+-		|| data.size() != offset + count * kWrapperSize) {
+-		return std::nullopt;
+-	}
+-	result.wrappers.reserve(count);
+-	for (auto i = 0; i != count; ++i) {
+-		auto wrapper = RawWrapper();
+-		wrapper.type = ReadInt(data, offset);
+-		offset += sizeof(qint32);
+-		if (wrapper.type != kWrapOsKeystore
+-			&& wrapper.type != kWrapPasscode
+-			&& wrapper.type != kWrapLegacyFallback) {
+-			return std::nullopt;
+-		}
+-		wrapper.salt = data.mid(offset, kSaltSize);
+-		offset += kSaltSize;
+-		wrapper.iv = data.mid(offset, kIvSize);
+-		offset += kIvSize;
+-		wrapper.sealed = data.mid(offset, kKeySize);
+-		offset += kKeySize;
+-		wrapper.tag = data.mid(offset, kTagSize);
+-		offset += kTagSize;
+-		result.wrappers.push_back(std::move(wrapper));
+-	}
+-	return result;
++[[nodiscard]] QByteArray FileSealKey(
++		const QByteArray &key,
++		const QByteArray &element) {
++	return Derive(key, "tprivate scmk file seal " + element, 32);
+@@ -211,20 +99,6 @@
+-[[nodiscard]] std::optional<RawMaster> ReadMasterFile(
+-		const QString &basePath,
+-		bool &missing) {
+-	const auto target = basePath + u"scmk"_q;
+-	auto file = QFile(target);
+-	missing = !file.exists();
+-	if (missing) {
+-		return std::nullopt;
+-	}
+-	if (!file.open(QIODevice::ReadOnly)) {
+-		LOG(
+-			("SecretChats Error: could not read the master key "
+-				"file."));
+-		return std::nullopt;
+-	}
+-	const auto data = file.readAll();
+-	file.close();
+-	if (data.isEmpty() || data.size() > kMaxMasterFileSize) {
+-		LOG(("SecretChats Error: master key file has a bad size."));
+-		return std::nullopt;
++[[nodiscard]] bool OpensFileSeal(
++		const RawMaster &parsed,
++		const QByteArray &key,
++		const QByteArray &element) {
++	if (parsed.version != kVersion || parsed.macData.isEmpty()) {
++		return false;
+@@ -232,1 +106,3 @@
+-	return ParseMasterFile(data);
++	return EqualBytes(
++		parsed.seal,
++		HmacSha256(FileSealKey(key, element), parsed.macData));
+@@ -903,1 +779,5 @@
+-		? QByteArray("tprivate scmk pass wrap " + salt.toHex())
++		? QByteArray(
++			"tprivate scmk pass wrap "
++				+ elementId()
++				+ " "
++				+ salt.toHex())
+@@ -918,1 +798,5 @@
+-		? QByteArray("tprivate scmk pass wrap mac " + salt.toHex())
++		? QByteArray(
++			"tprivate scmk pass wrap mac "
++				+ elementId()
++				+ " "
++				+ salt.toHex())
+@@ -944,8 +828,6 @@
+-	if (wrapper.type != kWrapPasscode) {
+-		const auto element = elementId();
+-		auto elementSize = qint32(element.size());
+-		out.append(
+-			reinterpret_cast<const char*>(&elementSize),
+-			sizeof(elementSize));
+-		out.append(element);
+-	}
++	const auto element = elementId();
++	auto elementSize = qint32(element.size());
++	out.append(
++		reinterpret_cast<const char*>(&elementSize),
++		sizeof(elementSize));
++	out.append(element);
+@@ -994,2 +876,4 @@
+-	const auto target = _basePath + u"scmk"_q;
+-	const auto temp = target + u"t"_q;
++	if (wrappers != _wrappers) {
++		++_generation;
++	}
++	const auto element = elementId();
+@@ -1002,1 +885,0 @@
+-	const auto element = elementId();
+@@ -1009,0 +893,3 @@
++	out.append(
++		reinterpret_cast<const char*>(&_generation),
++		sizeof(_generation));
+@@ -1019,26 +905,4 @@
+-	{
+-		auto file = QFile(temp);
+-		if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+-			LOG(("SecretChats Error: could not open the master "
+-				"key file."));
+-			return false;
+-		}
+-		const auto written = (file.write(out) == out.size())
+-			&& SyncOpenFileToDisk(file);
+-		file.close();
+-		if (!written || file.error() != QFileDevice::NoError) {
+-			QFile::remove(temp);
+-			LOG(("SecretChats Error: could not write the master "
+-				"key file."));
+-			return false;
+-		}
+-	}
+-	if (!ReplaceFileAtomic(temp, target)) {
+-		QFile::remove(temp);
+-		LOG(("SecretChats Error: could not swap the master key "
+-			"file."));
+-		return false;
+-	}
+-	if (!SyncDirectoryToDisk(target)) {
+-		LOG(("SecretChats Error: could not sync the directory of the "
+-			"master key file."));
++	out.append(HmacSha256(FileSealKey(_key, element), out));
++	// Write the mirror first to preserve the newest generation.
++	if (!WriteMasterFile(MasterFileName(_basePath, true), out)
++		|| !WriteMasterFile(MasterFileName(_basePath, false), out)) {
+@@ -1046,0 +911,1 @@
++	_wrappers = wrappers;
+@@ -1054,0 +920,2 @@
++	const auto mainPath = MasterFileName(_basePath, false);
++	const auto mirrorPath = MasterFileName(_basePath, true);
+@@ -1056,2 +923,4 @@
+-	auto parsed = ReadMasterFile(_basePath, missing);
+-	if (!missing && !parsed) {
++	auto parsed = ReadMasterFile(mainPath, missing);
++	auto missingMirror = false;
++	auto mirror = ReadMasterFile(mirrorPath, missingMirror);
++	if (!missing && !parsed && (missingMirror || !mirror)) {
+@@ -1063,1 +932,1 @@
+-	} else if (missing) {
++	} else if (missing && missingMirror) {
+@@ -1108,0 +978,2 @@
++	const auto legacy = parsed && (parsed->version == kLegacyVersion);
++
+@@ -1110,7 +981,16 @@
+-	auto hasOsWrapper = false;
+-	auto hasLegacyWrapper = false;
+-	for (const auto &raw : parsed->wrappers) {
+-		if (raw.type == kWrapOsKeystore) {
+-			hasOsWrapper = true;
+-		} else if (raw.type == kWrapLegacyFallback) {
+-			hasLegacyWrapper = true;
++	auto anyOsWrapper = false;
++	auto anyLegacyWrapper = false;
++	const RawMaster *const states[] = {
++		parsed ? &*parsed : nullptr,
++		mirror ? &*mirror : nullptr,
++	};
++	for (const auto *state : states) {
++		if (!state) {
++			continue;
++		}
++		for (const auto &raw : state->wrappers) {
++			if (raw.type == kWrapOsKeystore) {
++				anyOsWrapper = true;
++			} else if (raw.type == kWrapLegacyFallback) {
++				anyLegacyWrapper = true;
++			}
+@@ -1119,1 +999,1 @@
+-	if (hasOsWrapper && _osKeystore) {
++	if (anyOsWrapper && _osKeystore) {
+@@ -1129,1 +1009,1 @@
+-	const auto legacySecret = hasLegacyWrapper
++	const auto legacySecret = anyLegacyWrapper
+@@ -1134,34 +1014,61 @@
+-	auto opened = false;
+-	for (const auto &raw : parsed->wrappers) {
+-		auto secret = QByteArray();
+-		if (raw.type == kWrapOsKeystore && osSecret) {
+-			secret = *osSecret;
+-		} else if (raw.type == kWrapPasscode
+-			&& !passcodeSecret.isEmpty()) {
+-			secret = passcodeSecret;
+-		} else if (raw.type == kWrapLegacyFallback && legacySecret) {
+-			secret = *legacySecret;
+-		} else {
+-			continue;
+-		}
+-		auto wrapper = Wrapper{
+-			.type = raw.type,
+-			.salt = raw.salt,
+-			.iv = raw.iv,
+-			.sealed = raw.sealed,
+-			.tag = raw.tag,
+-		};
+-		const auto valid = (parsed->version == kLegacyVersion)
+-			? EqualBytes(
+-				wrapper.tag,
+-				HmacSha256(
+-					macKey(
+-						kWrapOsKeystore,
+-						secret,
+-						wrapper.salt),
+-					LegacyWrapperMacData(
+-						parsed->element,
+-						raw)))
+-			: opensWrapper(wrapper, secret);
+-		if (!valid) {
+-			continue;
++	const auto openState
++		= [&](const RawMaster &state)
++			-> std::optional<QByteArray> {
++		for (const auto &raw : state.wrappers) {
++			auto secret = QByteArray();
++			if (raw.type == kWrapOsKeystore && osSecret) {
++				secret = *osSecret;
++			} else if (raw.type == kWrapPasscode
++				&& !passcodeSecret.isEmpty()) {
++				secret = passcodeSecret;
++			} else if (raw.type == kWrapLegacyFallback
++				&& legacySecret) {
++				secret = *legacySecret;
++			} else {
++				continue;
++			}
++			auto wrapper = Wrapper{
++				.type = raw.type,
++				.salt = raw.salt,
++				.iv = raw.iv,
++				.sealed = raw.sealed,
++				.tag = raw.tag,
++			};
++			const auto valid = (state.version == kLegacyVersion)
++				? EqualBytes(
++					wrapper.tag,
++					HmacSha256(
++						macKey(
++							kWrapOsKeystore,
++							secret,
++							wrapper.salt),
++						LegacyWrapperMacData(
++							state.element,
++							raw)))
++				: opensWrapper(wrapper, secret);
++			if (!valid) {
++				continue;
++			}
++			const auto wrap = wrapKey(
++				raw.type,
++				secret,
++				wrapper.salt);
++			auto ctr = CtrState(
++				ConstSpan(
++				wrap),
++				ConstSpan(
++				wrapper.iv));
++			auto key = wrapper.sealed;
++			ctr.decrypt(bytes::make_detached_span(key), 0);
++			if (key.size() != kKeySize) {
++				continue;
++			}
++			if (state.version == kVersion
++				&& !OpensFileSeal(state, key, element)) {
++				LOG(
++					("SecretChats Error: master key file "
++						"fails its file "
++					"seal, secret chats are locked."));
++				return std::nullopt;
++			}
++			return key;
+@@ -1169,6 +1076,40 @@
+-		const auto wrap = wrapKey(raw.type, secret, wrapper.salt);
+-		auto state = CtrState(ConstSpan(wrap), ConstSpan(wrapper.iv));
+-		auto key = wrapper.sealed;
+-		state.decrypt(bytes::make_detached_span(key), 0);
+-		if (key.size() != kKeySize) {
+-			continue;
++		return std::nullopt;
++	};
++	const auto mainKey = parsed ? openState(*parsed) : std::nullopt;
++	const auto mirrorKey = mirror ? openState(*mirror) : std::nullopt;
++
++	auto fromMirror = false;
++	auto healMain = false;
++	auto healMirror = false;
++	if (mainKey
++		&& mirrorKey
++		&& mirror->generation > parsed->generation) {
++		LOG(
++			("SecretChats Warning: the master key file was "
++				"rolled back, "
++			"restoring its newer sealed mirror."));
++		fromMirror = healMain = true;
++	} else if (mainKey) {
++		if (mirror && mirror->generation > parsed->generation) {
++			if (OpensFileSeal(*mirror, *mainKey, element)) {
++				LOG(
++					("SecretChats Error: a newer "
++						"generation of the master "
++					"key file needs another secret, "
++					"secret chats are "
++					"locked."));
++			} else {
++				LOG(
++					("SecretChats Error: a newer "
++						"generation of the master "
++					"key file fails its seal, secret "
++					"chats are locked."));
++			}
++			return false;
++		} else if (!legacy && (missingMirror || !mirror)) {
++			LOG(
++				("SecretChats Error: the sealed mirror of "
++					"the master key "
++				"file is missing or damaged, secret chats "
++				"are locked."));
++			return false;
+@@ -1176,7 +1117,15 @@
+-		_key = key;
+-		opened = true;
+-		break;
+-	}
+-	if (!opened) {
+-		LOG(("SecretChats Error: master key file failed its seal "
+-			"(wrong "
++		healMirror
++			= mirror
++			&& (!mirrorKey
++				|| mirror->generation < parsed->generation);
++	} else if (mirrorKey) {
++		LOG(
++			("SecretChats Warning: the master key file was %1, "
++				"restoring "
++			"it from its sealed mirror."
++			).arg(missing ? u"lost"_q : u"damaged"_q));
++		fromMirror = healMain = true;
++	} else {
++		LOG(
++			("SecretChats Error: master key file failed its seal "
++				"(wrong "
+@@ -1185,0 +1135,44 @@
++	if (healMain) {
++		const auto bytes = ReadMasterBytes(mirrorPath);
++		if (bytes.isEmpty() || !WriteMasterFile(mainPath, bytes)) {
++			LOG(
++				("SecretChats Error: could not restore the "
++					"master key "
++				"file from its mirror, secret chats are "
++				"locked."));
++			return false;
++		}
++	}
++	if (healMirror) {
++		const auto bytes = ReadMasterBytes(mainPath);
++		if (bytes.isEmpty() || !WriteMasterFile(mirrorPath, bytes)) {
++			if (mirror && !mirrorKey) {
++				LOG(
++					("SecretChats Error: could not "
++						"restore the sealed "
++					"mirror of the master key file, "
++					"secret chats are "
++					"locked."));
++				return false;
++			}
++			LOG(
++				("SecretChats Warning: could not refresh the "
++					"sealed "
++				"mirror of the master key file, it stays "
++				"stale."));
++		}
++	}
++	if (fromMirror) {
++		parsed = std::move(mirror);
++	}
++	_key = fromMirror ? *mirrorKey : *mainKey;
++	_generation = parsed->generation;
++	auto hasOsWrapper = false;
++	auto hasLegacyWrapper = false;
++	for (const auto &raw : parsed->wrappers) {
++		if (raw.type == kWrapOsKeystore) {
++			hasOsWrapper = true;
++		} else if (raw.type == kWrapLegacyFallback) {
++			hasLegacyWrapper = true;
++		}
++	}
+@@ -1408,1 +1401,3 @@
+-	const auto parsed = ReadMasterFile(basePath, missing);
++	const auto parsed = ReadMasterFile(
++		MasterFileName(basePath, false),
++		missing);
+@@ -1422,1 +1417,3 @@
+-	const auto parsed = ReadMasterFile(basePath, missing);
++	const auto parsed = ReadMasterFile(
++		MasterFileName(basePath, false),
++		missing);
+@@ -1436,1 +1433,3 @@
+-	const auto parsed = ReadMasterFile(basePath, missing);
++	const auto parsed = ReadMasterFile(
++		MasterFileName(basePath, false),
++		missing);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master_file.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master_file.cpp
+@@ -0,0 +1,194 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "storage/details/storage_secret_chat_master_file.h"
++
++#include "logs.h"
++#include "storage/details/storage_secret_chat_file.h"
++
++#include <QtCore/QFile>
++
++namespace Storage::details::SecretChatMasterFile {
++
++namespace {
++
++[[nodiscard]] qint32 ReadInt(const QByteArray &data, int offset) {
++	auto result = qint32();
++	memcpy(&result, data.constData() + offset, sizeof(result));
++	return result;
++}
++
++[[nodiscard]] std::optional<RawMaster> ParseMasterFile(
++		const QByteArray &data) {
++	if (data.size() < 8 || memcmp(data.constData(), kMagic, 4) != 0) {
++		return std::nullopt;
++	}
++	auto result = RawMaster();
++	result.version = ReadInt(data, 4);
++	if (result.version == kLegacyVersion) {
++		if (data.size() < 16) {
++			return std::nullopt;
++		}
++		auto wrapper = RawWrapper();
++		wrapper.type = ReadInt(data, 8);
++		const auto elementSize = ReadInt(data, 12);
++		if (elementSize <= 0
++			|| elementSize > 4096
++			|| data.size() != 16
++				+ elementSize
++				+ kWrapperPayloadSize) {
++			return std::nullopt;
++		}
++		auto offset = 16;
++		result.element = data.mid(offset, elementSize);
++		offset += elementSize;
++		wrapper.salt = data.mid(offset, kSaltSize);
++		offset += kSaltSize;
++		wrapper.iv = data.mid(offset, kIvSize);
++		offset += kIvSize;
++		wrapper.sealed = data.mid(offset, kKeySize);
++		offset += kKeySize;
++		wrapper.tag = data.mid(offset, kTagSize);
++		offset += kTagSize;
++		if (offset != data.size()
++			|| (wrapper.type != kWrapOsKeystore
++				&& wrapper.type != kWrapLegacyFallback)) {
++			return std::nullopt;
++		}
++		result.wrappers.push_back(std::move(wrapper));
++		return result;
++	} else if (result.version != kVersion) {
++		return std::nullopt;
++	}
++	if (data.size() < 12) {
++		return std::nullopt;
++	}
++	const auto elementSize = ReadInt(data, 8);
++	if (elementSize <= 0
++		|| elementSize > 4096
++		|| data.size() < 12 + elementSize + 2 * sizeof(qint32)) {
++		return std::nullopt;
++	}
++	auto offset = 12;
++	result.element = data.mid(offset, elementSize);
++	offset += elementSize;
++	const auto count = ReadInt(data, offset);
++	offset += sizeof(qint32);
++	if (count <= 0
++		|| count > kMaxWrappers
++		|| data.size() != offset
++			+ sizeof(qint32)
++			+ count * kWrapperSize
++			+ kTagSize) {
++		return std::nullopt;
++	}
++	result.generation = ReadInt(data, offset);
++	if (result.generation <= 0) {
++		return std::nullopt;
++	}
++	offset += sizeof(qint32);
++	result.wrappers.reserve(count);
++	for (auto i = 0; i != count; ++i) {
++		auto wrapper = RawWrapper();
++		wrapper.type = ReadInt(data, offset);
++		offset += sizeof(qint32);
++		if (wrapper.type != kWrapOsKeystore
++			&& wrapper.type != kWrapPasscode
++			&& wrapper.type != kWrapLegacyFallback) {
++			return std::nullopt;
++		}
++		wrapper.salt = data.mid(offset, kSaltSize);
++		offset += kSaltSize;
++		wrapper.iv = data.mid(offset, kIvSize);
++		offset += kIvSize;
++		wrapper.sealed = data.mid(offset, kKeySize);
++		offset += kKeySize;
++		wrapper.tag = data.mid(offset, kTagSize);
++		offset += kTagSize;
++		result.wrappers.push_back(std::move(wrapper));
++	}
++	result.macData = data.left(offset);
++	result.seal = data.mid(offset, kTagSize);
++	return result;
++}
++
++} // namespace
++
++[[nodiscard]] QByteArray ReadMasterBytes(const QString &path) {
++	auto file = QFile(path);
++	if (!file.open(QIODevice::ReadOnly)) {
++		return QByteArray();
++	}
++	const auto data = file.readAll();
++	file.close();
++	return (data.isEmpty() || data.size() > kMaxMasterFileSize)
++		? QByteArray()
++		: data;
++}
++
++[[nodiscard]] std::optional<RawMaster> ReadMasterFile(
++		const QString &path,
++		bool &missing) {
++	auto file = QFile(path);
++	missing = !file.exists();
++	if (missing) {
++		return std::nullopt;
++	}
++	if (!file.open(QIODevice::ReadOnly)) {
++		LOG(("SecretChats Error: could not read the master key "
++			"file."));
++		return std::nullopt;
++	}
++	const auto data = file.readAll();
++	file.close();
++	if (data.isEmpty() || data.size() > kMaxMasterFileSize) {
++		LOG(("SecretChats Error: master key file has a bad size."));
++		return std::nullopt;
++	}
++	return ParseMasterFile(data);
++}
++
++[[nodiscard]] QString MasterFileName(const QString &basePath, bool mirror) {
++	return basePath + (mirror ? u"scmkb"_q : u"scmk"_q);
++}
++
++[[nodiscard]] bool WriteMasterFile(
++		const QString &target,
++		const QByteArray &data) {
++	const auto temp = target + u"t"_q;
++	{
++		auto file = QFile(temp);
++		if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++			LOG(("SecretChats Error: could not open the master "
++				"key file."));
++			return false;
++		}
++		const auto written = (file.write(data) == data.size())
++			&& SyncOpenFileToDisk(file);
++		file.close();
++		if (!written || file.error() != QFileDevice::NoError) {
++			QFile::remove(temp);
++			LOG(("SecretChats Error: could not write the master "
++				"key file."));
++			return false;
++		}
++	}
++	if (!ReplaceFileAtomic(temp, target)) {
++		QFile::remove(temp);
++		LOG(("SecretChats Error: could not swap the master key "
++			"file."));
++		return false;
++	}
++	if (!SyncDirectoryToDisk(target)) {
++		LOG(("SecretChats Error: could not sync the directory of the "
++			"master key file."));
++		return false;
++	}
++	return true;
++}
++
++} // namespace Storage::details::SecretChatMasterFile
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master_file.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_master_file.h
+@@ -0,0 +1,60 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++#include "base/basic_types.h"
++
++#include <QtCore/QByteArray>
++#include <QtCore/QString>
++
++namespace Storage::details::SecretChatMasterFile {
++
++inline constexpr auto kMagic = "TSCM";
++inline constexpr auto kVersion = qint32(3);
++inline constexpr auto kLegacyVersion = qint32(1);
++inline constexpr auto kWrapOsKeystore = qint32(1);
++inline constexpr auto kWrapLegacyFallback = qint32(2);
++inline constexpr auto kWrapPasscode = qint32(3);
++inline constexpr auto kKeySize = int64(32);
++inline constexpr auto kSaltSize = int64(32);
++inline constexpr auto kIvSize = int64(16);
++inline constexpr auto kTagSize = int64(32);
++inline constexpr auto kWrapperSize = int64(
++	sizeof(qint32) + kSaltSize + kIvSize + kKeySize + kTagSize);
++inline constexpr auto kWrapperPayloadSize = int64(
++	kSaltSize + kIvSize + kKeySize + kTagSize);
++inline constexpr auto kMaxWrappers = 3;
++inline constexpr auto kMaxMasterFileSize = int64(1024) * 1024;
++
++struct RawWrapper final {
++	qint32 type = 0;
++	QByteArray salt;
++	QByteArray iv;
++	QByteArray sealed;
++	QByteArray tag;
++};
++
++struct RawMaster final {
++	qint32 version = 0;
++	qint32 generation = 1;
++	QByteArray element;
++	std::vector<RawWrapper> wrappers;
++	QByteArray macData; // everything covered by the file seal
++	QByteArray seal;
++};
++
++[[nodiscard]] QByteArray ReadMasterBytes(const QString &path);
++[[nodiscard]] std::optional<RawMaster> ReadMasterFile(
++		const QString &path,
++		bool &missing);
++[[nodiscard]] QString MasterFileName(const QString &basePath, bool mirror);
++[[nodiscard]] bool WriteMasterFile(
++		const QString &target,
++		const QByteArray &data);
++
++} // namespace Storage::details::SecretChatMasterFile

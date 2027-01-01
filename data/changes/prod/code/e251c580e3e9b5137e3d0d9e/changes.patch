@@ -1,0 +1,2800 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp
+@@ -4,0 +5,1 @@
++#include "base/unixtime.h"
+@@ -17,0 +19,22 @@
++constexpr auto kMaxUnknownKeyBytes = 256 * 1024;
++constexpr auto kMaxUnknownKeyAge = 7 * 24 * 60 * 60;
++
++[[nodiscard]] std::optional<MTPEncryptedMessage> ParseDeferredMessage(
++		SecretChatId id,
++		const QByteArray &value) {
++	if (value.isEmpty() || value.size() % sizeof(mtpPrime)) {
++		return std::nullopt;
++	}
++	const auto primes = PrimesView(value);
++	auto from = primes.data();
++	const auto end = from + primes.size();
++	auto message = MTPEncryptedMessage();
++	if (!message.read(from, end)
++		|| from != end
++		|| !message.match([&](const auto &data) {
++			return secretChatIdFromRawId(data.vchat_id().v) == id;
++		})) {
++		return std::nullopt;
++	}
++	return message;
++}
+@@ -24,1 +47,1 @@
+-	return message.match(
++	const auto admission = message.match(
+@@ -46,0 +70,11 @@
++	if (admission != InboundAdmission::UnknownKey) {
++		return admission;
++	}
++	const auto now = int64(base::unixtime::now());
++	const auto keep = message.match([&](const auto &data) {
++		const auto age = now - data.vdate().v;
++		return age >= -kMaxUnknownKeyAge
++			&& age <= kMaxUnknownKeyAge
++			&& data.vbytes().v.size() <= kMaxUnknownKeyBytes;
++	});
++	return keep ? admission : InboundAdmission::Accepted;
+@@ -197,7 +231,1 @@
+-				if (_deferredInboundRetry.contains(id)) {
+-					replayDeferredInbound(id);
+-				}
+-				const auto chat = loadStoredChat(id);
+-				if ((chat && (_deferredInboundRetry.contains(id)
+-						|| !chat->applyDiscarded(i->second)))
+-					|| (!chat && _session->local().hasStoredSecretChat(id))) {
++				if (!applyDifferenceDiscard(id, i->second)) {
+@@ -237,0 +266,76 @@
++bool Instance::applyDifferenceDiscard(SecretChatId id, bool revoke) {
++	auto &local = _session->local();
++	const auto chat = loadStoredChat(id);
++	if (!chat) {
++		return !local.hasStoredSecretChat(id);
++	}
++	if (chat->state().state == State::Ready) {
++		if (!_replayingDeferred.insert(id).second) {
++			return false;
++		}
++		const auto guard = gsl::finally([&] {
++			_replayingDeferred.remove(id);
++			_replayDeferredAgain.remove(id);
++		});
++		auto afterId = qint64(0);
++		auto delivered = std::vector<std::pair<int64, uint64>>();
++		auto deferred = false;
++		auto initialSeq = chat->state().inSeqNo;
++		while (chat->state().state == State::Ready) {
++			const auto rows = local.deferredSecretMessages(
++				id,
++				kDeferredReplayBatch,
++				afterId);
++			if (!rows) {
++				return false;
++			}
++			for (const auto &row : *rows) {
++				const auto message = ParseDeferredMessage(id, row.value);
++				if (!message) {
++					LOG(("SecretChats Error: invalid deferred message "
++						"in chat %1.")
++						.arg(id.bare));
++					continue;
++				}
++				const auto admission = DeliverEncrypted(chat, *message);
++				if (admission == InboundAdmission::RetryStorage) {
++					return false;
++				} else if (chat->state().state != State::Ready) {
++					break;
++				} else if (admission == InboundAdmission::Accepted) {
++					const auto random = message->match([](const auto &data) {
++						return data.vrandom_id().v;
++					});
++					delivered.emplace_back(row.id, random);
++				} else {
++					deferred = true;
++				}
++			}
++			if (rows->size() == kDeferredReplayBatch) {
++				afterId = rows->back().id;
++				continue;
++			}
++			if (!deferred
++				|| delivered.empty()
++				|| (initialSeq == chat->state().inSeqNo
++					&& !_replayDeferredAgain.contains(id))) {
++				break;
++			}
++			if (!local.removeDeferredSecretMessages(id, delivered)) {
++				return false;
++			}
++			_replayDeferredAgain.remove(id);
++			afterId = 0;
++			delivered.clear();
++			deferred = false;
++			initialSeq = chat->state().inSeqNo;
++		}
++	}
++	if (!chat->applyDiscarded(revoke)) {
++		return false;
++	}
++	_deferredInboundRetry.remove(id);
++	_unknownKeyRetry.remove(id);
++	return true;
++}
++
+@@ -512,24 +616,4 @@
+-		if (row.value.isEmpty()
+-			|| row.value.size() % sizeof(mtpPrime)) {
+-			LOG(
+-				("SecretChats Error: invalid deferred "
+-					"message in chat %1.")
+-					.arg(id.bare));
+-			flushDelivered();
+-			return;
+-		}
+-		const auto primes = PrimesView(row.value);
+-		auto from = primes.data();
+-		const auto end = from + primes.size();
+-		auto message = MTPEncryptedMessage();
+-		if (!message.read(
+-			from,
+-			end)
+-			|| from != end
+-			|| !message.match([&](const auto &data) {
+-			return secretChatIdFromRawId(data.vchat_id().v) == id;
+-		})) {
+-			LOG(
+-				("SecretChats Error: invalid deferred "
+-					"message in chat %1.")
+-					.arg(id.bare));
++		const auto parsed = ParseDeferredMessage(id, row.value);
++		if (!parsed) {
++			LOG(("SecretChats Error: invalid deferred message in chat %1."
++				).arg(id.bare));
+@@ -538,0 +623,1 @@
++		const auto &message = *parsed;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -28,1 +27,0 @@
+-#include "main/main_domain.h"
+@@ -44,1 +42,0 @@
+-#include "storage/storage_domain.h"
+@@ -107,6 +104,0 @@
+-	rpl::merge(
+-		_session->domainLocal().localPasscodeChanged(),
+-		_session->domainLocal().secretChatProtectionChanges()
+-	) | rpl::on_next([=] {
+-		[[maybe_unused]] const auto unlocked = retryLocked();
+-	}, _lifetime);
+@@ -220,1 +211,0 @@
+-	_lockStateChanges.fire({});
+@@ -229,5 +220,1 @@
+-	if (_quarantinePrompted || !_locked
+-		|| (_session->local().selectedSecretChatsProtection() ==
+-			Storage::details::SecretChatMasterMode::Passcode
+-			&& _session->domain().local().secretChatsPasscodeSecret().isEmpty(
+-				))) {
++	if (_quarantinePrompted || !_locked) {
+@@ -242,4 +228,0 @@
+-rpl::producer<> Instance::lockStateChanges() const {
+-	return _lockStateChanges.events();
+-}
+-
+@@ -721,1 +703,0 @@
+-		_lockStateChanges.fire({});
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -77,1 +76,0 @@
+-	[[nodiscard]] rpl::producer<> lockStateChanges() const;
+@@ -255,0 +255,1 @@
++	[[nodiscard]] bool applyDifferenceDiscard(SecretChatId id, bool revoke);
+@@ -302,1 +301,0 @@
+-	rpl::event_stream<> _lockStateChanges;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_media.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_media.cpp
+@@ -246,3 +246,7 @@
+-		if (const auto name = ExternalStickerSetName(data)) {
+-			auto &sets = session->secretChats().stickerSets();
+-			return MaterializedMedia{ .document = sets.resolve(
++		const auto name = ExternalStickerSetName(data);
++		if (!name || name->isEmpty()) {
++			return std::nullopt;
++		}
++		auto &sets = session->secretChats().stickerSets();
++		return MaterializedMedia{
++			.document = sets.resolve(
+@@ -253,2 +257,2 @@
+-				{ record.msgId, record.randomId }) };
+-		}
++				{ record.msgId, record.randomId })
++		};
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_local_passcode.cpp b/Telegram/SourceFiles/settings/sections/settings_local_passcode.cpp
+@@ -1147,33 +1146,0 @@
+-	if (controller()->session().domain().local(
+-		).hasSecretChatPasscodeDependency()) {
+-		const auto weak = base::make_weak(this);
+-		controller()->show(Ui::MakeConfirmBox({
+-			.text = tr::lng_secret_protection_remove(),
+-			.confirmed = crl::guard(this, [=](Fn<void()> close) {
+-				close();
+-				if (!weak) {
+-					return;
+-				}
+-				mintVerification([=](Storage::PasscodeVerification proof) {
+-					if (controller()->session().domain().local(
+-						).moveSecretChatsToSystem(proof)) {
+-						disable();
+-					} else {
+-						controller()->showToast(
+-							tr::lng_secret_protection_failed(tr::now));
+-						setBusy(false);
+-					}
+-				});
+-			}),
+-			.cancelled = crl::guard(this, [=](Fn<void()> close) {
+-				close();
+-				if (weak) {
+-					setBusy(false);
+-				}
+-			}),
+-			.confirmText = tr::lng_secret_protection_move(),
+-			.cancelText = tr::lng_secret_protection_keep(),
+-			.verticalButtons = true,
+-		}));
+-		return;
+-	}
+@@ -1397,1 +1363,0 @@
+-		rpl::variable<bool> chatsDependent;
+@@ -1415,4 +1380,0 @@
+-	state->chatsDependent = rpl::single(rpl::empty)
+-		| rpl::then(local.secretChatProtectionChanges()) | rpl::map([&local] {
+-			return local.hasSecretChatPasscodeDependency();
+-		});
+@@ -1445,4 +1407,1 @@
+-		.shown = rpl::combine(
+-			state->walletDependent.value(),
+-			state->chatsDependent.value(),
+-			rpl::mappers::_1 && !rpl::mappers::_2),
++		.shown = state->walletDependent.value(),
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.cpp
+@@ -1,227 +0,0 @@
+-/*
+-This file is part of Telegram Desktop,
+-the official desktop application for the Telegram messaging service.
+-
+-For license and copyright information please follow this link:
+-https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+-*/
+-#include "settings/sections/settings_secret_chat_protection.h"
+-
+-#include "boxes/stacked_box_actions.h"
+-#include "core/application.h"
+-#include "lang/lang_keys.h"
+-#include "main/session/session_show.h"
+-#include "main/main_domain.h"
+-#include "main/main_session.h"
+-#include "secret_chats/secret_chats_instance.h"
+-#include "settings/settings_builder.h"
+-#include "storage/storage_account.h"
+-#include "storage/storage_domain.h"
+-#include "ui/layers/generic_box.h"
+-#include "ui/widgets/buttons.h"
+-#include "ui/widgets/checkbox.h"
+-#include "ui/widgets/labels.h"
+-#include "ui/vertical_list.h"
+-#include "wallet/wallet_key_protection.h"
+-#include "window/window_session_controller.h"
+-
+-#include "styles/style_boxes.h"
+-#include "styles/style_settings.h"
+-
+-namespace Settings {
+-namespace {
+-
+-using namespace Builder;
+-
+-using Protection = Storage::Account::SecretChatsProtection;
+-using Mode = Storage::details::SecretChatMasterMode;
+-
+-QString ProtectionLabel(Protection protection) {
+-	switch (protection) {
+-	case Protection::OsKeystore: return tr::lng_secret_protection_system(
+-		tr::now);
+-	case Protection::LocalKey:
+-		return tr::lng_secret_protection_auto(tr::now);
+-	case Protection::Passcode: return tr::lng_secret_protection_code(tr::now);
+-	case Protection::Locked: return tr::lng_secret_protection_locked(tr::now);
+-	case Protection::NotReady: return tr::lng_secret_protection_auto(tr::now);
+-	}
+-	Unexpected("Unknown secret chat protection.");
+-}
+-
+-void ProtectionBox(
+-		not_null<Ui::GenericBox*> box,
+-		std::shared_ptr<Main::SessionShow> show,
+-		Fn<void()> enabled) {
+-	const auto session = &show->session();
+-	const auto selected = session->local().selectedSecretChatsProtection();
+-	const auto status = session->local().hasSecretChatDatabase()
+-		? session->local().secretChatsProtection()
+-		: Protection::NotReady;
+-	const auto supportsSystem = session->local(
+-		).supportsSecretChatSystemProtection();
+-	const auto profile = !supportsSystem
+-		&& (selected == Mode::LocalKey
+-			|| (!selected && status == Protection::NotReady));
+-	const auto passcode = selected
+-		? (*selected == Mode::Passcode)
+-		: (status == Protection::Passcode);
+-	const auto group = std::make_shared<Ui::RadioenumGroup<bool>>(passcode);
+-	box->setTitle(tr::lng_secret_chats_protection_title());
+-	const auto add = [&](bool code, const QString &label,
+-		rpl::producer<QString> about) {
+-		const auto radio = box->addRow(object_ptr<Ui::Radioenum<bool>>(
+-			box, group, code, label, st::settingsSendType));
+-		radio->setDisabled(!code && !supportsSystem && !profile);
+-		const auto indent = st::defaultRadio.diameter +
+-			st::settingsSendType.textPosition.x();
+-		box->addRow(object_ptr<Ui::FlatLabel>(
+-			box, std::move(about), st::settingsExperimentalAbout),
+-			style::margins(st::boxRowPadding.left() + indent, 0,
+-				st::boxRowPadding.right(), 0));
+-	};
+-	const auto addPasscode = [&] {
+-		add(true, ProtectionLabel(Protection::Passcode),
+-			tr::lng_secret_protection_code_about());
+-	};
+-	const auto addSystem = [&] {
+-		add(
+-			false,
+-			ProtectionLabel(profile
+-				? Protection::LocalKey
+-				: Protection::OsKeystore),
+-			tr::lng_secret_protection_system_about());
+-	};
+-	if (enabled) {
+-		addPasscode();
+-		box->addSkip(st::boxOptionListSkip);
+-		addSystem();
+-	} else {
+-		addSystem();
+-		box->addSkip(st::boxOptionListSkip);
+-		addPasscode();
+-	}
+-	const auto busy = box->lifetime().make_state<bool>(false);
+-	const auto apply = [=](bool code, Storage::PasscodeVerification proof) {
+-		if (!show->valid() || selected != session->local(
+-			).selectedSecretChatsProtection()) {
+-			box->closeBox();
+-			return;
+-		}
+-		auto &domain = session->domain().local();
+-		const auto locked = domain.appLockEnabled();
+-		const auto saved = domain.chooseSecretChatProtection(
+-			&session->local(),
+-			code,
+-			proof);
+-		if (!locked && domain.appLockEnabled()) {
+-			Core::App().localPasscodeChanged();
+-		}
+-		if (!saved) {
+-			*busy = false;
+-			show->showToast(tr::lng_secret_protection_failed(tr::now));
+-			return;
+-		}
+-		if (enabled) {
+-			enabled();
+-		}
+-		box->closeBox();
+-	};
+-	auto action = group->value() | rpl::map([=](bool code) {
+-		if (enabled) {
+-			if (!code) {
+-				return profile
+-					? tr::lng_continue(tr::now)
+-					: tr::lng_secret_protection_use_system(tr::now);
+-			}
+-			return session->domain().local().hasPasscode()
+-				? tr::lng_secret_protection_use_code(tr::now)
+-				: tr::lng_passcode_create_title(tr::now);
+-		}
+-		return tr::lng_settings_save(tr::now);
+-	});
+-	Ui::StackedBoxActions actions(box);
+-	box->addSkip(st::boxOptionListSkip);
+-	actions.add(std::move(action))->setClickedCallback([=] {
+-		if (*busy || !show->valid()) {
+-			return;
+-		}
+-		*busy = true;
+-		const auto code = group->current();
+-		if (!code && !session->domain().local().hasPasscode()) {
+-			apply(false, {});
+-			return;
+-		}
+-		Wallet::RequestProfilePasscode(show, tr::lng_secret_protection_create(
+-			),
+-			crl::guard(box, [=](Wallet::SecureBytes bytes) {
+-				if (bytes.empty() || !show->valid()) {
+-					*busy = false;
+-					return;
+-				}
+-				Wallet::MintVerificationOnWorker(box, bytes, crl::guard(box,
+-					[=](std::optional<Storage::PasscodeVerification> proof) {
+-						if (proof) {
+-							apply(code, *proof);
+-						} else {
+-							*busy = false;
+-						}
+-					}));
+-			}));
+-	});
+-	actions.add(tr::lng_cancel())->setClickedCallback([=] {
+-		box->closeBox();
+-	});
+-}
+-
+-} // namespace
+-
+-void ChooseInitialSecretChatProtection(
+-		not_null<Window::SessionController*> controller,
+-		Fn<void()> enabled) {
+-	const auto session = &controller->session();
+-	if (session->local().selectedSecretChatsProtection()) {
+-		enabled();
+-		return;
+-	}
+-	auto &domain = session->domain().local();
+-	if (!domain.hasPasscode()
+-		&& domain.chooseSecretChatProtection(&session->local(), false, {})) {
+-		enabled();
+-		return;
+-	}
+-	const auto show = Main::MakeSessionShow(controller->uiShow(), session);
+-	show->showBox(Box(ProtectionBox, show, std::move(enabled)));
+-}
+-
+-void BuildSecretChatsProtection(Builder::SectionBuilder &builder) {
+-	const auto session = builder.session();
+-	const auto controller = builder.controller();
+-	auto label = rpl::single(rpl::empty) | rpl::then(rpl::merge(
+-		session->domain().local().secretChatProtectionChanges(),
+-		session->domain().local().localPasscodeChanged(),
+-		session->secretChats().lockStateChanges()
+-	)) | rpl::map([=] {
+-		if (session->local().hasSecretChatDatabase()) {
+-			return ProtectionLabel(session->local().secretChatsProtection());
+-		}
+-		const auto policy = session->local().selectedSecretChatsProtection();
+-		return (!policy || policy == Mode::LocalKey)
+-			? ProtectionLabel(Protection::NotReady)
+-			: ProtectionLabel((*policy == Mode::Passcode) ?
+-				Protection::Passcode : Protection::OsKeystore);
+-	});
+-	builder.addButton({
+-		.id = u"secret_chats/protection"_q,
+-		.title = tr::lng_secret_chats_protection_title(),
+-		.st = &st::settingsButtonNoIcon,
+-		.label = std::move(label),
+-		.onClick = [=] {
+-			const auto show = Main::MakeSessionShow(controller->uiShow(),
+-				session);
+-			show->showBox(Box(ProtectionBox, show, Fn<void()>()));
+-		},
+-	});
+-}
+-
+-} // namespace Settings
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.h b/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.h
+@@ -1,26 +0,0 @@
+-/*
+-This file is part of Telegram Desktop,
+-the official desktop application for the Telegram messaging service.
+-
+-For license and copyright information please follow this link:
+-https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+-*/
+-#pragma once
+-
+-namespace Window {
+-class SessionController;
+-} // namespace Window
+-
+-namespace Settings::Builder {
+-class SectionBuilder;
+-} // namespace Settings::Builder
+-
+-namespace Settings {
+-
+-void ChooseInitialSecretChatProtection(
+-	not_null<Window::SessionController*> controller,
+-	Fn<void()> enabled);
+-
+-void BuildSecretChatsProtection(Builder::SectionBuilder &builder);
+-
+-} // namespace Settings
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp
+@@ -10,2 +9,0 @@
+-#include "settings/sections/settings_secret_chat_protection.h"
+-
+@@ -85,1 +82,0 @@
+-	BuildSecretChatsProtection(builder);
+@@ -98,1 +94,0 @@
+-	const auto controller = builder.controller();
+@@ -111,11 +107,3 @@
+-			const auto save = [=](bool value) {
+-				session->settings().setNewSecretChatsEnabled(value);
+-				session->saveSettings();
+-			};
+-			if (session->settings().newSecretChatsEnabled()) {
+-				save(false);
+-			} else {
+-				ChooseInitialSecretChatProtection(controller, [=] {
+-					save(true);
+-				});
+-			}
++			session->settings().setNewSecretChatsEnabled(
++				!session->settings().newSecretChatsEnabled());
++			session->saveSettings();
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database_inbound.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database_inbound.cpp
+@@ -66,1 +66,18 @@
+-			return false;
++			count.reset();
++			auto trim = sql::Prepare(
++				_handle,
++				"DELETE FROM deferred_inbound WHERE chat=?1 AND id IN ("
++				"SELECT id FROM deferred_inbound WHERE chat=?1 "
++				"ORDER BY id DESC LIMIT -1 OFFSET ?2)");
++			if (!trim
++				|| tdesktop_sqlite3_bind_int64(
++					trim.get(),
++					1,
++					chat) != SQLITE_OK
++				|| tdesktop_sqlite3_bind_int(
++					trim.get(),
++					2,
++					kMaxDeferredInboundPerChat - 1) != SQLITE_OK
++				|| tdesktop_sqlite3_step(trim.get()) != SQLITE_DONE) {
++				return false;
++			}
+@@ -84,1 +101,4 @@
+-auto SecretChatDatabase::deferredInbound(quint64 chat, int limit) const
++auto SecretChatDatabase::deferredInbound(
++		quint64 chat,
++		int limit,
++		qint64 afterId) const
+@@ -93,1 +113,1 @@
+-		"WHERE chat=? ORDER BY id LIMIT ?");
++		"WHERE chat=? AND id>? ORDER BY id LIMIT ?");
+@@ -95,0 +116,1 @@
++		|| tdesktop_sqlite3_bind_int64(rows.get(), 2, afterId) != SQLITE_OK
+@@ -98,1 +119,1 @@
+-			2,
++			3,
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -16,1 +15,0 @@
+-#include "storage/storage_encryption.h"
+@@ -21,1 +19,0 @@
+-#include <limits>
+@@ -44,1 +42,4 @@
+-	const auto mac = openssl::HmacSha256(ConstSpan(key), ConstSpan(data));
++	auto mac = openssl::HmacSha256(ConstSpan(key), ConstSpan(data));
++	const auto wipe = gsl::finally([&] {
++		OPENSSL_cleanse(mac.data(), mac.size());
++	});
+@@ -80,18 +81,7 @@
+-[[nodiscard]] QByteArray FileSealKey(
+-		const QByteArray &key,
+-		const QByteArray &element) {
+-	return Derive(key, "tprivate scmk file seal " + element, 32);
+-}
+-
+-[[nodiscard]] bool OpensFileSeal(
+-		const RawMaster &parsed,
+-		const QByteArray &key,
+-		const QByteArray &element) {
+-	if (parsed.version == kLegacyVersion || parsed.macData.isEmpty()) {
+-		return false;
+-	}
+-	auto sealKey = FileSealKey(key, element);
+-	const auto expected = HmacSha256(sealKey, parsed.macData);
+-	SecretChats::WipeAndClear(sealKey);
+-	return EqualBytes(parsed.seal, expected);
+-}
++constexpr auto kKeySize = 32;
++constexpr char kRecordPrefix[] = "TSCM\x05";
++constexpr auto kTypeOffset = int(sizeof(kRecordPrefix)) - 1;
++constexpr auto kHeaderSize = kTypeOffset + 1;
++constexpr auto kRecordSize = kHeaderSize + 2 * kKeySize;
++constexpr auto kProfile = char(1);
++constexpr auto kSystem = char(2);
+@@ -99,1 +89,1 @@
+-[[nodiscard]] QString GenerationAnchorName(const QString &basePath) {
++[[nodiscard]] QString MasterAnchorName(const QString &basePath) {
+@@ -103,16 +93,4 @@
+-[[nodiscard]] QByteArray GenerationAnchorData(
+-		const QByteArray &key,
+-		const QByteArray &element,
+-		qint32 generation) {
+-	auto out = QByteArray();
+-	out.append((const char*)&generation, sizeof(generation));
+-	auto elementSize = qint32(element.size());
+-	out.append((const char*)&elementSize, sizeof(elementSize));
+-	out.append(element);
+-	auto anchorKey = Derive(
+-		key,
+-		"tprivate scmk generation anchor " + element,
+-		32);
+-	out.append(HmacSha256(anchorKey, out));
+-	SecretChats::WipeAndClear(anchorKey);
+-	return out;
++[[nodiscard]] char RecordType(const QByteArray &record) {
++	return (record.size() == kRecordSize && record.startsWith(kRecordPrefix))
++		? record[kTypeOffset]
++		: char(0);
+@@ -121,8 +99,4 @@
+-[[nodiscard]] bool WriteGenerationAnchor(
+-		const QByteArray &key,
+-		const QByteArray &element,
+-		const QString &path,
+-		qint32 generation) {
+-	return WriteMasterFile(
+-		path,
+-		GenerationAnchorData(key, element, generation));
++[[nodiscard]] QByteArray ProtectionKey(
++		const QByteArray &profileSecret,
++		const QByteArray &osSecret) {
++	return HmacSha256(profileSecret, osSecret);
+@@ -131,2 +105,3 @@
+-[[nodiscard]] bool AnchoredGeneration(
+-		const QByteArray &key,
++[[nodiscard]] QByteArray MasterKey(
++		const QByteArray &profileSecret,
++		const QByteArray &osSecret,
+@@ -134,9 +109,5 @@
+-		const QString &path,
+-		qint32 &generation) {
+-	const auto data = ReadMasterBytes(path);
+-	if (data.size() != 2 * sizeof(qint32) + element.size() + kTagSize) {
+-		return false;
+-	}
+-	memcpy(&generation, data.constData(), sizeof(generation));
+-	return (generation > 0)
+-		&& EqualBytes(data, GenerationAnchorData(key, element, generation));
++		const QByteArray &header) {
++	auto secret = ProtectionKey(profileSecret, osSecret);
++	auto result = HmacSha256(secret, "scmk master " + element + header);
++	SecretChats::WipeAndClear(secret);
++	return result;
+@@ -145,18 +116,2 @@
+-[[nodiscard]] QByteArray LegacyWrapperMacData(
+-		const QByteArray &element,
+-		const RawWrapper &wrapper) {
+-	auto out = QByteArray();
+-	out.append(kMagic, 4);
+-	auto version = kLegacyVersion;
+-	out.append(reinterpret_cast<const char*>(&version), sizeof(version));
+-	auto type = wrapper.type;
+-	out.append(reinterpret_cast<const char*>(&type), sizeof(type));
+-	auto elementSize = qint32(element.size());
+-	out.append(
+-		reinterpret_cast<const char*>(&elementSize),
+-		sizeof(elementSize));
+-	out.append(element);
+-	out.append(wrapper.salt);
+-	out.append(wrapper.iv);
+-	out.append(wrapper.sealed);
+-	return out;
++[[nodiscard]] QByteArray MasterTag(const QByteArray &key) {
++	return HmacSha256(key, "scmk authentication");
+@@ -165,10 +120,2 @@
+-void RestoreMasterFile(const QString &path, const QByteArray &bytes) {
+-	if (!bytes.isEmpty()) {
+-		if (!WriteMasterFile(path, bytes)) {
+-			LOG(("SecretChats Error: could not restore the master key "
+-				"file."));
+-		}
+-	} else if (QFile::exists(path) && !QFile::remove(path)) {
+-		LOG(("SecretChats Error: could not remove the master key "
+-			"file."));
+-	}
++[[nodiscard]] QByteArray MasterAnchor(const QByteArray &key) {
++	return HmacSha256(key, "scmk anchor");
+@@ -228,1 +175,1 @@
+-	const auto anchorPath = GenerationAnchorName(basePath);
++	const auto anchorPath = MasterAnchorName(basePath);
+@@ -258,1 +204,0 @@
+-	bool osKeystore,
+@@ -262,1 +207,0 @@
+-, _osKeystore(osKeystore && _keystore != nullptr)
+@@ -267,1 +212,1 @@
+-	wipeSecrets();
++	SecretChats::WipeAndClear(_key);
+@@ -273,1 +218,1 @@
+-		wipeSecrets();
++		SecretChats::WipeAndClear(_key);
+@@ -276,1 +220,0 @@
+-		_osKeystore = other._osKeystore;
+@@ -279,2 +222,0 @@
+-		_generation = other._generation;
+-		_explicitProtection = other._explicitProtection;
+@@ -282,3 +223,0 @@
+-		_osSecret = std::move(other._osSecret);
+-		_passcodeSecret = std::move(other._passcodeSecret);
+-		_wrappers = std::move(other._wrappers);
+@@ -289,54 +227,0 @@
+-void SecretChatMasterKey::wipeSecrets() {
+-	SecretChats::WipeAndClear(_key);
+-	SecretChats::WipeAndClear(_osSecret);
+-	SecretChats::WipeAndClear(_passcodeSecret);
+-}
+-
+-QByteArray SecretChatMasterKey::elementId() const {
+-	return SecretChatKeystoreElement(_basePath);
+-}
+-
+-QByteArray SecretChatMasterKey::wrapKey(
+-		qint32 type,
+-		const QByteArray &secret,
+-		const QByteArray &salt) const {
+-	const auto info
+-		= (type == kWrapPasscode)
+-		? QByteArray(
+-			"tprivate scmk pass wrap "
+-				+ elementId()
+-				+ " "
+-				+ salt.toHex())
+-		: QByteArray(
+-			"tprivate scmk wrap "
+-				+ elementId()
+-				+ " "
+-				+ salt.toHex());
+-	return Derive(secret, info, 32);
+-}
+-
+-QByteArray SecretChatMasterKey::macKey(
+-		qint32 type,
+-		const QByteArray &secret,
+-		const QByteArray &salt) const {
+-	const auto info
+-		= (type == kWrapPasscode)
+-		? QByteArray(
+-			"tprivate scmk pass wrap mac "
+-				+ elementId()
+-				+ " "
+-				+ salt.toHex())
+-		: QByteArray(
+-			"tprivate scmk wrap mac "
+-				+ elementId()
+-				+ " "
+-				+ salt.toHex());
+-	return Derive(secret, info, 32);
+-}
+-
+-QByteArray SecretChatMasterKey::subkey(const QByteArray &identity) const {
+-	Expects(_mode != SecretChatMasterMode::Locked);
+-
+-	return Derive(_key, "tprivate scmk subkey " + identity, 64);
+-}
+-
+@@ -344,1 +229,1 @@
+-	return _mode;
++	return _key.isEmpty() ? SecretChatMasterMode::Locked : _mode;
+@@ -347,57 +232,1 @@
+-QByteArray SecretChatMasterKey::wrapperMacData(
+-		const Wrapper &wrapper) const {
+-	auto out = QByteArray();
+-	out.append(kMagic, 4);
+-	out.append(
+-		reinterpret_cast<const char*>(&kVersion),
+-		sizeof(kVersion));
+-	const auto element = elementId();
+-	auto elementSize = qint32(element.size());
+-	out.append(
+-		reinterpret_cast<const char*>(&elementSize),
+-		sizeof(elementSize));
+-	out.append(element);
+-	const auto type = wrapper.type;
+-	out.append(reinterpret_cast<const char*>(&type), sizeof(type));
+-	out.append(wrapper.salt);
+-	out.append(wrapper.iv);
+-	out.append(wrapper.sealed);
+-	return out;
+-}
+-
+-SecretChatMasterKey::Wrapper SecretChatMasterKey::sealWrapper(
+-		qint32 type,
+-		const QByteArray &secret) const {
+-	Expects(type == kWrapOsKeystore
+-		|| type == kWrapPasscode
+-		|| type == kWrapLocalKey);
+-	Expects(!_key.isEmpty());
+-
+-	auto wrapper = Wrapper();
+-	wrapper.type = type;
+-	wrapper.salt = RandomBytes(kSaltSize);
+-	wrapper.iv = RandomBytes(kIvSize);
+-	auto wrap = wrapKey(type, secret, wrapper.salt);
+-	auto mac = macKey(type, secret, wrapper.salt);
+-	auto state = CtrState(ConstSpan(wrap), ConstSpan(wrapper.iv));
+-	const auto wipeState = gsl::finally([&] {
+-		OPENSSL_cleanse(&state, sizeof(state)); });
+-	SecretChats::WipeAndClear(wrap);
+-	wrapper.sealed = _key;
+-	state.encrypt(bytes::make_detached_span(wrapper.sealed), 0);
+-	wrapper.tag = HmacSha256(mac, wrapperMacData(wrapper));
+-	SecretChats::WipeAndClear(mac);
+-	return wrapper;
+-}
+-
+-bool SecretChatMasterKey::opensWrapper(
+-		const Wrapper &wrapper,
+-		const QByteArray &secret) const {
+-	auto mac = macKey(wrapper.type, secret, wrapper.salt);
+-	const auto expected = HmacSha256(mac, wrapperMacData(wrapper));
+-	SecretChats::WipeAndClear(mac);
+-	return EqualBytes(wrapper.tag, expected);
+-}
+-
+-bool SecretChatMasterKey::writeWrappers(
+-		const std::vector<Wrapper> &wrappers) {
++QByteArray SecretChatMasterKey::subkey(const QByteArray &identity) const {
+@@ -405,76 +234,1 @@
+-
+-	if (wrappers.empty() || wrappers.size() > kMaxWrappers) {
+-		return false;
+-	}
+-	auto generation = _generation;
+-	if (wrappers != _wrappers) {
+-		if (generation == std::numeric_limits<qint32>::max()) {
+-			return false;
+-		}
+-		++generation;
+-	}
+-	const auto element = elementId();
+-	const auto version = _explicitProtection ? kExplicitProtectionVersion :
+-		kVersion;
+-	auto out = QByteArray();
+-	out.append(kMagic, 4);
+-	out.append(reinterpret_cast<const char*>(&version), sizeof(version));
+-	auto elementSize = qint32(element.size());
+-	out.append(
+-		reinterpret_cast<const char*>(&elementSize),
+-		sizeof(elementSize));
+-	out.append(element);
+-	const auto count = qint32(wrappers.size());
+-	out.append(reinterpret_cast<const char*>(&count), sizeof(count));
+-	out.append(
+-		reinterpret_cast<const char*>(&generation),
+-		sizeof(generation));
+-	for (const auto &wrapper : wrappers) {
+-		out.append(
+-			reinterpret_cast<const char*>(&wrapper.type),
+-			sizeof(wrapper.type));
+-		out.append(wrapper.salt);
+-		out.append(wrapper.iv);
+-		out.append(wrapper.sealed);
+-		out.append(wrapper.tag);
+-	}
+-	auto sealKey = FileSealKey(_key, element);
+-	out.append(HmacSha256(sealKey, out));
+-	SecretChats::WipeAndClear(sealKey);
+-	const auto anchorPath = GenerationAnchorName(_basePath);
+-	const auto previousAnchor = ReadMasterBytes(anchorPath);
+-	const auto mainPath = MasterFileName(_basePath, false);
+-	const auto mirrorPath = MasterFileName(_basePath, true);
+-	const auto previousMirror = ReadMasterBytes(mirrorPath);
+-	const auto previousMain = ReadMasterBytes(mainPath);
+-	const auto initial = previousMain.isEmpty() && previousMirror.isEmpty();
+-	const auto anchor = [&] {
+-		return WriteGenerationAnchor(_key, element, anchorPath, generation);
+-	};
+-	if (initial && !anchor()) {
+-		return false;
+-	}
+-	const auto mirrorWritten = WriteMasterFile(mirrorPath, out);
+-	const auto verified = mirrorWritten
+-		&& (!_explicitProtection || ReadMasterBytes(mirrorPath) == out);
+-	const auto ready = verified && (initial || anchor());
+-	if (!ready || !WriteMasterFile(mainPath, out)) {
+-		if (ready && ReadMasterBytes(mainPath) == out) {
+-			RestoreMasterFile(mainPath, previousMain);
+-		}
+-		if (!initial && verified) {
+-			RestoreMasterFile(anchorPath, previousAnchor);
+-		}
+-		if (mirrorWritten || ReadMasterBytes(mirrorPath) == out) {
+-			RestoreMasterFile(mirrorPath, previousMirror);
+-		}
+-		if (initial
+-			&& !QFile::exists(mirrorPath)
+-			&& !QFile::exists(mainPath)) {
+-			RestoreMasterFile(anchorPath, previousAnchor);
+-		}
+-		return false;
+-	}
+-	_generation = generation;
+-	_wrappers = wrappers;
+-	return true;
++	return Derive(_key, "tprivate scmk subkey " + identity, 64);
+@@ -483,29 +237,21 @@
+-bool SecretChatMasterKey::loadOrCreate(
+-		const QByteArray &passcodeSecret,
+-		bool allowUnwritten,
+-		bool dropPasscodeWrappers,
+-		const QByteArray &localSecret,
+-		PasscodeFallback fallback) {
+-	const auto element = elementId();
+-	const auto mainPath = MasterFileName(_basePath, false);
+-	const auto mirrorPath = MasterFileName(_basePath, true);
+-	auto missing = false;
+-	auto parsed = ReadMasterFile(mainPath, missing);
+-	auto missingMirror = false;
+-	auto mirror = ReadMasterFile(mirrorPath, missingMirror);
+-	if (!missing && !parsed && (missingMirror || !mirror)) {
+-		LOG(
+-			("SecretChats Error: master key file is damaged, "
+-				"secret chats "
+-			"are locked."));
+-		return false;
+-	} else if (missing && missingMirror) {
+-		if (_requireExisting) {
+-			return false;
+-		} else if (!localSecret.isEmpty()
+-			&& (!_keystore || _keystore->allowsLocalKey())) {
+-			_key = RandomBytes(kKeySize);
+-			_explicitProtection = true;
+-			const auto wrapper = sealWrapper(kWrapLocalKey, localSecret);
+-			if (!writeWrappers({ wrapper })) {
+-				wipeSecrets();
++bool SecretChatMasterKey::create(
++		const QByteArray &profileSecret,
++		bool system) {
++	const auto element = SecretChatKeystoreElement(_basePath);
++	auto osSecret = QByteArray();
++	const auto wipe = gsl::finally([&] {
++		SecretChats::WipeAndClear(osSecret);
++	});
++	if (system) {
++		auto existing = _keystore->loadOrCreate(element);
++		if (existing) {
++			osSecret = std::move(*existing);
++		} else {
++			const auto prepare = [&](const QByteArray &fresh) {
++				auto key = ProtectionKey(profileSecret, fresh);
++				const auto ok = WriteCreationMarker(_basePath, element, key);
++				SecretChats::WipeAndClear(key);
++				return ok;
++			};
++			auto fresh = _keystore->loadOrCreate(element, true, prepare);
++			if (!fresh) {
+@@ -514,34 +260,6 @@
+-			_mode = SecretChatMasterMode::LocalKey;
+-			return true;
+-		}
+-		auto osSecret = std::optional<QByteArray>();
+-		const auto wipeOsSecret = gsl::finally([&] {
+-			if (osSecret) {
+-				SecretChats::WipeAndClear(*osSecret);
+-			}
+-		});
+-		if (_osKeystore) {
+-			osSecret = _keystore->loadOrCreate(element, false);
+-			if (osSecret) {
+-				if (!CreationWasInterrupted(_basePath, element, *osSecret)) {
+-					LOG(
+-						("SecretChats Error: the "
+-							"master key file is "
+-							"gone "
+-						"while its OS keystore "
+-						"element remains, secret "
+-						"chats are locked."));
+-					return false;
+-				}
+-			} else {
+-				auto markerFailed = false;
+-				const auto prepare = [&](const QByteArray &secret) {
+-					markerFailed = !WriteCreationMarker(
+-						_basePath,
+-						element,
+-						secret);
+-					return !markerFailed;
+-				};
+-				osSecret = _keystore->loadOrCreate(element, true, prepare);
+-				if (markerFailed) {
+-					return false;
++			auto confirmed = _keystore->loadOrCreate(element);
++			const auto matches = confirmed && EqualBytes(*confirmed, *fresh);
++			SecretChats::WipeAndClear(*fresh);
++			if (!matches) {
++				if (confirmed) {
++					SecretChats::WipeAndClear(*confirmed);
+@@ -548,0 +267,1 @@
++				return false;
+@@ -549,0 +269,1 @@
++			osSecret = std::move(*confirmed);
+@@ -551,23 +271,4 @@
+-		if ((!osSecret || osSecret->isEmpty())
+-			&& (passcodeSecret.isEmpty()
+-				|| (_osKeystore && fallback == PasscodeFallback::Deny))) {
+-			LOG(("SecretChats Error: no usable protection for "
+-				"the new master key."));
+-			return false;
+-		}
+-		SecretChats::WipeAndClear(_key);
+-		_key = RandomBytes(kKeySize);
+-		auto wrappers = std::vector<Wrapper>();
+-		if (osSecret && !osSecret->isEmpty()) {
+-			wrappers.push_back(
+-				sealWrapper(
+-				kWrapOsKeystore,
+-				*osSecret));
+-		}
+-		if (!passcodeSecret.isEmpty()) {
+-			wrappers.push_back(
+-				sealWrapper(
+-				kWrapPasscode,
+-				passcodeSecret));
+-		}
+-		if (!writeWrappers(wrappers)) {
++		auto key = ProtectionKey(profileSecret, osSecret);
++		const auto prepared = CreationWasInterrupted(_basePath, element, key);
++		SecretChats::WipeAndClear(key);
++		if (!prepared || osSecret.size() != kKeySize) {
+@@ -576,16 +276,0 @@
+-		if (_osKeystore
+-			&& osSecret
+-			&& !RemoveCreationMarker(_basePath)) {
+-			LOG(
+-				("SecretChats Error: could not remove "
+-					"the master key creation marker, "
+-					"secret chats are locked."));
+-			return false;
+-		}
+-		_osSecret = osSecret.value_or(QByteArray());
+-		_passcodeSecret = passcodeSecret;
+-		_wrappers = std::move(wrappers);
+-		_mode = (!_osSecret.isEmpty())
+-			? SecretChatMasterMode::OsKeystore
+-			: SecretChatMasterMode::Passcode;
+-		return true;
+@@ -593,9 +278,6 @@
+-
+-
+-	const auto legacy = parsed && (parsed->version == kLegacyVersion);
+-
+-	auto osSecret = std::optional<QByteArray>();
+-	const auto wipeOsSecret = gsl::finally([&] {
+-		if (osSecret) {
+-			SecretChats::WipeAndClear(*osSecret);
+-		}
++	auto record = QByteArray(kRecordPrefix);
++	record.append(system ? kSystem : kProfile);
++	record.append(RandomBytes(kKeySize));
++	auto key = MasterKey(profileSecret, osSecret, element, record);
++	const auto wipeKey = gsl::finally([&] {
++		SecretChats::WipeAndClear(key);
+@@ -603,338 +285,7 @@
+-	auto anyOsWrapper = false;
+-	auto anyPasscodeWrapper = false;
+-	const RawMaster *const states[] = {
+-		parsed ? &*parsed : nullptr,
+-		mirror ? &*mirror : nullptr,
+-	};
+-	for (const auto *state : states) {
+-		if (!state) {
+-			continue;
+-		}
+-		for (const auto &raw : state->wrappers) {
+-			if (raw.type == kWrapOsKeystore) {
+-				anyOsWrapper = true;
+-			} else if (raw.type == kWrapPasscode) {
+-				anyPasscodeWrapper = true;
+-			}
+-		}
+-	}
+-	if (anyOsWrapper && _osKeystore) {
+-		osSecret = _keystore->loadOrCreate(element, false);
+-		if (!osSecret || osSecret->isEmpty()) {
+-			LOG(
+-				("SecretChats Error: OS keystore failed at "
+-					"unlock, secret "
+-				"chats may be locked."));
+-			osSecret = std::nullopt;
+-		}
+-	}
+-
+-	const auto openState
+-		= [&](const RawMaster &state)
+-			-> std::optional<QByteArray> {
+-		for (const auto &raw : state.wrappers) {
+-			auto secret = QByteArray();
+-			if (raw.type == kWrapLocalKey && !localSecret.isEmpty()) {
+-				secret = localSecret;
+-			} else if (raw.type == kWrapOsKeystore && osSecret) {
+-				secret = *osSecret;
+-			} else if (raw.type == kWrapPasscode
+-				&& !passcodeSecret.isEmpty()) {
+-				secret = passcodeSecret;
+-			} else {
+-				continue;
+-			}
+-			auto wrapper = Wrapper{
+-				.type = raw.type,
+-				.salt = raw.salt,
+-				.iv = raw.iv,
+-				.sealed = raw.sealed,
+-				.tag = raw.tag,
+-			};
+-			auto valid = false;
+-			if (state.version == kLegacyVersion) {
+-				auto legacyMac = macKey(
+-					kWrapOsKeystore,
+-					secret,
+-					wrapper.salt);
+-				valid = EqualBytes(
+-					wrapper.tag,
+-					HmacSha256(
+-						legacyMac,
+-						LegacyWrapperMacData(
+-							state.element,
+-							raw)));
+-				SecretChats::WipeAndClear(legacyMac);
+-			} else {
+-				valid = opensWrapper(wrapper, secret);
+-			}
+-			if (!valid) {
+-				continue;
+-			}
+-			auto wrap = wrapKey(raw.type, secret, wrapper.salt);
+-			auto ctr = CtrState(
+-				ConstSpan(
+-				wrap),
+-				ConstSpan(
+-				wrapper.iv));
+-			const auto wipeCtr = gsl::finally([&] {
+-				OPENSSL_cleanse(&ctr, sizeof(ctr)); });
+-			SecretChats::WipeAndClear(wrap);
+-			auto key = wrapper.sealed;
+-			ctr.decrypt(bytes::make_detached_span(key), 0);
+-			if (key.size() != kKeySize) {
+-				SecretChats::WipeAndClear(key);
+-				continue;
+-			}
+-			if (state.version != kLegacyVersion
+-				&& !OpensFileSeal(state, key, element)) {
+-				SecretChats::WipeAndClear(key);
+-				LOG(
+-					("SecretChats Error: master key file "
+-						"fails its file "
+-					"seal, secret chats are locked."));
+-				return std::nullopt;
+-			}
+-			return key;
+-		}
+-		return std::nullopt;
+-	};
+-	auto mainKey = parsed ? openState(*parsed) : std::nullopt;
+-	auto mirrorKey = mirror ? openState(*mirror) : std::nullopt;
+-	const auto wipeKeys = gsl::finally([&] {
+-		if (mainKey) {
+-			SecretChats::WipeAndClear(*mainKey);
+-		}
+-		if (mirrorKey) {
+-			SecretChats::WipeAndClear(*mirrorKey);
+-		}
+-	});
+-
+-	auto fromMirror = false;
+-	auto healMain = false;
+-	auto healMirror = false;
+-	if (mainKey
+-		&& mirrorKey
+-		&& mirror->generation > parsed->generation) {
+-		LOG(
+-			("SecretChats Warning: the master key file was "
+-				"rolled back, "
+-			"restoring its newer sealed mirror."));
+-		fromMirror = healMain = true;
+-	} else if (mainKey) {
+-		if (mirror && mirror->generation > parsed->generation) {
+-			if (OpensFileSeal(*mirror, *mainKey, element)) {
+-				LOG(
+-					("SecretChats Error: a newer "
+-						"generation of the master "
+-					"key file needs another secret, "
+-					"secret chats are "
+-					"locked."));
+-			} else {
+-				LOG(
+-					("SecretChats Error: a newer "
+-						"generation of the master "
+-					"key file fails its seal, secret "
+-					"chats are locked."));
+-			}
+-			return false;
+-		} else if (!legacy && (missingMirror || !mirror)) {
+-			LOG(
+-				("SecretChats Error: the sealed mirror of "
+-					"the master key "
+-				"file is missing or damaged, secret chats "
+-				"are locked."));
+-			return false;
+-		}
+-		healMirror
+-			= mirror
+-			&& (!mirrorKey
+-				|| mirror->generation < parsed->generation);
+-	} else if (mirrorKey) {
+-		if (parsed && parsed->generation > mirror->generation
+-			&& OpensFileSeal(*parsed, *mirrorKey, element)) {
+-			return false;
+-		}
+-		LOG(
+-			("SecretChats Warning: the master key file was %1, "
+-				"restoring "
+-			"it from its sealed mirror."
+-			).arg(missing ? u"lost"_q : u"damaged"_q));
+-		fromMirror = healMain = true;
+-	} else if (!_requireExisting
+-		&& anyOsWrapper
+-		&& !anyPasscodeWrapper
+-		&& _osKeystore
+-		&& _keystore->confirmsAbsent(element)) {
+-		LOG(("SecretChats Warning: the OS keystore element of the "
+-			"master "
+-			"key is gone, recreating the master key."));
+-		if (!RemoveSecretChatMasterFiles(_basePath)) {
+-			LOG(("SecretChats Error: could not drop the orphaned "
+-				"master key "
+-				"file, secret chats are locked."));
+-			return false;
+-		}
+-		return loadOrCreate(
+-			passcodeSecret,
+-			allowUnwritten,
+-			dropPasscodeWrappers,
+-			{},
+-			fallback);
+-	} else {
+-		LOG(
+-			("SecretChats Error: master key file failed its seal "
+-				"(wrong "
+-			"machine or damaged), secret chats are locked."));
+-		return false;
+-	}
+-	if (healMain) {
+-		const auto bytes = ReadMasterBytes(mirrorPath);
+-		if (bytes.isEmpty() || !WriteMasterFile(mainPath, bytes)) {
+-			LOG(
+-				("SecretChats Error: could not restore the "
+-					"master key "
+-				"file from its mirror, secret chats are "
+-				"locked."));
+-			return false;
+-		}
+-	}
+-	if (healMirror) {
+-		const auto bytes = ReadMasterBytes(mainPath);
+-		if (bytes.isEmpty() || !WriteMasterFile(mirrorPath, bytes)) {
+-			if (mirror && !mirrorKey) {
+-				LOG(
+-					("SecretChats Error: could not "
+-						"restore the sealed "
+-					"mirror of the master key file, "
+-					"secret chats are "
+-					"locked."));
+-				return false;
+-			}
+-			LOG(
+-				("SecretChats Warning: could not refresh the "
+-					"sealed "
+-				"mirror of the master key file, it stays "
+-				"stale."));
+-		}
+-	}
+-	if (fromMirror) {
+-		parsed = std::move(mirror);
+-	}
+-	SecretChats::WipeAndClear(_key);
+-	_key = fromMirror ? *mirrorKey : *mainKey;
+-	_generation = parsed->generation;
+-	_explicitProtection = (parsed->version == kExplicitProtectionVersion);
+-	const auto anchorPath = GenerationAnchorName(_basePath);
+-	auto anchoredGeneration = qint32();
+-	const auto anchored = AnchoredGeneration(
+-		_key,
+-		element,
+-		anchorPath,
+-		anchoredGeneration);
+-	const auto migrating = parsed->version == kLegacyVersion
+-		&& !QFile::exists(anchorPath);
+-	if ((!anchored && !migrating) || anchoredGeneration > _generation) {
+-		LOG(("SecretChats Error: the master key file "
+-			"generation was rolled back, secret chats "
+-			"are locked."));
+-		SecretChats::WipeAndClear(_key);
+-		return false;
+-	}
+-	if ((anchoredGeneration != _generation)
+-		&& !WriteGenerationAnchor(_key, element, anchorPath, _generation)) {
+-		LOG(("SecretChats Error: could not write the "
+-			"master key generation anchor, secret "
+-			"chats are locked."));
+-		SecretChats::WipeAndClear(_key);
+-		return false;
+-	}
+-
+-	if (parsed->wrappers.front().type == kWrapLocalKey) {
+-		const auto &raw = parsed->wrappers.front();
+-		_wrappers = { Wrapper{
+-			.type = raw.type,
+-			.salt = raw.salt,
+-			.iv = raw.iv,
+-			.sealed = raw.sealed,
+-			.tag = raw.tag,
+-		} };
+-		_mode = SecretChatMasterMode::LocalKey;
+-		return true;
+-	}
+-	auto target = std::vector<Wrapper>();
+-	auto activeOs = false;
+-	auto keepPasscode = false;
+-	for (const auto &raw : parsed->wrappers) {
+-		if (raw.type != kWrapOsKeystore) {
+-			continue;
+-		}
+-		if (parsed->version == kLegacyVersion) {
+-			if (osSecret && !osSecret->isEmpty()) {
+-				target.push_back(
+-					sealWrapper(
+-					kWrapOsKeystore,
+-					*osSecret));
+-				activeOs = true;
+-			}
+-		} else {
+-			auto wrapper = Wrapper{
+-				.type = raw.type,
+-				.salt = raw.salt,
+-				.iv = raw.iv,
+-				.sealed = raw.sealed,
+-				.tag = raw.tag,
+-			};
+-			if (osSecret
+-				&& !osSecret->isEmpty()
+-				&& opensWrapper(wrapper, *osSecret)) {
+-				activeOs = true;
+-			}
+-			target.push_back(std::move(wrapper));
+-		}
+-		break;
+-	}
+-	if (!passcodeSecret.isEmpty() && (!_explicitProtection
+-		|| parsed->wrappers.front().type == kWrapPasscode)) {
+-		for (const auto &raw : parsed->wrappers) {
+-			if (raw.type != kWrapPasscode) {
+-				continue;
+-			}
+-			auto wrapper = Wrapper{
+-				.type = raw.type,
+-				.salt = raw.salt,
+-				.iv = raw.iv,
+-				.sealed = raw.sealed,
+-				.tag = raw.tag,
+-			};
+-			if (opensWrapper(wrapper, passcodeSecret)) {
+-				target.push_back(std::move(wrapper));
+-				keepPasscode = true;
+-				break;
+-			}
+-		}
+-		if (!keepPasscode) {
+-			target.push_back(
+-				sealWrapper(
+-				kWrapPasscode,
+-				passcodeSecret));
+-			keepPasscode = true;
+-		}
+-	} else if (!dropPasscodeWrappers) {
+-		for (const auto &raw : parsed->wrappers) {
+-			if (raw.type != kWrapPasscode) {
+-				continue;
+-			}
+-			target.push_back(
+-				Wrapper{
+-					.type = raw.type,
+-					.salt = raw.salt,
+-					.iv = raw.iv,
+-					.sealed = raw.sealed,
+-					.tag = raw.tag,
+-				});
+-		}
+-	}
+-	if (!activeOs && !keepPasscode) {
+-		LOG(("SecretChats Error: no strong wrapper is available for "
+-			"the master key, secret chats are locked."));
++	record.append(MasterTag(key));
++	const auto main = MasterFileName(_basePath, false);
++	const auto mirror = MasterFileName(_basePath, true);
++	if (!WriteMasterFile(MasterAnchorName(_basePath), MasterAnchor(key))
++		|| !WriteMasterFile(mirror, record)
++		|| !WriteMasterFile(main, record)
++		|| !RemoveCreationMarker(_basePath)) {
+@@ -943,35 +294,2 @@
+-
+-	auto rewrite = (parsed->version == kLegacyVersion)
+-		|| (target.size() != parsed->wrappers.size());
+-	if (!rewrite) {
+-		for (const auto &wrapper : target) {
+-			const auto found
+-				= ranges::any_of(
+-				parsed->wrappers,
+-				[&](const RawWrapper &raw) {
+-					return (raw.type == wrapper.type)
+-						&& (raw.salt == wrapper.salt)
+-						&& (raw.iv == wrapper.iv)
+-						&& (raw.sealed
+-							== wrapper.sealed)
+-						&& (raw.tag == wrapper.tag);
+-				});
+-			if (!found) {
+-				rewrite = true;
+-				break;
+-			}
+-		}
+-	}
+-	if (rewrite && !writeWrappers(target)) {
+-		if (!allowUnwritten) {
+-			return false;
+-		}
+-		LOG(
+-			("SecretChats Warning: master key opened, but its "
+-				"wrapper "
+-			"cleanup could not be written; it will be retried."));
+-	}
+-	_osSecret = osSecret.value_or(QByteArray());
+-	_passcodeSecret = passcodeSecret;
+-	_wrappers = std::move(target);
+-	_mode = activeOs
++	_key = std::move(key);
++	_mode = system
+@@ -979,76 +297,1 @@
+-		: SecretChatMasterMode::Passcode;
+-	if (!RemoveCreationMarker(_basePath)) {
+-		LOG(
+-			("SecretChats Warning: could not remove "
+-				"the master key creation marker."));
+-	}
+-	return true;
+-}
+-
+-bool SecretChatMasterKey::addPasscodeWrapper(
+-		const QByteArray &passcodeSecret,
+-		bool &added) {
+-	added = false;
+-	if (_mode == SecretChatMasterMode::Locked
+-		|| _key.isEmpty()
+-		|| passcodeSecret.isEmpty()) {
+-		return false;
+-	}
+-	if (_explicitProtection && _mode != SecretChatMasterMode::Passcode) {
+-		return true;
+-	}
+-	for (const auto &wrapper : _wrappers) {
+-		if (wrapper.type == kWrapPasscode
+-			&& opensWrapper(wrapper, passcodeSecret)) {
+-			return true;
+-		}
+-	}
+-	auto newest = qint32(0);
+-	auto found = false;
+-	for (const auto mirror : { false, true }) {
+-		auto missing = false;
+-		const auto parsed = ReadMasterFile(
+-			MasterFileName(_basePath, mirror),
+-			missing);
+-		if (parsed) {
+-			if (parsed->generation > newest) {
+-				newest = parsed->generation;
+-			}
+-			found = true;
+-		}
+-	}
+-	if (!found) {
+-		return false;
+-	}
+-	const auto cacheIsCurrent = (newest == _generation);
+-	const auto previous = _generation;
+-	if (newest > _generation) {
+-		_generation = newest;
+-	}
+-	auto candidate = std::vector<Wrapper>();
+-	auto keptOs = false;
+-	auto keptCurrent = false;
+-	for (auto &wrapper : _wrappers) {
+-		if (wrapper.type == kWrapOsKeystore) {
+-			if (!keptOs) {
+-				candidate.push_back(wrapper);
+-				keptOs = true;
+-			}
+-		} else if (wrapper.type == kWrapPasscode) {
+-			if (cacheIsCurrent
+-				&& !keptCurrent
+-				&& !_passcodeSecret.isEmpty()
+-				&& opensWrapper(wrapper, _passcodeSecret)) {
+-				candidate.push_back(wrapper);
+-				keptCurrent = true;
+-			}
+-		}
+-	}
+-	candidate.push_back(sealWrapper(kWrapPasscode, passcodeSecret));
+-	if (candidate.size() > kMaxWrappers
+-		|| !writeWrappers(candidate)) {
+-		_generation = previous;
+-		return false;
+-	}
+-	_wrappers = std::move(candidate);
+-	added = true;
++		: SecretChatMasterMode::LocalKey;
+@@ -1058,6 +301,9 @@
+-std::optional<SecretChatMasterMode> SecretChatMasterKey::SelectedProtection(
+-		const QString &basePath) {
+-	auto missing = false;
+-	const auto parsed = ReadNewestMasterFile(basePath, missing);
+-	if (!parsed || parsed->version != kExplicitProtectionVersion) {
+-		return std::nullopt;
++QByteArray SecretChatMasterKey::open(
++		const QByteArray &record,
++		const QByteArray &anchor,
++		const QByteArray &profileSecret,
++		const QByteArray &osSecret) const {
++	const auto type = RecordType(record);
++	if (type != kProfile
++		&& (type != kSystem || osSecret.size() != kKeySize)) {
++		return {};
+@@ -1065,2 +311,9 @@
+-	if (parsed->wrappers.front().type == kWrapLocalKey) {
+-		return SecretChatMasterMode::LocalKey;
++	auto key = MasterKey(
++		profileSecret,
++		(type == kSystem) ? osSecret : QByteArray(),
++		SecretChatKeystoreElement(_basePath),
++		record.left(kHeaderSize + kKeySize));
++	if (!EqualBytes(record.right(kKeySize), MasterTag(key))
++		|| !EqualBytes(anchor, MasterAnchor(key))) {
++		SecretChats::WipeAndClear(key);
++		return {};
+@@ -1068,3 +321,1 @@
+-	return (parsed->wrappers.front().type == kWrapPasscode)
+-		? SecretChatMasterMode::Passcode
+-		: SecretChatMasterMode::OsKeystore;
++	return key;
+@@ -1073,41 +324,3 @@
+-bool SecretChatMasterKey::chooseProtection(
+-		SecretChatMasterMode mode,
+-		const QByteArray &passcode) {
+-	if (_key.isEmpty()
+-		|| mode == SecretChatMasterMode::Locked
+-		|| mode == SecretChatMasterMode::LocalKey) {
+-		return false;
+-	}
+-	const auto os = (mode == SecretChatMasterMode::OsKeystore);
+-	const auto element = elementId();
+-	auto secret = os
+-		? (_keystore ? _keystore->loadOrCreate(element, true) : std::nullopt)
+-		: std::make_optional(passcode);
+-	const auto wipe = gsl::finally([&] {
+-		if (secret) {
+-			SecretChats::WipeAndClear(*secret);
+-		}
+-	});
+-	if (!secret || secret->isEmpty()) {
+-		return false;
+-	}
+-	const auto type = os ? kWrapOsKeystore : kWrapPasscode;
+-	const auto wrapper = sealWrapper(type, *secret);
+-	auto reopened = os ? _keystore->loadOrCreate(element, false) : secret;
+-	if (!reopened || !opensWrapper(wrapper, *reopened)) {
+-		if (reopened) {
+-			SecretChats::WipeAndClear(*reopened);
+-		}
+-		return false;
+-	}
+-	auto derived = wrapKey(type, *reopened, wrapper.salt);
+-	SecretChats::WipeAndClear(*reopened);
+-	auto plain = wrapper.sealed;
+-	auto ctr = CtrState(ConstSpan(derived), ConstSpan(wrapper.iv));
+-	const auto wipeCtr = gsl::finally([&] {
+-		OPENSSL_cleanse(&ctr, sizeof(ctr)); });
+-	SecretChats::WipeAndClear(derived);
+-	ctr.decrypt(bytes::make_detached_span(plain), 0);
+-	const auto verified = EqualBytes(plain, _key);
+-	SecretChats::WipeAndClear(plain);
+-	if (!verified) {
++bool SecretChatMasterKey::loadOrCreate(const QByteArray &profileSecret) {
++	SecretChats::WipeAndClear(_key);
++	if (profileSecret.size() != kKeySize) {
+@@ -1118,34 +331,3 @@
+-	const auto original = ReadMasterBytes(main);
+-	if (original.isEmpty() || original != ReadMasterBytes(mirror)) {
+-		return false;
+-	}
+-	auto missing = false;
+-	const auto current = ReadMasterFile(main, missing);
+-	if (!current || current->generation != _generation
+-		|| !OpensFileSeal(*current, _key, element)) {
+-		return false;
+-	}
+-	const auto previous = _explicitProtection;
+-	const auto generation = _generation;
+-	_explicitProtection = true;
+-	if (!writeWrappers({ wrapper })) {
+-		_explicitProtection = previous;
+-		_generation = generation;
+-		return false;
+-	}
+-	_mode = mode;
+-	SecretChats::WipeAndClear(_osSecret);
+-	SecretChats::WipeAndClear(_passcodeSecret);
+-	(os ? _osSecret : _passcodeSecret) = *secret;
+-	return true;
+-}
+-
+-bool SecretChatMasterKey::addOsKeystoreWrapper() {
+-	if (_mode == SecretChatMasterMode::Locked || _key.isEmpty()) {
+-		return false;
+-	}
+-	for (const auto &wrapper : _wrappers) {
+-		if (wrapper.type == kWrapOsKeystore
+-			&& !_osSecret.isEmpty()
+-			&& opensWrapper(wrapper, _osSecret)) {
+-			return true;
++	if (!QFile::exists(main) && !QFile::exists(mirror)) {
++		if (_requireExisting) {
++			return false;
+@@ -1152,0 +335,2 @@
++		const auto system = _keystore && !_keystore->allowsLocalKey();
++		return create(profileSecret, system);
+@@ -1154,1 +338,2 @@
+-	if (_explicitProtection || !_osKeystore || !_keystore) {
++	const auto anchor = ReadMasterBytes(MasterAnchorName(_basePath));
++	if (anchor.size() != kKeySize) {
+@@ -1157,6 +342,6 @@
+-	const auto element = elementId();
+-	auto secret = _keystore->loadOrCreate(element, true);
+-	const auto wipeSecret = gsl::finally([&] {
+-		if (secret) {
+-			SecretChats::WipeAndClear(*secret);
+-		}
++	const auto element = SecretChatKeystoreElement(_basePath);
++	const auto first = ReadMasterBytes(main);
++	const auto second = ReadMasterBytes(mirror);
++	auto osSecret = QByteArray();
++	const auto wipe = gsl::finally([&] {
++		SecretChats::WipeAndClear(osSecret);
+@@ -1164,15 +349,5 @@
+-	if (!secret || secret->isEmpty()) {
+-		LOG(
+-			("SecretChats Error: could not create the OS "
+-				"keystore wrapper."));
+-		return false;
+-	}
+-	auto candidate = std::vector<Wrapper>();
+-	auto keptCurrent = false;
+-	for (auto &wrapper : _wrappers) {
+-		if (wrapper.type == kWrapPasscode
+-			&& !keptCurrent
+-			&& !_passcodeSecret.isEmpty()
+-			&& opensWrapper(wrapper, _passcodeSecret)) {
+-			candidate.push_back(wrapper);
+-			keptCurrent = true;
++	if (_keystore
++		&& (RecordType(first) == kSystem || RecordType(second) == kSystem)) {
++		auto loaded = _keystore->loadOrCreate(element);
++		if (loaded) {
++			osSecret = std::move(*loaded);
+@@ -1181,17 +356,7 @@
+-	candidate.push_back(sealWrapper(kWrapOsKeystore, *secret));
+-	if (candidate.size() > kMaxWrappers
+-		|| !writeWrappers(candidate)) {
+-		return false;
+-	}
+-	_osSecret = *secret;
+-	_wrappers = std::move(candidate);
+-	_mode = SecretChatMasterMode::OsKeystore;
+-	return true;
+-}
+-
+-bool SecretChatMasterKey::dropOsKeystoreWrapper() {
+-	if (_explicitProtection) {
+-		return false;
+-	}
+-	if (_mode == SecretChatMasterMode::Locked || _key.isEmpty()) {
+-		return false;
++	auto key = open(first, anchor, profileSecret, osSecret);
++	const auto wipeKey = gsl::finally([&] {
++		SecretChats::WipeAndClear(key);
++	});
++	const auto restore = key.isEmpty();
++	if (restore && first != second) {
++		key = open(second, anchor, profileSecret, osSecret);
+@@ -1199,4 +364,10 @@
+-	auto candidate = std::vector<Wrapper>();
+-	for (const auto &wrapper : _wrappers) {
+-		if (wrapper.type != kWrapOsKeystore) {
+-			candidate.push_back(wrapper);
++	if (key.isEmpty()) {
++		if (!_requireExisting
++			&& !QFile::exists(main)
++			&& RecordType(second) == kSystem
++			&& osSecret.isEmpty()
++			&& _keystore
++			&& !_keystore->allowsLocalKey()
++			&& _keystore->confirmsAbsent(element)) {
++			return RemoveSecretChatMasterFiles(_basePath)
++				&& create(profileSecret, true);
+@@ -1204,2 +374,0 @@
+-	}
+-	if (candidate.empty() || !writeWrappers(candidate)) {
+@@ -1208,10 +377,2 @@
+-	SecretChats::WipeAndClear(_osSecret);
+-	_mode = SecretChatMasterMode::Passcode;
+-	return true;
+-}
+-
+-bool SecretChatMasterKey::dropPasscodeWrapper(
+-		const QByteArray &passcodeSecret) {
+-	if (_mode == SecretChatMasterMode::Locked
+-		|| _key.isEmpty()
+-		|| passcodeSecret.isEmpty()) {
++	const auto &valid = restore ? second : first;
++	if (first != second && !WriteMasterFile(restore ? main : mirror, valid)) {
+@@ -1220,21 +381,2 @@
+-	auto candidate = std::vector<Wrapper>();
+-	auto hasOs = false;
+-	for (const auto &wrapper : _wrappers) {
+-		if (wrapper.type == kWrapPasscode
+-			&& opensWrapper(wrapper, passcodeSecret)) {
+-			continue;
+-		}
+-		if (wrapper.type == kWrapOsKeystore) {
+-			hasOs = true;
+-		}
+-		candidate.push_back(wrapper);
+-	}
+-	if (candidate.size() == _wrappers.size()) {
+-		return true;
+-	} else if (candidate.empty()) {
+-		return false;
+-	} else if (_explicitProtection
+-		&& candidate.front().type != _wrappers.front().type) {
+-		return false;
+-	} else if (!writeWrappers(candidate)) {
+-		return false;
++	if (!RemoveCreationMarker(_basePath)) {
++		LOG(("SecretChats Warning: could not remove creation marker."));
+@@ -1242,2 +384,2 @@
+-	_wrappers = std::move(candidate);
+-	_mode = hasOs
++	_key = std::move(key);
++	_mode = (RecordType(valid) == kSystem)
+@@ -1245,1 +387,1 @@
+-		: SecretChatMasterMode::Passcode;
++		: SecretChatMasterMode::LocalKey;
+@@ -1249,88 +390,0 @@
+-std::vector<qint32> SecretChatMasterKey::WrapperTypes(
+-		const QString &basePath) {
+-	auto missing = false;
+-	const auto parsed = ReadMasterFile(
+-		MasterFileName(basePath, false),
+-		missing);
+-	if (!parsed) {
+-		return {};
+-	}
+-	auto result = std::vector<qint32>();
+-	result.reserve(parsed->wrappers.size());
+-	for (const auto &wrapper : parsed->wrappers) {
+-		result.push_back(wrapper.type);
+-	}
+-	return result;
+-}
+-
+-bool SecretChatMasterKey::FileHasPasscodeWrapper(const QString &basePath) {
+-	for (const auto mirror : { false, true }) {
+-		auto missing = false;
+-		const auto parsed = ReadMasterFile(
+-			MasterFileName(basePath, mirror),
+-			missing);
+-		if (!parsed) {
+-			if (!missing) {
+-				return true;
+-			}
+-			continue;
+-		}
+-		if (ranges::any_of(
+-				parsed->wrappers,
+-				[](const RawWrapper &wrapper) {
+-					return wrapper.type == kWrapPasscode;
+-				})) {
+-			return true;
+-		}
+-	}
+-	return false;
+-}
+-
+-bool SecretChatMasterKey::FileRequiresPasscode(
+-		const QString &basePath,
+-		std::unique_ptr<SecretChatKeystore> keystore) {
+-	auto missing = false;
+-	const auto parsed = ReadNewestMasterFile(basePath, missing);
+-	if (!parsed) {
+-		return !missing;
+-	}
+-	auto hasPasscode = false;
+-	auto osWrappers = std::vector<Wrapper>();
+-	for (const auto &raw : parsed->wrappers) {
+-		if (raw.type == kWrapPasscode) {
+-			hasPasscode = true;
+-		} else if (raw.type == kWrapOsKeystore) {
+-			osWrappers.push_back(
+-				Wrapper{
+-					.type = raw.type,
+-					.salt = raw.salt,
+-					.iv = raw.iv,
+-					.sealed = raw.sealed,
+-					.tag = raw.tag,
+-				});
+-		}
+-	}
+-	if (osWrappers.empty()) {
+-		return hasPasscode;
+-	} else if (!keystore) {
+-		return true;
+-	}
+-	auto osSecret = keystore->loadOrCreate(
+-		SecretChatKeystoreElement(basePath),
+-		false);
+-	if (!osSecret || osSecret->isEmpty()) {
+-		return true;
+-	}
+-	const auto probe = SecretChatMasterKey(
+-		basePath,
+-		std::move(keystore),
+-		true);
+-	const auto opens = ranges::any_of(
+-		osWrappers,
+-		[&](const Wrapper &wrapper) {
+-			return probe.opensWrapper(wrapper, *osSecret);
+-		});
+-	SecretChats::WipeAndClear(*osSecret);
+-	return !opens;
+-}
+-
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h
+@@ -13,2 +12,0 @@
+-#include <vector>
+-
+@@ -46,1 +43,0 @@
+-	Passcode,
+@@ -52,5 +48,0 @@
+-	enum class PasscodeFallback {
+-		Deny,
+-		Allow,
+-	};
+-
+@@ -60,1 +51,0 @@
+-		bool osKeystore,
+@@ -67,7 +58,1 @@
+-	[[nodiscard]] bool loadOrCreate(
+-		const QByteArray &passcodeSecret = QByteArray(),
+-		bool allowUnwritten = true,
+-		bool dropPasscodeWrappers = false,
+-		const QByteArray &localSecret = {},
+-		PasscodeFallback fallback = PasscodeFallback::Deny);
+-
++	[[nodiscard]] bool loadOrCreate(const QByteArray &profileSecret);
+@@ -75,22 +59,0 @@
+-
+-	[[nodiscard]] bool addPasscodeWrapper(
+-		const QByteArray &passcodeSecret,
+-		bool &added);
+-
+-	[[nodiscard]] bool addOsKeystoreWrapper();
+-	[[nodiscard]] bool chooseProtection(SecretChatMasterMode mode, const
+-		QByteArray &passcode);
+-	[[nodiscard]] static std::optional<SecretChatMasterMode>
+-		SelectedProtection(const QString &basePath);
+-	[[nodiscard]] bool dropOsKeystoreWrapper();
+-	[[nodiscard]] bool dropPasscodeWrapper(
+-		const QByteArray &passcodeSecret);
+-
+-	[[nodiscard]] static std::vector<qint32> WrapperTypes(
+-		const QString &basePath);
+-	[[nodiscard]] static bool FileHasPasscodeWrapper(
+-		const QString &basePath);
+-	[[nodiscard]] static bool FileRequiresPasscode(
+-		const QString &basePath,
+-		std::unique_ptr<SecretChatKeystore> keystore);
+-
+@@ -100,32 +63,6 @@
+-	struct Wrapper final {
+-		qint32 type = 0;
+-		QByteArray salt;
+-		QByteArray iv;
+-		QByteArray sealed;
+-		QByteArray tag;
+-
+-		friend bool operator==(
+-			const Wrapper &,
+-			const Wrapper &) = default;
+-	};
+-
+-	[[nodiscard]] QByteArray wrapKey(
+-		qint32 type,
+-		const QByteArray &secret,
+-		const QByteArray &salt) const;
+-	[[nodiscard]] QByteArray macKey(
+-		qint32 type,
+-		const QByteArray &secret,
+-		const QByteArray &salt) const;
+-	[[nodiscard]] QByteArray wrapperMacData(
+-		const Wrapper &wrapper) const;
+-	[[nodiscard]] Wrapper sealWrapper(
+-		qint32 type,
+-		const QByteArray &secret) const;
+-	[[nodiscard]] bool opensWrapper(
+-		const Wrapper &wrapper,
+-		const QByteArray &secret) const;
+-	[[nodiscard]] QByteArray elementId() const;
+-	[[nodiscard]] bool writeWrappers(
+-		const std::vector<Wrapper> &wrappers);
+-	void wipeSecrets();
++	[[nodiscard]] bool create(const QByteArray &profileSecret, bool system);
++	[[nodiscard]] QByteArray open(
++		const QByteArray &record,
++		const QByteArray &anchor,
++		const QByteArray &profileSecret,
++		const QByteArray &osSecret) const;
+@@ -135,2 +71,0 @@
+-	bool _explicitProtection = false;
+-	bool _osKeystore = false;
+@@ -139,1 +73,0 @@
+-	qint32 _generation = 0;
+@@ -141,3 +74,0 @@
+-	QByteArray _osSecret;
+-	QByteArray _passcodeSecret;
+-	std::vector<Wrapper> _wrappers;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -3599,17 +3599,7 @@
+-bool Account::loadSecretChatMaster(
+-		details::SecretChatMasterKey &master,
+-		const QByteArray &passcode,
+-		bool allowUnwritten,
+-		bool dropPasscode,
+-		bool useProfile) const {
+-	using Fallback = details::SecretChatMasterKey::PasscodeFallback;
+-	const auto fallback = _owner->domainLocal().appLockEnabled()
+-		? Fallback::Allow
+-		: Fallback::Deny;
+-	if (!_localKey || !useProfile) {
+-		return master.loadOrCreate(
+-			passcode,
+-			allowUnwritten,
+-			dropPasscode,
+-			{},
+-			fallback);
++bool Account::ensureSecretChatMaster() {
++	if (_secretChatMasterTried || !_localKey) {
++		return _secretChatMaster != nullptr;
++	}
++	_secretChatMasterTried = true;
++	if (!discardOrphanSecretChatWitness()) {
++		return false;
+@@ -3629,79 +3619,1 @@
+-	return master.loadOrCreate(
+-		passcode,
+-		allowUnwritten,
+-		dropPasscode,
+-		secret,
+-		fallback);
+-}
+-
+-bool Account::ensureSecretChatMaster(bool useSystemKeystore) {
+-	if (!_secretChatMasterTried) {
+-		_secretChatMasterTried = true;
+-		if (!discardOrphanSecretChatWitness()) {
+-			return false;
+-		}
+-		auto master = std::make_unique<details::SecretChatMasterKey>(
+-			_basePath,
+-			CreateAccountKeystore(_basePath),
+-			useSystemKeystore,
+-			hasSecretChatDatabase());
+-		const auto passcodeSecret = _owner->domainLocal()
+-			.secretChatsPasscodeSecret();
+-		if (loadSecretChatMaster(
+-				*master,
+-				passcodeSecret,
+-				!QFile::exists(_basePath + u"secret-chats.db"_q),
+-				passcodeSecret.isEmpty()
+-					&& !_owner->domainLocal().hasPasscode(),
+-				useSystemKeystore)) {
+-			_secretChatMaster = std::move(master);
+-		} else {
+-			LOG(("SecretChats Error: master key locked, secret "
+-				"chats are "
+-				"locked until the keystore or the passcode "
+-				"returns."));
+-		}
+-	}
+-	return _secretChatMaster != nullptr;
+-}
+-
+-bool Account::supportsSecretChatSystemProtection() const {
+-	const auto store = CreateAccountKeystore(_basePath);
+-	return store && !store->allowsLocalKey();
+-}
+-
+-Account::SecretChatsProtection Account::secretChatsProtection() {
+-	if (_secretChatsIndexUnreadable || !ensureSecretChatMaster()) {
+-		return SecretChatsProtection::Locked;
+-	}
+-	switch (_secretChatMaster->mode()) {
+-	case details::SecretChatMasterMode::OsKeystore:
+-		return SecretChatsProtection::OsKeystore;
+-	case details::SecretChatMasterMode::Passcode:
+-		return SecretChatsProtection::Passcode;
+-	case details::SecretChatMasterMode::LocalKey:
+-		return SecretChatsProtection::LocalKey;
+-	case details::SecretChatMasterMode::Locked:
+-		return SecretChatsProtection::Locked;
+-	}
+-	Unexpected("Unknown secret chat master mode.");
+-}
+-
+-bool Account::secretChatsAddPasscodeWrapper(
+-		const QByteArray &currentSecret,
+-		const QByteArray &newSecret,
+-		bool &added) {
+-	added = false;
+-	if (!QFile::exists(_basePath + u"scmk"_q)) {
+-		return true;
+-	}
+-	if (_secretChatMaster && currentSecret.isEmpty()) {
+-		if (!_secretChatMaster->addPasscodeWrapper(newSecret, added)) {
+-			LOG(("SecretChats Error: could not add the passcode "
+-				"wrapper "
+-				"to the live master key."));
+-			return false;
+-		}
+-		return true;
+-	}
+-	auto master = details::SecretChatMasterKey(
++	auto master = std::make_unique<details::SecretChatMasterKey>(
+@@ -3710,1 +3621,0 @@
+-		true,
+@@ -3712,16 +3623,2 @@
+-	if (!loadSecretChatMaster(master, currentSecret)
+-		&& !master.loadOrCreate(newSecret, false)) {
+-		if (secretChatsRequiresPasscode()) {
+-			LOG(("SecretChats Error: could not open the "
+-				"passcode-only "
+-				"master key to add a passcode wrapper."));
+-			return false;
+-		}
+-		LOG(("SecretChats Warning: skipping an unreachable master "
+-			"key "
+-			"while adding a passcode wrapper."));
+-		return true;
+-	}
+-	if (!master.addPasscodeWrapper(newSecret, added)) {
+-		LOG(("SecretChats Error: could not add the passcode "
+-			"wrapper."));
++	if (!master->loadOrCreate(secret)) {
++		LOG(("SecretChats Error: could not open the master key."));
+@@ -3730,1 +3627,1 @@
+-	retrySecretChatMaster();
++	_secretChatMaster = std::move(master);
+@@ -3734,130 +3631,4 @@
+-bool Account::secretChatsRefreshWrappers(
+-		const QByteArray &passcodeSecret,
+-		bool &droppedPasscodeWrapper) {
+-	droppedPasscodeWrapper = false;
+-	if (!QFile::exists(_basePath + u"scmk"_q)) {
+-		return true;
+-	}
+-	droppedPasscodeWrapper = passcodeSecret.isEmpty()
+-		&& details::SecretChatMasterKey::FileHasPasscodeWrapper(_basePath);
+-	auto master = details::SecretChatMasterKey(
+-		_basePath,
+-		CreateAccountKeystore(_basePath),
+-		true,
+-		hasSecretChatDatabase());
+-	if (!loadSecretChatMaster(master, passcodeSecret, false, true)) {
+-		LOG(("SecretChats Error: could not refresh the master key "
+-			"wrappers."));
+-		return false;
+-	}
+-	retrySecretChatMaster();
+-	return true;
+-}
+-
+-bool Account::secretChatsAddOsKeystoreWrapper(
+-		const QByteArray &currentSecret,
+-		bool &added) {
+-	if (!QFile::exists(_basePath + u"scmk"_q)
+-		&& !QFile::exists(_basePath + u"scmkb"_q)) {
+-		return true;
+-	} else if (!details::SecretChatMasterKey::FileHasPasscodeWrapper(
+-			_basePath)) {
+-		return true;
+-	}
+-	auto master = details::SecretChatMasterKey(
+-		_basePath,
+-		CreateAccountKeystore(_basePath),
+-		true,
+-		hasSecretChatDatabase());
+-	if (!loadSecretChatMaster(master, currentSecret)) {
+-		LOG(("SecretChats Error: could not open the master key to "
+-			"add an "
+-			"OS keystore wrapper."));
+-		return false;
+-	}
+-	const auto already = (master.mode()
+-		== details::SecretChatMasterMode::OsKeystore);
+-	if (!master.addOsKeystoreWrapper()) {
+-		LOG(("SecretChats Error: could not add the OS keystore "
+-			"wrapper."));
+-		return false;
+-	}
+-	added = !already;
+-	retrySecretChatMaster();
+-	return true;
+-}
+-
+-bool Account::secretChatsDropOsKeystoreWrapper(
+-		const QByteArray &currentSecret) {
+-	if (!QFile::exists(_basePath + u"scmk"_q)) {
+-		return true;
+-	}
+-	auto master = details::SecretChatMasterKey(
+-		_basePath,
+-		CreateAccountKeystore(_basePath),
+-		true,
+-		hasSecretChatDatabase());
+-	if (!loadSecretChatMaster(master, currentSecret)) {
+-		LOG(("SecretChats Error: could not open the master key to "
+-			"drop the "
+-			"OS keystore wrapper."));
+-		return false;
+-	} else if (!master.dropOsKeystoreWrapper()) {
+-		LOG(("SecretChats Error: could not drop the OS keystore "
+-			"wrapper."));
+-		return false;
+-	}
+-	retrySecretChatMaster();
+-	return true;
+-}
+-
+-bool Account::secretChatsDropPasscodeWrapper(
+-		const QByteArray &currentSecret,
+-		const QByteArray &passcodeSecret) {
+-	if (!QFile::exists(_basePath + u"scmk"_q)) {
+-		return true;
+-	}
+-	auto master = details::SecretChatMasterKey(
+-		_basePath,
+-		CreateAccountKeystore(_basePath),
+-		true,
+-		hasSecretChatDatabase());
+-	if (!loadSecretChatMaster(master, currentSecret)
+-		&& !master.loadOrCreate(passcodeSecret, false)) {
+-		LOG(("SecretChats Error: could not open the master key to "
+-			"drop the "
+-			"passcode wrapper."));
+-		return false;
+-	} else if (!master.dropPasscodeWrapper(passcodeSecret)) {
+-		LOG(("SecretChats Error: could not drop the passcode "
+-			"wrapper."));
+-		return false;
+-	}
+-	retrySecretChatMaster();
+-	return true;
+-}
+-
+-std::optional<details::SecretChatMasterMode>
+-	Account::selectedSecretChatsProtection() const {
+-	return details::SecretChatMasterKey::SelectedProtection(_basePath);
+-}
+-
+-bool Account::chooseSecretChatsProtection(details::SecretChatMasterMode mode)
+-	{
+-	const auto existing = hasSecretChatDatabase()
+-		|| QFile::exists(_basePath + u"scmk"_q)
+-		|| QFile::exists(_basePath + u"scmkb"_q);
+-	if (!ensureSecretChatMaster(
+-			existing || mode != details::SecretChatMasterMode::Passcode)) {
+-		return false;
+-	}
+-	return (selectedSecretChatsProtection() == mode &&
+-		_secretChatMaster->mode() == mode)
+-		|| _secretChatMaster->chooseProtection(mode, _owner->domainLocal(
+-			).secretChatsPasscodeSecret());
+-}
+-
+-bool Account::secretChatsRequiresPasscode() const {
+-	return details::SecretChatMasterKey::FileRequiresPasscode(
+-		_basePath,
+-		CreateAccountKeystore(_basePath));
++Account::SecretChatsProtection Account::secretChatsProtection() {
++	return (!_secretChatsIndexUnreadable && ensureSecretChatMaster())
++		? _secretChatMaster->mode()
++		: SecretChatsProtection::Locked;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -291,1 +291,4 @@
+-	[[nodiscard]] auto deferredSecretMessages(SecretChatId id, int limit)
++	[[nodiscard]] auto deferredSecretMessages(
++		SecretChatId id,
++		int limit,
++		qint64 afterId = 0)
+@@ -302,7 +305,1 @@
+-	enum class SecretChatsProtection {
+-		NotReady,
+-		OsKeystore,
+-		Passcode,
+-		Locked,
+-		LocalKey,
+-	};
++	using SecretChatsProtection = details::SecretChatMasterMode;
+@@ -310,22 +306,0 @@
+-	[[nodiscard]] bool supportsSecretChatSystemProtection() const;
+-
+-	[[nodiscard]] bool secretChatsAddPasscodeWrapper(
+-		const QByteArray &currentSecret,
+-		const QByteArray &newSecret,
+-		bool &added);
+-	[[nodiscard]] bool secretChatsRefreshWrappers(
+-		const QByteArray &passcodeSecret,
+-		bool &droppedPasscodeWrapper);
+-	[[nodiscard]] bool secretChatsAddOsKeystoreWrapper(
+-		const QByteArray &currentSecret,
+-		bool &added);
+-	[[nodiscard]] bool secretChatsDropOsKeystoreWrapper(
+-		const QByteArray &currentSecret);
+-	[[nodiscard]] bool secretChatsDropPasscodeWrapper(
+-		const QByteArray &currentSecret,
+-		const QByteArray &passcodeSecret);
+-	[[nodiscard]] bool secretChatsRequiresPasscode() const;
+-	[[nodiscard]] std::optional<details::SecretChatMasterMode>
+-		selectedSecretChatsProtection() const;
+-	[[nodiscard]] bool chooseSecretChatsProtection(
+-		details::SecretChatMasterMode mode);
+@@ -637,7 +612,1 @@
+-	[[nodiscard]] bool loadSecretChatMaster(
+-		details::SecretChatMasterKey &master,
+-		const QByteArray &passcode,
+-		bool allowUnwritten = false,
+-		bool dropPasscode = false,
+-		bool useProfile = true) const;
+-	bool ensureSecretChatMaster(bool useSystemKeystore = true);
++	bool ensureSecretChatMaster();
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp
+@@ -216,1 +216,4 @@
+-auto Account::deferredSecretMessages(SecretChatId id, int limit)
++auto Account::deferredSecretMessages(
++		SecretChatId id,
++		int limit,
++		qint64 afterId)
+@@ -219,1 +222,1 @@
+-	return db ? db->deferredInbound(id.bare, limit) : std::nullopt;
++	return db ? db->deferredInbound(id.bare, limit, afterId) : std::nullopt;
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -138,16 +137,0 @@
+-[[nodiscard]] QByteArray SecretChatsSecretFromPasscodeKey(
+-		const MTP::AuthKeyPtr &wrapKey) {
+-	if (!wrapKey) {
+-		return {};
+-	}
+-	constexpr auto kInfo = "tprivate scmk passcode v1";
+-	const auto mac = openssl::HmacSha256(
+-		wrapKey->data(),
+-		bytes::const_span(
+-			reinterpret_cast<const bytes::type*>(kInfo),
+-			sizeof(kInfo) - 1));
+-	return QByteArray(
+-		reinterpret_cast<const char*>(mac.data()),
+-		mac.size());
+-}
+-
+@@ -410,11 +394,1 @@
+-Domain::~Domain() {
+-	if (!_secretChatsPasscodeSecret.isEmpty()) {
+-		OPENSSL_cleanse(
+-			_secretChatsPasscodeSecret.data(),
+-			_secretChatsPasscodeSecret.size());
+-	}
+-}
+-
+-QByteArray Domain::secretChatsPasscodeSecret() const {
+-	return _secretChatsPasscodeSecret;
+-}
++Domain::~Domain() = default;
+@@ -569,1 +542,0 @@
+-		setSecretChatsPasscodeSecret({});
+@@ -576,2 +548,0 @@
+-		setSecretChatsPasscodeSecret(
+-			SecretChatsSecretFromPasscodeKey(wrapKey));
+@@ -717,1 +687,0 @@
+-		setSecretChatsPasscodeSecret({});
+@@ -724,5 +693,0 @@
+-	} else if (derived.empty()) {
+-		setSecretChatsPasscodeSecret({});
+-	} else {
+-		setSecretChatsPasscodeSecret(
+-			SecretChatsSecretFromPasscodeKey(wrapKey));
+@@ -765,25 +729,0 @@
+-	if (hasPasscode() && !appLockEnabled()) {
+-		info.stream.startTransaction();
+-		for (auto i = 0; i != count; ++i) {
+-			auto index = qint32();
+-			info.stream >> index;
+-			if (index < 0 || index >= Main::Domain::kPremiumMaxAccounts) {
+-				continue;
+-			}
+-			const auto account = Main::Account(_owner, _dataName, index);
+-			if (account.local().selectedSecretChatsProtection()
+-					!= details::SecretChatMasterMode::Passcode) {
+-				continue;
+-			}
+-			if (derived.empty()) {
+-				withdraw();
+-				return StartModernResult::IncorrectPasscode;
+-			}
+-			dropOpenWrap(*_keyData);
+-			_keyDataDirty = true;
+-			break;
+-		}
+-		info.stream.rollbackTransaction();
+-		info.stream.resetStatus();
+-	}
+-
+@@ -1038,1 +977,0 @@
+-	setSecretChatsPasscodeSecret({});
+@@ -1125,1 +1063,0 @@
+-	setSecretChatsPasscodeSecret(SecretChatsSecretFromPasscodeKey(key));
+@@ -1195,7 +1132,0 @@
+-	if (hasSecretChatPasscodeDependency()) {
+-		return SetPasscodeResult::Failed;
+-	}
+-	auto added = std::vector<not_null<Account*>>();
+-	if (!secretChatsAddOsKeystoreWrappers(added)) {
+-		return SetPasscodeResult::Failed;
+-	}
+@@ -1208,7 +1138,0 @@
+-	auto refreshed = added;
+-	refreshed.clear();
+-	if (!secretChatsRefreshWrappers(QByteArray(), refreshed)) {
+-		secretChatsDropOsKeystoreWrappers(added);
+-		retrySecretChatMasters();
+-		return SetPasscodeResult::Failed;
+-	}
+@@ -1216,5 +1139,0 @@
+-		LOG(("SecretChats Error: could not commit the passcode "
+-			"removal after dropping the passcode wrappers."));
+-		secretChatsRestorePasscodeWrappers(refreshed);
+-		secretChatsDropOsKeystoreWrappers(added);
+-		retrySecretChatMasters();
+@@ -1225,2 +1143,0 @@
+-	setSecretChatsPasscodeSecret({});
+-	retrySecretChatMasters();
+@@ -1242,10 +1158,0 @@
+-	auto secretChatsSecret = SecretChatsSecretFromPasscodeKey(wrapKey);
+-	const auto wipeSecretChatsSecret = gsl::finally([&] {
+-		SecretChats::WipeAndClear(secretChatsSecret);
+-	});
+-	auto passcodeAdded = std::vector<not_null<Account*>>();
+-	if (!secretChatsAddPasscodeWrapper(secretChatsSecret, passcodeAdded)) {
+-		LOG(("App Error: could not rewrap the secret chat master "
+-			"key."));
+-		return SetPasscodeResult::Failed;
+-	}
+@@ -1253,1 +1159,0 @@
+-		secretChatsDropPasscodeWrappers(passcodeAdded, secretChatsSecret);
+@@ -1261,1 +1166,0 @@
+-		secretChatsDropPasscodeWrappers(passcodeAdded, secretChatsSecret);
+@@ -1274,1 +1178,0 @@
+-		secretChatsDropPasscodeWrappers(passcodeAdded, secretChatsSecret);
+@@ -1280,9 +1183,0 @@
+-	setSecretChatsPasscodeSecret(std::move(secretChatsSecret));
+-	auto added = std::vector<not_null<Account*>>();
+-	if (!secretChatsRefreshWrappers(_secretChatsPasscodeSecret, added)) {
+-		LOG(("SecretChats Warning: could not drop the previous "
+-			"passcode "
+-			"wrapper, the next open will retry."));
+-	}
+-	retrySecretChatMasters();
+-
+@@ -1329,3 +1223,0 @@
+-	if (!enabled && hasSecretChatPasscodeDependency()) {
+-		return SetPasscodeResult::Failed;
+-	}
+@@ -1339,2 +1230,0 @@
+-	auto osAdded = std::vector<not_null<Account*>>();
+-	auto passcodeAdded = std::vector<not_null<Account*>>();
+@@ -1343,12 +1232,0 @@
+-		if (!_secretChatsPasscodeSecret.isEmpty()
+-			&& !secretChatsAddPasscodeWrapper(
+-				_secretChatsPasscodeSecret,
+-				passcodeAdded)) {
+-			LOG(
+-				("SecretChats Error: refusing to turn the "
+-					"app lock on "
+-				"because the secret chat master key could "
+-				"not be "
+-				"rewrapped."));
+-			return SetPasscodeResult::Failed;
+-		}
+@@ -1357,3 +1234,0 @@
+-		if (!secretChatsAddOsKeystoreWrappers(osAdded)) {
+-			return SetPasscodeResult::Failed;
+-		}
+@@ -1363,4 +1237,0 @@
+-		secretChatsDropOsKeystoreWrappers(osAdded);
+-		secretChatsDropPasscodeWrappers(
+-			passcodeAdded,
+-			_secretChatsPasscodeSecret);
+@@ -1389,3 +1259,0 @@
+-	if (secretChatsMayUsePasscode()) {
+-		return;
+-	}
+@@ -1402,4 +1269,0 @@
+-	auto added = std::vector<not_null<Account*>>();
+-	if (!secretChatsRefreshWrappers(QByteArray(), added)) {
+-		return;
+-	}
+@@ -1407,1 +1270,0 @@
+-		secretChatsRestorePasscodeWrappers(added);
+@@ -1412,1 +1274,0 @@
+-	setSecretChatsPasscodeSecret({});
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.h b/Telegram/SourceFiles/storage/storage_domain.h
+@@ -23,2 +22,0 @@
+-class Account;
+-
+@@ -140,2 +137,0 @@
+-	[[nodiscard]] QByteArray secretChatsPasscodeSecret() const;
+-
+@@ -178,11 +173,0 @@
+-	[[nodiscard]] bool hasSecretChatPasscodeDependency() const;
+-	[[nodiscard]] bool secretChatsMayUsePasscode() const;
+-	[[nodiscard]] rpl::producer<> secretChatProtectionChanges() const {
+-		return _secretChatProtectionChanges.events();
+-	}
+-	[[nodiscard]] bool moveSecretChatsToSystem(PasscodeVerification
+-		verification);
+-	[[nodiscard]] bool chooseSecretChatProtection(
+-		not_null<Account*> account,
+-		bool usePasscode,
+-		PasscodeVerification verification);
+@@ -247,18 +231,0 @@
+-	[[nodiscard]] bool secretChatsAddPasscodeWrapper(
+-		const QByteArray &newSecret,
+-		std::vector<not_null<Account*>> &passcodeAdded);
+-	[[nodiscard]] bool secretChatsRefreshWrappers(
+-		const QByteArray &secret,
+-		std::vector<not_null<Account*>> &added);
+-	[[nodiscard]] bool secretChatsAddOsKeystoreWrappers(
+-		std::vector<not_null<Account*>> &added);
+-	void secretChatsDropOsKeystoreWrappers(
+-		const std::vector<not_null<Account*>> &added);
+-	void secretChatsDropPasscodeWrappers(
+-		const std::vector<not_null<Account*>> &passcodeAdded,
+-		const QByteArray &passcodeSecret);
+-	void secretChatsRestorePasscodeWrappers(
+-		std::vector<not_null<Account*>> &added);
+-	void retrySecretChatMasters();
+-	void setSecretChatsPasscodeSecret(QByteArray secret);
+-
+@@ -273,2 +239,0 @@
+-	QByteArray _secretChatsPasscodeSecret;
+-	rpl::event_stream<> _secretChatProtectionChanges;
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp
+@@ -12,1 +11,0 @@
+-#include "secret_chats/secret_chats_encryption.h"
+@@ -22,0 +22,7 @@
++bool SecretChatFolderSafe(const QString &path) {
++	const auto folder = QFileInfo(QDir(path).absolutePath());
++	return folder.exists()
++		&& folder.isDir()
++		&& !folder.isSymLink();
++}
++
+@@ -29,6 +34,0 @@
+-		const auto accountFolderSafe = [&]() {
+-			const auto folder = QFileInfo(QDir(path).absolutePath());
+-			return folder.exists()
+-				&& folder.isDir()
+-				&& !folder.isSymLink();
+-		};
+@@ -47,1 +47,1 @@
+-		if (!accountFolderSafe()
++		if (!SecretChatFolderSafe(path)
+@@ -51,1 +51,1 @@
+-		if (!accountFolderSafe()) {
++		if (!SecretChatFolderSafe(path)) {
+@@ -70,1 +70,1 @@
+-				|| !accountFolderSafe()) {
++				|| !SecretChatFolderSafe(path)) {
+@@ -80,1 +80,1 @@
+-				if (childInfo.isSymLink() || !accountFolderSafe()) {
++				if (childInfo.isSymLink() || !SecretChatFolderSafe(path)) {
+@@ -90,1 +90,1 @@
+-			return accountFolderSafe() && QDir().rmdir(directory);
++			return SecretChatFolderSafe(path) && QDir().rmdir(directory);
+@@ -94,1 +94,1 @@
+-			if (entryInfo.isSymLink() || !accountFolderSafe()) {
++			if (entryInfo.isSymLink() || !SecretChatFolderSafe(path)) {
+@@ -105,1 +105,1 @@
+-		if (!accountFolderSafe()
++		if (!SecretChatFolderSafe(path)
+@@ -109,1 +109,1 @@
+-		if (!accountFolderSafe()) {
++		if (!SecretChatFolderSafe(path)) {
+@@ -119,229 +118,0 @@
+-bool Domain::secretChatsMayUsePasscode() const {
+-	for (const auto &entry : _owner->accounts()) {
+-		const auto &local = entry.account->local();
+-		if (details::SecretChatMasterKey::FileHasPasscodeWrapper(
+-			local.basePath())) {
+-			return true;
+-		}
+-	}
+-	return false;
+-}
+-
+-bool Domain::hasSecretChatPasscodeDependency() const {
+-	for (const auto &entry : _owner->accounts()) {
+-		const auto &local = entry.account->local();
+-		if (local.selectedSecretChatsProtection() ==
+-			details::SecretChatMasterMode::Passcode) {
+-			return true;
+-		}
+-	}
+-	return false;
+-}
+-
+-bool Domain::moveSecretChatsToSystem(PasscodeVerification verification) {
+-	const auto verified = accepts(verification);
+-	_verificationNonce = 0;
+-	if (!verified || _secretChatsPasscodeSecret.isEmpty()) {
+-		return false;
+-	}
+-	auto changed = std::vector<not_null<Account*>>();
+-	for (const auto &entry : _owner->accounts()) {
+-		auto &account = entry.account->local();
+-		if (account.selectedSecretChatsProtection() !=
+-			details::SecretChatMasterMode::Passcode) {
+-			continue;
+-		}
+-		account.retrySecretChatMaster();
+-		if (!account.chooseSecretChatsProtection(
+-			details::SecretChatMasterMode::OsKeystore)) {
+-			auto restoreFailed = false;
+-			for (const auto previous : changed) {
+-				if (!previous->chooseSecretChatsProtection(
+-					details::SecretChatMasterMode::Passcode)) {
+-					restoreFailed = true;
+-					LOG((
+-						"SecretChats Error: could not restore the previous "
+-						"protection method."));
+-				}
+-			}
+-			if (restoreFailed) {
+-				_secretChatProtectionChanges.fire({});
+-			}
+-			return false;
+-		}
+-		changed.push_back(&account);
+-	}
+-	_secretChatProtectionChanges.fire({});
+-	return true;
+-}
+-
+-bool Domain::chooseSecretChatProtection(
+-		not_null<Account*> account,
+-		bool usePasscode,
+-		PasscodeVerification verification) {
+-	const auto verified = accepts(verification);
+-	_verificationNonce = 0;
+-	if ((hasPasscode() && !verified) || (usePasscode && !hasPasscode())) {
+-		return false;
+-	}
+-	if (usePasscode
+-		&& !appLockEnabled()
+-		&& setAppLockEnabled(true, {}) != SetPasscodeResult::Success) {
+-		return false;
+-	}
+-	account->retrySecretChatMaster();
+-	using Mode = details::SecretChatMasterMode;
+-	const auto mode = usePasscode
+-		? Mode::Passcode
+-		: account->supportsSecretChatSystemProtection()
+-		? Mode::OsKeystore
+-		: Mode::LocalKey;
+-	if (!account->chooseSecretChatsProtection(mode)) {
+-		return false;
+-	}
+-	_secretChatProtectionChanges.fire({});
+-	return true;
+-}
+-
+-bool Domain::secretChatsAddPasscodeWrapper(
+-		const QByteArray &newSecret,
+-		std::vector<not_null<Account*>> &passcodeAdded) {
+-	if (newSecret.isEmpty()) {
+-		return false;
+-	}
+-	for (const auto &entry : _owner->accounts()) {
+-		auto &local = entry.account->local();
+-		auto addedWrapper = false;
+-		if (!local.secretChatsAddPasscodeWrapper(
+-				_secretChatsPasscodeSecret,
+-				newSecret,
+-				addedWrapper)) {
+-			secretChatsDropPasscodeWrappers(passcodeAdded, newSecret);
+-			return false;
+-		} else if (addedWrapper) {
+-			passcodeAdded.push_back(&local);
+-		}
+-	}
+-	return true;
+-}
+-
+-bool Domain::secretChatsRefreshWrappers(
+-		const QByteArray &secret,
+-		std::vector<not_null<Account*>> &added) {
+-	auto &refreshed = added;
+-	refreshed.clear();
+-	for (const auto &entry : _owner->accounts()) {
+-		auto &local = entry.account->local();
+-		auto droppedPasscodeWrapper = false;
+-		if (!local.secretChatsRefreshWrappers(
+-				secret,
+-				droppedPasscodeWrapper)) {
+-			if (secret.isEmpty()) {
+-				secretChatsRestorePasscodeWrappers(refreshed);
+-			}
+-			return false;
+-		}
+-		if (droppedPasscodeWrapper) {
+-			refreshed.push_back(&local);
+-		}
+-	}
+-	return true;
+-}
+-
+-void Domain::secretChatsRestorePasscodeWrappers(
+-		std::vector<not_null<Account*>> &added) {
+-	auto &refreshed = added;
+-	for (const auto &account : refreshed) {
+-		auto addedWrapper = false;
+-		if (!account->secretChatsAddPasscodeWrapper(
+-				QByteArray(),
+-				_secretChatsPasscodeSecret,
+-				addedWrapper)) {
+-			LOG(("SecretChats Error: could not restore a secret "
+-				"chat "
+-				"master key after the passcode change "
+-				"failed."));
+-		}
+-	}
+-}
+-
+-bool Domain::secretChatsAddOsKeystoreWrappers(
+-		std::vector<not_null<Account*>> &added) {
+-	for (const auto &entry : _owner->accounts()) {
+-		auto &local = entry.account->local();
+-		if (local.selectedSecretChatsProtection() ==
+-			details::SecretChatMasterMode::Passcode) {
+-			continue;
+-		}
+-		auto addedWrapper = false;
+-		if (!local.secretChatsAddOsKeystoreWrapper(
+-				_secretChatsPasscodeSecret,
+-				addedWrapper)) {
+-			local.secretChatsDropOsKeystoreWrapper(
+-				_secretChatsPasscodeSecret);
+-			secretChatsDropOsKeystoreWrappers(added);
+-			LOG(("SecretChats Error: refusing to make the secret "
+-				"chats "
+-				"openable without the passcode, because a "
+-				"master key could "
+-				"not take the OS keystore wrapper."));
+-			return false;
+-		} else if (addedWrapper) {
+-			added.push_back(&local);
+-		}
+-		if (local.secretChatsRequiresPasscode()) {
+-			secretChatsDropOsKeystoreWrappers(added);
+-			LOG(("SecretChats Error: refusing to make the secret "
+-				"chats "
+-				"openable without the passcode, because a "
+-				"master key still "
+-				"requires it."));
+-			return false;
+-		}
+-	}
+-	return true;
+-}
+-
+-void Domain::secretChatsDropOsKeystoreWrappers(
+-		const std::vector<not_null<Account*>> &added) {
+-	for (const auto &account : added) {
+-		if (!account->secretChatsDropOsKeystoreWrapper(
+-				_secretChatsPasscodeSecret)) {
+-			LOG(("SecretChats Error: could not restore a secret "
+-				"chat "
+-				"master key after the passcode change "
+-				"failed."));
+-		}
+-	}
+-}
+-
+-void Domain::secretChatsDropPasscodeWrappers(
+-		const std::vector<not_null<Account*>> &passcodeAdded,
+-		const QByteArray &passcodeSecret) {
+-	for (const auto &account : passcodeAdded) {
+-		if (!account->secretChatsDropPasscodeWrapper(
+-				_secretChatsPasscodeSecret,
+-				passcodeSecret)) {
+-			LOG(("SecretChats Error: could not restore a secret "
+-				"chat "
+-				"master key after the passcode change "
+-				"failed."));
+-		}
+-	}
+-}
+-
+-void RetrySecretChatMasters(not_null<Main::Domain*> owner) {
+-	for (const auto &entry : owner->accounts()) {
+-		entry.account->local().retrySecretChatMaster();
+-	}
+-}
+-
+-void Domain::retrySecretChatMasters() {
+-	RetrySecretChatMasters(_owner);
+-}
+-
+-void Domain::setSecretChatsPasscodeSecret(QByteArray secret) {
+-	SecretChats::WipeAndClear(_secretChatsPasscodeSecret);
+-	_secretChatsPasscodeSecret = std::move(secret);
+-}
+-
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.h b/Telegram/SourceFiles/storage/storage_domain_secret_chats.h
+@@ -3,3 +3,1 @@
+-namespace Main {
+-class Domain;
+-} // namespace Main
++#include <QtCore/QString>
+@@ -9,1 +7,1 @@
+-void RetrySecretChatMasters(not_null<Main::Domain*> owner);
++[[nodiscard]] bool SecretChatFolderSafe(const QString &path);
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_unlock.cpp b/Telegram/SourceFiles/wallet/wallet_unlock.cpp
+@@ -636,1 +635,0 @@
+-		|| local.secretChatsMayUsePasscode()
+

@@ -1,0 +1,489 @@
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+@@ -198,1 +198,1 @@
+-	_secretChats->start();
++	_secretChats->restore();
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_box.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_box.cpp
+@@ -18,0 +19,2 @@
++#include "styles/style_boxes.h"
++
+@@ -21,0 +24,26 @@
++void ConfirmReset(not_null<Window::SessionController*> controller) {
++	const auto weak = base::make_weak(controller);
++	controller->show(
++		Ui::MakeConfirmBox({
++			.text = tr::lng_secret_chats_reset_about(),
++			.confirmed = [weak](Fn<void()> close) {
++				close();
++				if (const auto strong = weak.get()) {
++					auto &session = strong->session();
++					if (session.local().resetIncompatibleSecretChats()
++						&& session.secretChats().retryLocked()) {
++						strong->showToast(
++							tr::lng_secret_chats_reset_done(tr::now));
++					} else {
++						strong->show(
++						Ui::MakeInformBox(
++								tr::lng_secret_chats_reset_failed()));
++					}
++				}
++			},
++			.confirmText = tr::lng_secret_chats_reset(),
++			.confirmStyle = &st::attentionBoxButton,
++			.title = tr::lng_secret_chats_reset_title(),
++		}));
++}
++
+@@ -27,3 +55,12 @@
+-	controller->showToast(unlocked
+-		? tr::lng_secret_chats_locked_unlocked(tr::now)
+-		: tr::lng_secret_chats_locked_still(tr::now));
++	if (unlocked) {
++		controller->showToast(tr::lng_secret_chats_locked_unlocked(tr::now));
++	} else if (local.secretChatDatabaseVersionUnsupported()) {
++		ShowLockedBox(controller);
++	} else {
++		controller->show(
++			Ui::MakeInformBox({
++				.text = tr::lng_secret_chats_locked_still(),
++				.confirmText = tr::lng_close(),
++				.title = tr::lng_secret_chats_locked_title(),
++			}));
++	}
+@@ -34,0 +72,18 @@
++	const auto &local = controller->session().local();
++	if (local.secretChatDatabaseVersionUnsupported()) {
++		const auto weak = base::make_weak(controller);
++		controller->show(
++			Ui::MakeConfirmBox({
++				.text = tr::lng_secret_chats_locked_version(),
++				.confirmed = [weak](Fn<void()> close) {
++					close();
++					if (const auto strong = weak.get()) {
++						ConfirmReset(strong);
++					}
++				},
++				.confirmText = tr::lng_secret_chats_reset(),
++				.cancelText = tr::lng_close(),
++				.title = tr::lng_secret_chats_locked_title(),
++			}));
++		return;
++	}
+@@ -37,1 +92,1 @@
+-		Ui::MakeInformBox({
++		Ui::MakeConfirmBox({
+@@ -45,0 +101,1 @@
++			.cancelText = tr::lng_close(),
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -116,0 +117,8 @@
++void Instance::restore() {
++	RemoveStaleSendFiles();
++	_session->api().authorizations().reload();
++	if (_session->local().hasSecretChatDatabase()) {
++		start();
++	}
++}
++
+@@ -122,1 +129,0 @@
+-	RemoveStaleSendFiles();
+@@ -127,1 +134,1 @@
+-		LOG(("SecretChats Error: master key locked, secret chats are "
++		LOG(("SecretChats Error: local storage unavailable, secret chats are "
+@@ -140,1 +147,6 @@
+-	_qts = local.secretChatsQts();
++	if (local.secretChatsQts() >= 0) {
++		_qts = local.secretChatsQts();
++	} else if (!local.writeSecretChatsQts(_qts)) {
++		_locked = true;
++		return;
++	}
+@@ -171,2 +182,0 @@
+-	_session->api().authorizations().reload();
+-
+@@ -184,1 +194,1 @@
+-	if (!_locked) {
++	if (!_locked && updatesAllowed()) {
+@@ -219,2 +229,2 @@
+-	if (_session->local().secretChatsProtection()
+-		== Storage::Account::SecretChatsProtection::Locked) {
++	start();
++	if (!updatesAllowed()) {
+@@ -680,3 +690,1 @@
+-	if (!_locked
+-		&& _session->local().secretChatsProtection()
+-			!= Storage::Account::SecretChatsProtection::Locked) {
++	if (!_started) {
+@@ -684,0 +693,8 @@
++	if (!_locked) {
++		if (_session->local().secretChatsProtection()
++			!= Storage::Account::SecretChatsProtection::Locked) {
++			return true;
++		}
++		_locked = true;
++		_lockStateChanges.fire({});
++	}
+@@ -687,1 +703,1 @@
+-		LOG(("SecretChats Error: master key locked, ignoring secret "
++		LOG(("SecretChats Error: local storage unavailable, ignoring secret "
+@@ -786,1 +802,1 @@
+-		&& _session->local().writeSecretChatsQts(qts)) {
++		&& (!_started || _session->local().writeSecretChatsQts(qts))) {
+@@ -797,0 +814,4 @@
++	if (!_started) {
++		_qts = -1;
++		return;
++	}
+@@ -1000,3 +1020,6 @@
+-	} else if (_session->api()
+-			   .authorizations()
+-			   .secretChatsDisabledHere()) {
++	}
++	start();
++	if (!updatesAllowed()) {
++		return;
++	}
++	if (_session->api().authorizations().secretChatsDisabledHere()) {
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp
+@@ -153,1 +153,3 @@
+-	BuildSecretChatsProtectionBanner(builder);
++	if (session->local().hasSecretChatDatabase()) {
++		BuildSecretChatsProtectionBanner(builder);
++	}
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp
+@@ -53,0 +54,2 @@
++	explicit KeychainKeystore(const QString &basePath);
++
+@@ -60,0 +63,4 @@
++
++private:
++	void updateMetadata(SecKeychainItemRef item, const QByteArray &element);
++	QByteArray _profilePath;
+@@ -62,0 +69,54 @@
++inline KeychainKeystore::KeychainKeystore(const QString &basePath)
++: _profilePath(basePath.toUtf8()) {
++}
++
++void SetKeychainText(
++		SecKeychainItemRef item,
++		SecKeychainAttrType tag,
++		QByteArray value) {
++	auto attribute = SecKeychainAttribute{ tag, 0, nullptr };
++	auto attributes = SecKeychainAttributeList{ 1, &attribute };
++	const auto status = SecKeychainItemCopyContent(
++		item,
++		nullptr,
++		&attributes,
++		nullptr,
++		nullptr);
++	if (status == errSecSuccess) {
++		const auto matches = (QByteArrayView(
++			static_cast<const char*>(attribute.data),
++			attribute.length) == value);
++		SecKeychainItemFreeContent(&attributes, nullptr);
++		if (matches) {
++			return;
++		}
++	} else if (status != errSecNoSuchAttr) {
++		return;
++	}
++	auto replacement = SecKeychainAttribute{
++		tag,
++		UInt32(value.size()),
++		value.data(),
++	};
++	auto changes = SecKeychainAttributeList{ 1, &replacement };
++	SecKeychainItemModifyAttributesAndData(item, &changes, 0, nullptr);
++}
++
++void KeychainKeystore::updateMetadata(
++		SecKeychainItemRef item,
++		const QByteArray &element) {
++#ifdef OS_MAC_STORE
++	const auto prefix = QByteArrayLiteral("Telegram Lite Secret Chats");
++#else
++	const auto prefix = QByteArrayLiteral("Telegram Desktop Secret Chats");
++#endif
++	SetKeychainText(
++		item,
++		kSecLabelItemAttr,
++		prefix + " - Profile " + element.mid(5).toUpper());
++	SetKeychainText(
++		item,
++		kSecCommentItemAttr,
++		"Profile folder: " + _profilePath);
++}
++
+@@ -67,1 +127,1 @@
+-	UInt32 length = 0;
++	auto length = UInt32(0);
+@@ -68,0 +129,1 @@
++	auto item = SecKeychainItemRef(nullptr);
+@@ -77,1 +138,1 @@
+-		nullptr);
++		&item);
+@@ -78,0 +140,2 @@
++		updateMetadata(item, element);
++		CFRelease(item);
+@@ -100,1 +163,1 @@
+-		nullptr);
++		&item);
+@@ -106,0 +170,2 @@
++	updateMetadata(item, element);
++	CFRelease(item);
+@@ -712,1 +777,1 @@
+-	return std::make_unique<KeychainKeystore>();
++	return std::make_unique<KeychainKeystore>(basePath);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -87,1 +87,1 @@
+-	if (parsed.version != kVersion || parsed.macData.isEmpty()) {
++	if (parsed.version == kLegacyVersion || parsed.macData.isEmpty()) {
+@@ -167,0 +168,1 @@
++		_explicitProtection = other._explicitProtection;
+@@ -295,0 +297,2 @@
++	const auto version = _explicitProtection ? kExplicitProtectionVersion :
++		kVersion;
+@@ -298,4 +301,1 @@
+-	out.append(
+-		reinterpret_cast<const char*>(
+-		&kVersion),
+-		sizeof(kVersion));
++	out.append(reinterpret_cast<const char*>(&version), sizeof(version));
+@@ -325,0 +326,2 @@
++		|| (_explicitProtection && ReadMasterBytes(MasterFileName(_basePath,
++			true)) != out)
+@@ -521,1 +523,1 @@
+-			if (state.version == kVersion
++			if (state.version != kLegacyVersion
+@@ -577,0 +580,4 @@
++		if (parsed && parsed->generation > mirror->generation
++			&& OpensFileSeal(*parsed, *mirrorKey, element)) {
++			return false;
++		}
+@@ -651,0 +658,1 @@
++	_explicitProtection = (parsed->version == kExplicitProtectionVersion);
+@@ -685,1 +692,2 @@
+-	if (!passcodeSecret.isEmpty()) {
++	if (!passcodeSecret.isEmpty() && (!_explicitProtection
++		|| parsed->wrappers.front().type == kWrapPasscode)) {
+@@ -731,1 +739,1 @@
+-	auto rewrite = (parsed->version != kVersion)
++	auto rewrite = (parsed->version == kLegacyVersion)
+@@ -776,0 +785,3 @@
++	if (_explicitProtection && _mode == SecretChatMasterMode::OsKeystore) {
++		return true;
++	}
+@@ -833,0 +845,82 @@
++std::optional<SecretChatMasterMode> SecretChatMasterKey::SelectedProtection(
++		const QString &basePath) {
++	auto missing = false;
++	const auto parsed = ReadNewestMasterFile(basePath, missing);
++	if (!parsed || parsed->version != kExplicitProtectionVersion) {
++		return std::nullopt;
++	}
++	return (parsed->wrappers.front().type == kWrapPasscode)
++		? SecretChatMasterMode::Passcode
++		: SecretChatMasterMode::OsKeystore;
++}
++
++bool SecretChatMasterKey::chooseProtection(
++		SecretChatMasterMode mode,
++		const QByteArray &passcode) {
++	if (_key.isEmpty() || mode == SecretChatMasterMode::Locked) {
++		return false;
++	}
++	const auto os = (mode == SecretChatMasterMode::OsKeystore);
++	const auto element = elementId();
++	auto secret = os
++		? (_keystore ? _keystore->loadOrCreate(element, true) : std::nullopt)
++		: std::make_optional(passcode);
++	const auto wipe = gsl::finally([&] {
++		if (secret) {
++			SecretChats::WipeAndClear(*secret);
++		}
++	});
++	if (!secret || secret->isEmpty()) {
++		return false;
++	}
++	const auto type = os ? kWrapOsKeystore : kWrapPasscode;
++	const auto wrapper = sealWrapper(type, *secret);
++	auto reopened = os ? _keystore->loadOrCreate(element, false) : secret;
++	if (!reopened || !opensWrapper(wrapper, *reopened)) {
++		if (reopened) {
++			SecretChats::WipeAndClear(*reopened);
++		}
++		return false;
++	}
++	auto derived = wrapKey(type, *reopened, wrapper.salt);
++	SecretChats::WipeAndClear(*reopened);
++	auto plain = wrapper.sealed;
++	auto ctr = CtrState(ConstSpan(derived), ConstSpan(wrapper.iv));
++	SecretChats::WipeAndClear(derived);
++	ctr.decrypt(bytes::make_detached_span(plain), 0);
++	const auto verified = EqualBytes(plain, _key);
++	SecretChats::WipeAndClear(plain);
++	if (!verified) {
++		return false;
++	}
++	const auto main = MasterFileName(_basePath, false);
++	const auto mirror = MasterFileName(_basePath, true);
++	const auto original = ReadMasterBytes(main);
++	if (original.isEmpty() || original != ReadMasterBytes(mirror)) {
++		return false;
++	}
++	auto missing = false;
++	const auto current = ReadMasterFile(main, missing);
++	if (!current || current->generation != _generation
++		|| !OpensFileSeal(*current, _key, element)) {
++		return false;
++	}
++	const auto previous = _explicitProtection;
++	const auto generation = _generation;
++	_explicitProtection = true;
++	if (!writeWrappers({ wrapper })) {
++		_explicitProtection = previous;
++		_generation = generation;
++		if (ReadMasterBytes(main) == original && ReadMasterBytes(mirror) !=
++			original) {
++			(void)WriteMasterFile(mirror, original);
++		}
++		return false;
++	}
++	_mode = mode;
++	SecretChats::WipeAndClear(_osSecret);
++	SecretChats::WipeAndClear(_passcodeSecret);
++	(os ? _osSecret : _passcodeSecret) = *secret;
++	return true;
++}
++
+@@ -845,1 +938,1 @@
+-	if (!_osKeystore || !_keystore) {
++	if (_explicitProtection || !_osKeystore || !_keystore) {
+@@ -883,0 +977,3 @@
++	if (_explicitProtection) {
++		return false;
++	}
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h
+@@ -62,0 +63,4 @@
++	[[nodiscard]] bool chooseProtection(SecretChatMasterMode mode, const
++		QByteArray &passcode);
++	[[nodiscard]] static std::optional<SecretChatMasterMode>
++		SelectedProtection(const QString &basePath);
+@@ -110,0 +115,1 @@
++	bool _explicitProtection = false;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -931,0 +932,1 @@
++	_secretChatDatabaseVersionUnsupported = false;
+@@ -3773,0 +3775,1 @@
++	_secretChatDatabaseVersionUnsupported = false;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -296,0 +297,2 @@
++	[[nodiscard]] bool hasSecretChatDatabase();
++
+@@ -316,0 +319,4 @@
++	[[nodiscard]] bool resetIncompatibleSecretChats();
++	[[nodiscard]] bool secretChatDatabaseVersionUnsupported() const {
++		return _secretChatDatabaseVersionUnsupported;
++	}
+@@ -577,1 +582,0 @@
+-	[[nodiscard]] bool hasSecretChatDatabase();
+@@ -620,0 +626,1 @@
++	bool _secretChatDatabaseVersionUnsupported = false;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp
+@@ -2,0 +3,1 @@
++#include "base/platform/base_platform_file_utilities.h"
+@@ -3,0 +5,1 @@
++#include "storage/details/storage_secret_chat_master.h"
+@@ -6,0 +9,2 @@
++#include <QtCore/QDir>
++#include <QtCore/QTemporaryDir>
+@@ -29,1 +33,2 @@
+-			!established);
++			!established,
++			&_secretChatDatabaseVersionUnsupported);
+@@ -40,0 +46,61 @@
++bool Account::resetIncompatibleSecretChats() {
++	if (!_secretChatDatabaseVersionUnsupported
++		|| !_secretChatsIndexUnreadable
++		|| !_secretChatMaster
++		|| _secretChatDatabase) {
++		return false;
++	}
++	retrySecretChatMaster();
++	if (!_secretChatDatabaseVersionUnsupported || !_secretChatMaster) {
++		return false;
++	}
++	auto staging = QTemporaryDir(_basePath + u"sc-reset-XXXXXX"_q);
++	if (!staging.isValid()) {
++		return false;
++	}
++	const auto name = u"secret-chats.db"_q;
++	const auto fresh = staging.filePath(name);
++	const auto live = _basePath + name;
++	auto key = _secretChatMaster->subkey("secret-chat-database-v1");
++	const auto created = bool(
++		details::SecretChatDatabase::Open(
++			fresh,
++			key,
++			true));
++	SecretChats::WipeAndClear(key);
++	if (!created) {
++		return false;
++	}
++	auto dir = QDir(_basePath);
++	for (const auto &entry : dir.entryInfoList(
++			{ u"scmedia_*"_q },
++			QDir::Dirs | QDir::NoDotAndDotDot)) {
++		if (entry.isSymLink()
++			|| !QDir(entry.absoluteFilePath()).removeRecursively()) {
++			return false;
++		}
++	}
++	for (const auto &suffix : {
++		u"-journal"_q, u"-wal"_q, u"-shm"_q,
++		u".anchor-journal"_q, u".anchor-wal"_q, u".anchor-shm"_q }) {
++		if (QFile::exists(live + suffix) && !QFile::remove(live + suffix)) {
++			return false;
++		}
++	}
++	const auto files = dir.entryList({ u"secret-chats.db-mj*"_q }, QDir::Files);
++	for (const auto &file : files) {
++		if (dir.exists(file) && !dir.remove(file)) {
++			return false;
++		}
++	}
++	if (!base::Platform::RenameWithOverwrite(
++			fresh + u".anchor"_q,
++			live + u".anchor"_q)
++		|| !base::Platform::RenameWithOverwrite(fresh, live)) {
++		return false;
++	}
++	_secretChatDeletions = {};
++	retrySecretChatMaster();
++	return !_secretChatsIndexUnreadable;
++}
++
+@@ -156,0 +223,2 @@
++		LOG(("SecretChats Error: could not open database while loading "
++			"the chat index."));
+@@ -161,0 +230,1 @@
++		LOG(("SecretChats Error: could not read chat index records."));
+
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -108,0 +109,1 @@
++#include "secret_chats/secret_chats_box.h"
+@@ -1227,1 +1228,5 @@
+-				controller->showToast(error);
++				if (!user->session().secretChats().updatesAllowed()) {
++					SecretChats::ShowLockedBox(controller);
++				} else {
++					controller->showToast(error);
++				}
+

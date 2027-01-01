@@ -1,0 +1,178 @@
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.cpp
+@@ -195,3 +195,1 @@
+-		auto ok = false;
+-		const auto locations = write(
+-			{{
++		auto ops = std::vector<SecretChatLogOp>{{
+@@ -201,2 +199,6 @@
+-		}},
+-			&ok);
++		}};
++		const auto wipe = gsl::finally([&] {
++			SecretChats::WipeAndClear(ops.front().payload);
++		});
++		auto ok = false;
++		const auto locations = write(ops, &ok);
+@@ -205,0 +208,3 @@
++	const auto wipePayload = gsl::finally([&] {
++		SecretChats::WipeAndClear(payload);
++	});
+@@ -217,3 +222,1 @@
+-	auto ok = false;
+-	const auto locations = write(
+-		{{
++	auto ops = std::vector<SecretChatLogOp>{{
+@@ -223,2 +226,6 @@
+-	}},
+-		&ok);
++	}};
++	const auto wipe = gsl::finally([&] {
++		SecretChats::WipeAndClear(ops.front().payload);
++	});
++	auto ok = false;
++	const auto locations = write(ops, &ok);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -95,0 +96,46 @@
++[[nodiscard]] QString GenerationAnchorName(const QString &basePath) {
++	return basePath + u"scmkg"_q;
++}
++
++[[nodiscard]] QByteArray GenerationAnchorData(
++		const QByteArray &key,
++		const QByteArray &element,
++		qint32 generation) {
++	auto out = QByteArray();
++	out.append((const char*)&generation, sizeof(generation));
++	auto elementSize = qint32(element.size());
++	out.append((const char*)&elementSize, sizeof(elementSize));
++	out.append(element);
++	auto anchorKey = Derive(
++		key,
++		"tprivate scmk generation anchor " + element,
++		32);
++	out.append(HmacSha256(anchorKey, out));
++	SecretChats::WipeAndClear(anchorKey);
++	return out;
++}
++
++[[nodiscard]] bool WriteGenerationAnchor(
++		const QByteArray &key,
++		const QByteArray &element,
++		const QString &path,
++		qint32 generation) {
++	return WriteMasterFile(
++		path,
++		GenerationAnchorData(key, element, generation));
++}
++
++[[nodiscard]] bool AnchoredGeneration(
++		const QByteArray &key,
++		const QByteArray &element,
++		const QString &path,
++		qint32 &generation) {
++	const auto data = ReadMasterBytes(path);
++	if (data.size() != 2 * sizeof(qint32) + element.size() + kTagSize) {
++		return false;
++	}
++	memcpy(&generation, data.constData(), sizeof(generation));
++	return (generation > 0)
++		&& EqualBytes(data, GenerationAnchorData(key, element, generation));
++}
++
+@@ -134,7 +179,0 @@
+-static void FinishCreation(const QString &basePath) {
+-	if (!RemoveCreationMarker(basePath)) {
+-		LOG(("SecretChats Warning: could not remove the master key "
+-			"creation marker."));
+-	}
+-}
+-
+@@ -153,4 +192,14 @@
+-	if (!RemoveCreationMarker(basePath)) {
+-		LOG(("SecretChats Error: could not remove the creation "
+-			"marker of the master key."));
+-		return false;
++	const auto anchorPath = GenerationAnchorName(basePath);
++	for (const auto &name : { anchorPath, TempFileName(anchorPath) }) {
++		if (QFile::exists(name) && !QFile::remove(name)) {
++			return false;
++		}
++	}
++	const auto markerPath = CreationMarkerName(basePath);
++	for (const auto &name : { markerPath, TempFileName(markerPath) }) {
++		if (QFile::exists(name) && !QFile::remove(name)) {
++			LOG(("SecretChats Error: could not remove a "
++				"master key "
++				"file."));
++			return false;
++		}
+@@ -350,1 +399,5 @@
+-	// Write the mirror first to preserve the newest generation.
++	const auto anchorPath = GenerationAnchorName(_basePath);
++	const auto previousAnchor = ReadMasterBytes(anchorPath);
++	if (!WriteGenerationAnchor(_key, element, anchorPath, _generation)) {
++		return false;
++	}
+@@ -353,0 +407,1 @@
++		RestoreMasterFile(anchorPath, previousAnchor);
+@@ -358,0 +413,1 @@
++		RestoreMasterFile(anchorPath, previousAnchor);
+@@ -395,3 +450,1 @@
+-				if (!CreationWasInterrupted(
+-					_basePath,
+-					element)) {
++				if (!CreationWasInterrupted(_basePath, element, *osSecret)) {
+@@ -416,3 +468,0 @@
+-			if (!WriteCreationMarker(_basePath, element)) {
+-				return false;
+-			}
+@@ -424,0 +475,5 @@
++			} else if (!WriteCreationMarker(_basePath, element, *osSecret)) {
++				SecretChats::WipeAndClear(*osSecret);
++				osSecret = std::nullopt;
++				_keystore->remove(element);
++				return false;
+@@ -453,1 +508,9 @@
+-		FinishCreation(_basePath);
++		if (_osKeystore
++			&& osSecret
++			&& !RemoveCreationMarker(_basePath)) {
++			LOG(
++				("SecretChats Error: could not remove "
++					"the master key creation marker, "
++					"secret chats are locked."));
++			return false;
++		}
+@@ -692,0 +756,22 @@
++	const auto anchorPath = GenerationAnchorName(_basePath);
++	auto anchoredGeneration = qint32();
++	const auto anchored = AnchoredGeneration(
++		_key,
++		element,
++		anchorPath,
++		anchoredGeneration);
++	if (!anchored || anchoredGeneration > _generation) {
++		LOG(("SecretChats Error: the master key file "
++			"generation was rolled back, secret chats "
++			"are locked."));
++		SecretChats::WipeAndClear(_key);
++		return false;
++	}
++	if ((anchoredGeneration != _generation)
++		&& !WriteGenerationAnchor(_key, element, anchorPath, _generation)) {
++		LOG(("SecretChats Error: could not write the "
++			"master key generation anchor, secret "
++			"chats are locked."));
++		SecretChats::WipeAndClear(_key);
++		return false;
++	}
+@@ -803,1 +887,0 @@
+-	FinishCreation(_basePath);
+@@ -809,0 +894,5 @@
++	if (!RemoveCreationMarker(_basePath)) {
++		LOG(
++			("SecretChats Warning: could not remove "
++				"the master key creation marker."));
++	}
+

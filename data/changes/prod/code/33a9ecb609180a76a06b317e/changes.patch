@@ -1,0 +1,879 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp
+@@ -33,0 +34,1 @@
++#ifdef TDESKTOP_EXTERNAL_TEST_HOOKS
+@@ -37,0 +39,5 @@
++#else
++[[nodiscard]] bool SearchInjectPoint(const char *) {
++	return false;
++}
++#endif
+@@ -49,10 +55,6 @@
+-	if (record.payloadSealed) {
+-		if (!ApplyPayload(record, payload)) {
+-			LOG(
+-				("SecretChats Error: could not parse "
+-					"the payload of "
+-				"record %1.").arg(record.msgId));
+-			record.payloadUnreadable = true;
+-		} else {
+-			record.payloadUnreadable = false;
+-		}
++	if (!ApplyPayload(record, payload)) {
++		LOG(
++			("SecretChats Error: could not parse "
++				"the payload of "
++			"record %1.").arg(record.msgId));
++		record.payloadUnreadable = true;
+@@ -60,14 +61,0 @@
+-		auto legacy = DeserializeRecord(payload);
+-		if (!legacy) {
+-			LOG(
+-				("SecretChats Error: could not parse "
+-					"legacy record %1."
+-				).arg(record.msgId));
+-			record.payloadUnreadable = true;
+-			return;
+-		}
+-		record.text = std::move(legacy->text);
+-		record.entitiesTl = std::move(legacy->entitiesTl);
+-		record.mediaTl = std::move(legacy->mediaTl);
+-		record.file = legacy->file;
+-		record.viaBotName = std::move(legacy->viaBotName);
+@@ -162,1 +149,0 @@
+-	cleanup.payloadSealed = record.payloadSealed;
+@@ -293,1 +279,0 @@
+-		head.payloadSealed = true;
+@@ -301,1 +286,0 @@
+-		record.payloadSealed = true;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp
+@@ -11,0 +12,1 @@
++#include "storage/details/storage_secret_chat_database_vfs.h"
+@@ -20,0 +22,1 @@
++#include <vector>
+@@ -25,1 +26,0 @@
+-constexpr auto kZeroingVfsName = "secret_chats_zeroing";
+@@ -43,95 +44,1 @@
+-auto PlatformVfs = (tdesktop_sqlite3_vfs*)nullptr;
+-tdesktop_sqlite3_vfs ZeroingVfs;
+-
+-[[nodiscard]] int JournalOpenFlag(const char *path) {
+-	const auto view = std::string_view(path);
+-	const auto separator = view.find_last_of("/\\");
+-	const auto name = (separator == std::string_view::npos)
+-		? view
+-		: view.substr(separator + 1);
+-	if (name.ends_with("-journal")) {
+-		return SQLITE_OPEN_MAIN_JOURNAL;
+-	}
+-	constexpr auto kSuperJournalTail = std::string_view::size_type(12);
+-	const auto super = name.rfind("-mj");
+-	return (super != std::string_view::npos
+-		&& name.size() - super == kSuperJournalTail)
+-		? SQLITE_OPEN_SUPER_JOURNAL
+-		: 0;
+-}
+-
+-[[nodiscard]] bool ZeroFile(const char *path, int openFlag) {
+-	auto storage = std::make_unique<char[]>(PlatformVfs->szOsFile);
+-	const auto file = reinterpret_cast<tdesktop_sqlite3_file*>(
+-		storage.get());
+-	const auto opened = PlatformVfs->xOpen(
+-		PlatformVfs,
+-		path,
+-		file,
+-		SQLITE_OPEN_READWRITE | openFlag,
+-		nullptr);
+-	if (!file->pMethods) {
+-		return false;
+-	}
+-	const auto close = gsl::finally(
+-		[&] { file->pMethods->xClose(
+-		file); });
+-	auto size = tdesktop_sqlite3_int64(0);
+-	if (opened != SQLITE_OK
+-		|| file->pMethods->xFileSize(file, &size) != SQLITE_OK) {
+-		return false;
+-	}
+-	static const auto zeros = std::array<char, 65536>();
+-	for (auto offset = tdesktop_sqlite3_int64(0); offset < size;) {
+-		const auto chunk = int(
+-			std::min<tdesktop_sqlite3_int64>(
+-				size - offset,
+-				zeros.size()));
+-		if (file->pMethods->xWrite(
+-			file,
+-			zeros.data(),
+-			chunk,
+-			offset) != SQLITE_OK) {
+-			return false;
+-		}
+-		offset += chunk;
+-	}
+-	return file->pMethods->xSync(file, SQLITE_SYNC_FULL) == SQLITE_OK;
+-}
+-
+-int DeleteZeroingJournal(
+-		tdesktop_sqlite3_vfs*,
+-		const char *path,
+-		int syncDirectory) {
+-	if (const auto openFlag = JournalOpenFlag(path)) {
+-		auto exists = 0;
+-		if (PlatformVfs->xAccess(
+-			PlatformVfs,
+-			path,
+-			SQLITE_ACCESS_EXISTS,
+-			&exists) != SQLITE_OK
+-			|| (exists && !ZeroFile(path, openFlag))) {
+-			return SQLITE_IOERR_DELETE;
+-		}
+-	}
+-	return PlatformVfs->xDelete(PlatformVfs, path, syncDirectory);
+-}
+-
+-[[nodiscard]] const char *RegisterZeroingVfs() {
+-	static const auto name = []() -> const char* {
+-		PlatformVfs = tdesktop_sqlite3_vfs_find(nullptr);
+-		if (!PlatformVfs) {
+-			return nullptr;
+-		}
+-		ZeroingVfs = *PlatformVfs;
+-		ZeroingVfs.zName = kZeroingVfsName;
+-		ZeroingVfs.xDelete = &DeleteZeroingJournal;
+-		return (tdesktop_sqlite3_vfs_register(
+-			&ZeroingVfs,
+-			0) == SQLITE_OK)
+-			? kZeroingVfsName
+-			: nullptr;
+-	}();
+-	return name;
+-}
+-
++using sql::Blob;
+@@ -157,10 +63,0 @@
+-[[nodiscard]] QByteArray Blob(const Statement &statement, int column) {
+-	const auto data = tdesktop_sqlite3_column_blob(
+-		statement.get(),
+-		column);
+-	const auto size = tdesktop_sqlite3_column_bytes(
+-		statement.get(),
+-		column);
+-	return QByteArray(static_cast<const char*>(data), size);
+-}
+-
+@@ -281,3 +178,1 @@
+-		const QByteArray &key,
+-		bool hasQueue,
+-		bool hasSearch) {
++		const QByteArray &key) {
+@@ -287,11 +182,7 @@
+-	if (hasQueue) {
+-		sql += " UNION ALL SELECT chat,10,id,"
+-			"CAST(printf('%016llx',random_id)||value "
+-			"AS BLOB) FROM deferred_inbound";
+-	}
+-	if (hasSearch) {
+-		sql += " UNION ALL SELECT chat,11,id,CAST(msg AS BLOB)"
+-			" FROM search_rows"
+-			" UNION ALL SELECT 0,14,rowid,CAST(text AS BLOB)"
+-			" FROM search_fts";
+-	}
++	sql += " UNION ALL SELECT chat,10,id,"
++		"CAST(printf('%016llx',random_id)||value "
++		"AS BLOB) FROM deferred_inbound";
++	sql += " UNION ALL SELECT chat,11,id,CAST(msg AS BLOB)"
++		" FROM search_rows"
++		" UNION ALL SELECT 0,14,rowid,CAST(text AS BLOB)"
++		" FROM search_fts";
+@@ -323,4 +214,2 @@
+-		const QByteArray &key,
+-		bool hasQueue,
+-		bool hasSearch) {
+-	const auto digest = ScanContent(handle, key, hasQueue, hasSearch);
++		const QByteArray &key) {
++	const auto digest = ScanContent(handle, key);
+@@ -343,4 +232,2 @@
+-		const QByteArray &key,
+-		bool hasQueue,
+-		bool hasSearch) {
+-	const auto digest = ScanContent(handle, key, hasQueue, hasSearch);
++		const QByteArray &key) {
++	const auto digest = ScanContent(handle, key);
+@@ -466,2 +353,7 @@
+-	if ((!file.exists() && QFile::exists(QString::fromUtf8(witness)))
+-		|| QFileInfo(QString::fromUtf8(witness)).isSymLink()) {
++	if (!file.exists() && QFile::exists(QString::fromUtf8(witness))) {
++		if (unsupportedVersion) {
++			*unsupportedVersion = true;
++		}
++		return nullptr;
++	}
++	if (QFileInfo(QString::fromUtf8(witness)).isSymLink()) {
+@@ -513,1 +405,1 @@
+-	if ((schema >= 3 && schema <= 8)
++	if (schema == 1
+@@ -514,0 +407,3 @@
++		if (unsupportedVersion) {
++			*unsupportedVersion = true;
++		}
+@@ -520,1 +415,1 @@
+-	if ((schema < 3 || schema > 8) && !(schema == 0 && allowCreate)) {
++	if (schema != 1 && !(schema == 0 && allowCreate)) {
+@@ -562,2 +457,2 @@
+-	const auto valid = [&](int version) {
+-		return Scalar(
++	const auto valid = [&] {
++		const auto witnessMatches = Scalar(
+@@ -565,7 +460,11 @@
+-			"PRAGMA witness.user_version") == version
+-			&& GenerationsMatch(handle)
+-			&& ContentMatches(
+-				handle,
+-				result->_contentKey,
+-				version >= 6,
+-				version == 8)
++			"PRAGMA witness.user_version") == 1;
++		const auto generationsMatch = GenerationsMatch(handle);
++		const auto contentMatches = ContentMatches(handle, result->_contentKey);
++		if (!witnessMatches || !generationsMatch || !contentMatches) {
++			if (unsupportedVersion) {
++				*unsupportedVersion = true;
++			}
++		}
++		return witnessMatches
++			&& generationsMatch
++			&& contentMatches
+@@ -592,13 +491,11 @@
+-			&& (version == 3
+-				|| bool(
+-					Prepare(
+-						handle,
+-						"SELECT id FROM main.records "
+-						"INDEXED BY history_deadlines"
+-						" WHERE kind=3 AND "
+-						"secret_chat_deadline(value)"
+-						">0 LIMIT 0")))
+-			&& (version < 5
+-				|| Scalar(
+-						handle,
+-					"SELECT count(*) FROM main.sqlite_master "
++			&& bool(
++				Prepare(
++					handle,
++					"SELECT id FROM main.records "
++					"INDEXED BY history_deadlines"
++					" WHERE kind=3 AND "
++					"secret_chat_deadline(value)"
++					">0 LIMIT 0"))
++			&& Scalar(
++					handle,
++				"SELECT count(*) FROM main.sqlite_master "
+@@ -609,1 +506,1 @@
+-					"'history_head_read')") == 7);
++					"'history_head_read')") == 7;
+@@ -611,3 +508,3 @@
+-	if (schema == 8) {
+-		if (!valid(8) || !InstallContentTriggers(handle, true)) {
+-			LOG(("SecretChats Error: database schema 8 validation or "
++	if (schema == 1) {
++		if (!valid() || !InstallContentTriggers(handle)) {
++			LOG(("SecretChats Error: database schema 1 validation or "
+@@ -623,3 +520,3 @@
+-	if (current == 8) {
+-		return valid(8)
+-			&& InstallContentTriggers(handle, true)
++	if (current == 1) {
++		return valid()
++			&& InstallContentTriggers(handle)
+@@ -630,24 +526,0 @@
+-	if (current >= 3 && current <= 7) {
+-		const auto upgraded = valid(current)
+-			&& (current >= 4 || Execute(handle, kCreateDeadlineIndex))
+-			&& (current >= 5 || CreateHeadIndexes(handle))
+-			&& (current >= 6 || CreateInboundQueue(handle))
+-			&& (current >= 6 || MigrateInboundQueue(handle))
+-			&& StoreContent(handle, result->_contentKey, true, true)
+-			&& InstallContentTriggers(handle, true)
+-			&& Execute(
+-				handle,
+-				"PRAGMA main.user_version=8; "
+-				"PRAGMA witness.user_version=8;"
+-				"UPDATE main.generation SET stamp=randomblob(32) WHERE id=1;"
+-				"UPDATE witness.generation SET stamp=(SELECT "
+-				"stamp FROM main.generation WHERE id=1) WHERE id=1;")
+-			&& Execute(handle, "COMMIT");
+-		if (!upgraded) {
+-			LOG(("SecretChats Error: database upgrade from version %1 "
+-				"failed (SQLite %2).")
+-				.arg(current)
+-				.arg(tdesktop_sqlite3_errcode(handle)));
+-		}
+-		return upgraded ? std::move(result) : nullptr;
+-	}
+@@ -692,2 +565,2 @@
+-		"PRAGMA main.user_version=8; "
+-				"PRAGMA witness.user_version=8;")
++		"PRAGMA main.user_version=1; "
++		"PRAGMA witness.user_version=1;")
+@@ -695,1 +568,1 @@
+-		&& StoreContent(handle, result->_contentKey, true, true)
++		&& StoreContent(handle, result->_contentKey)
+@@ -698,2 +571,2 @@
+-		&& valid(8)
+-		&& InstallContentTriggers(handle, true)
++		&& valid()
++		&& InstallContentTriggers(handle)
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database_triggers.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database_triggers.cpp
+@@ -7,3 +7,1 @@
+-bool InstallContentTriggers(
+-		tdesktop_sqlite3 *handle,
+-		bool hasSearch) {
++bool InstallContentTriggers(tdesktop_sqlite3 *handle) {
+@@ -37,19 +35,17 @@
+-	if (hasSearch) {
+-		sql += "CREATE TEMP TRIGGER search_row_insert AFTER "
+-			"INSERT ON main.search_rows BEGIN "
+-			"UPDATE witness.generation SET "
+-			"content=secret_chats_fold(content,new.chat,11,new.id,"
+-			"CAST(new.msg AS BLOB)) WHERE id=1; END;"
+-			"CREATE TEMP TRIGGER search_row_delete AFTER "
+-			"DELETE ON main.search_rows BEGIN "
+-			"UPDATE witness.generation SET "
+-			"content=secret_chats_fold(content,old.chat,11,old.id,"
+-			"CAST(old.msg AS BLOB)) WHERE id=1; END;"
+-			"CREATE TEMP TRIGGER search_row_update AFTER "
+-			"UPDATE ON main.search_rows BEGIN "
+-			"UPDATE witness.generation SET "
+-			"content=secret_chats_fold(secret_chats_fold("
+-			"content,old.chat,11,old.id,CAST(old.msg AS BLOB)),"
+-			"new.chat,11,new.id,CAST(new.msg AS BLOB)) "
+-			"WHERE id=1; END;";
+-	}
++	sql += "CREATE TEMP TRIGGER search_row_insert AFTER "
++		"INSERT ON main.search_rows BEGIN "
++		"UPDATE witness.generation SET "
++		"content=secret_chats_fold(content,new.chat,11,new.id,"
++		"CAST(new.msg AS BLOB)) WHERE id=1; END;"
++		"CREATE TEMP TRIGGER search_row_delete AFTER "
++		"DELETE ON main.search_rows BEGIN "
++		"UPDATE witness.generation SET "
++		"content=secret_chats_fold(content,old.chat,11,old.id,"
++		"CAST(old.msg AS BLOB)) WHERE id=1; END;"
++		"CREATE TEMP TRIGGER search_row_update AFTER "
++		"UPDATE ON main.search_rows BEGIN "
++		"UPDATE witness.generation SET "
++		"content=secret_chats_fold(secret_chats_fold("
++		"content,old.chat,11,old.id,CAST(old.msg AS BLOB)),"
++		"new.chat,11,new.id,CAST(new.msg AS BLOB)) "
++		"WHERE id=1; END;";
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database_vfs.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database_vfs.cpp
+@@ -0,0 +1,291 @@
++#include "storage/details/storage_secret_chat_database_vfs.h"
++
++#include "storage/details/storage_secret_chat_database_sql.h"
++
++#include <QtCore/QString>
++#include <cstring>
++#include <string_view>
++#include <vector>
++
++#if defined(Q_OS_WIN)
++#include "windows.h"
++#elif defined(Q_OS_UNIX)
++#include "fcntl.h"
++#include "sys/stat.h"
++#include "unistd.h"
++#endif
++
++namespace Storage::details {
++namespace {
++
++constexpr auto kZeroingVfsName = "secret_chats_zeroing";
++
++auto PlatformVfs = (tdesktop_sqlite3_vfs*)nullptr;
++tdesktop_sqlite3_vfs ZeroingVfs;
++
++[[nodiscard]] int JournalOpenFlag(const char *path) {
++	const auto view = std::string_view(path);
++	const auto separator = view.find_last_of("/\\");
++	const auto name = (separator == std::string_view::npos)
++		? view
++		: view.substr(separator + 1);
++	if (name.ends_with("-journal")) {
++		return SQLITE_OPEN_MAIN_JOURNAL;
++	}
++	constexpr auto kSuperJournalTail = std::string_view::size_type(12);
++	const auto super = name.rfind("-mj");
++	return (super != std::string_view::npos
++		&& name.size() - super == kSuperJournalTail)
++		? SQLITE_OPEN_SUPER_JOURNAL
++		: 0;
++}
++
++[[nodiscard]] bool ZeroFile(const char *path) {
++	static const char zeros[65536] = {};
++	auto size = tdesktop_sqlite3_int64(0);
++	const auto zeroRange = [&](const auto &writeAt) {
++		for (auto offset = tdesktop_sqlite3_int64(0); offset != size;) {
++			const auto remaining = size - offset;
++			const auto chunk
++				= (remaining >= tdesktop_sqlite3_int64(sizeof(zeros)))
++				? int(sizeof(zeros))
++				: int(remaining);
++			if (!writeAt(offset, zeros, chunk)) {
++				return false;
++			}
++			offset += chunk;
++		}
++		return true;
++	};
++#if defined(Q_OS_WIN)
++	const auto wide = QString::fromUtf8(path).toStdWString();
++	const auto raw = CreateFileW(
++		wide.c_str(),
++		GENERIC_READ | GENERIC_WRITE,
++		FILE_SHARE_READ | FILE_SHARE_WRITE,
++		nullptr,
++		OPEN_EXISTING,
++		FILE_FLAG_OPEN_REPARSE_POINT,
++		nullptr);
++	if (raw == INVALID_HANDLE_VALUE) {
++		return false;
++	}
++	const auto close = gsl::finally([&] { CloseHandle(raw); });
++	auto tag = FILE_ATTRIBUTE_TAG_INFO();
++	if (!GetFileInformationByHandleEx(
++			raw,
++			FileAttributeTagInfo,
++			&tag,
++			DWORD(sizeof(tag)))
++		|| (tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT
++			| FILE_ATTRIBUTE_DIRECTORY))) {
++		return false;
++	}
++	auto large = LARGE_INTEGER();
++	if (!GetFileSizeEx(raw, &large)) {
++		return false;
++	}
++	size = large.QuadPart;
++	const auto zeroed = zeroRange([&](
++			tdesktop_sqlite3_int64 offset,
++			const char *data,
++			int chunk) {
++		auto position = LARGE_INTEGER();
++		position.QuadPart = offset;
++		if (!SetFilePointerEx(raw, position, nullptr, FILE_BEGIN)) {
++			return false;
++		}
++		auto writtenTotal = DWORD(0);
++		while (writtenTotal != DWORD(chunk)) {
++			auto written = DWORD(0);
++			if (!WriteFile(
++					raw,
++					data + writtenTotal,
++					DWORD(chunk) - writtenTotal,
++					&written,
++					nullptr)
++				|| !written) {
++				return false;
++			}
++			writtenTotal += written;
++		}
++		return true;
++	});
++	return zeroed && FlushFileBuffers(raw) != FALSE;
++#elif defined(Q_OS_UNIX)
++	const auto descriptor = ::open(path, O_RDWR | O_NOFOLLOW);
++	if (descriptor == -1) {
++		return false;
++	}
++	const auto close = gsl::finally([&] { ::close(descriptor); });
++	struct stat info;
++	if (::fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode)) {
++		return false;
++	}
++	size = tdesktop_sqlite3_int64(info.st_size);
++	const auto zeroed = zeroRange([&](
++			tdesktop_sqlite3_int64 offset,
++			const char *data,
++			int chunk) {
++		auto writtenTotal = int(0);
++		while (writtenTotal != chunk) {
++			const auto written = ::pwrite(
++				descriptor,
++				data + writtenTotal,
++				chunk - writtenTotal,
++				off_t(offset + writtenTotal));
++			if (written == -1 || written == 0) {
++				return false;
++			}
++			writtenTotal += int(written);
++		}
++		return true;
++	});
++	return zeroed && ::fsync(descriptor) == 0;
++#else
++	return false;
++#endif
++}
++
++int DeleteZeroingJournal(
++		tdesktop_sqlite3_vfs*,
++		const char *path,
++		int syncDirectory) {
++	if (const auto openFlag = JournalOpenFlag(path)) {
++		auto exists = 0;
++		if (PlatformVfs->xAccess(
++			PlatformVfs,
++			path,
++			SQLITE_ACCESS_EXISTS,
++			&exists) != SQLITE_OK
++			|| (exists && !ZeroFile(path))) {
++			return SQLITE_IOERR_DELETE;
++		}
++	}
++	return PlatformVfs->xDelete(PlatformVfs, path, syncDirectory);
++}
++
++int OpenChecked(
++		tdesktop_sqlite3_vfs *vfs,
++		const char *path,
++		tdesktop_sqlite3_file *file,
++		int flags,
++		int *outFlags) {
++	if (!path || !(flags & SQLITE_OPEN_NOFOLLOW)) {
++		return PlatformVfs->xOpen(vfs, path, file, flags, outFlags);
++	}
++#if defined(Q_OS_WIN)
++	struct OpenedFile {
++		const tdesktop_sqlite3_io_methods *methods;
++		tdesktop_sqlite3_vfs *vfs;
++		HANDLE handle;
++		unsigned char locktype;
++		short sharedLockByte;
++		unsigned char ctrlFlags;
++		DWORD lastErrno;
++		void *shm;
++		const char *zPath;
++		int szChunk;
++	};
++	if (vfs->szOsFile < int(sizeof(OpenedFile))) {
++		return SQLITE_CANTOPEN;
++	}
++	auto probeOut = 0;
++	auto probe = std::vector<char>(std::size_t(vfs->szOsFile), 0);
++	const auto probeFile = reinterpret_cast<tdesktop_sqlite3_file*>(
++		probe.data());
++	if (PlatformVfs->xOpen(
++			PlatformVfs,
++			"NUL",
++			probeFile,
++			SQLITE_OPEN_READONLY | SQLITE_OPEN_MAIN_DB,
++			&probeOut) != SQLITE_OK
++		|| !probeFile->pMethods) {
++		return SQLITE_CANTOPEN;
++	}
++	const auto methods = probeFile->pMethods;
++	methods->xClose(probeFile);
++	const auto wide = QString::fromUtf8(path).toStdWString();
++	const auto readWrite = (flags & SQLITE_OPEN_READWRITE) != 0;
++	const auto exclusive = (flags & SQLITE_OPEN_EXCLUSIVE) != 0;
++	const auto attributes = ((flags & SQLITE_OPEN_DELETEONCLOSE) != 0)
++		? (FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_HIDDEN
++			| FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
++		: (FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT);
++	const auto disposition = exclusive
++		? CREATE_NEW
++		: ((flags & SQLITE_OPEN_CREATE) != 0 ? OPEN_ALWAYS : OPEN_EXISTING);
++	auto handle = CreateFileW(
++		wide.c_str(),
++		readWrite ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ,
++		FILE_SHARE_READ | FILE_SHARE_WRITE,
++		nullptr,
++		disposition,
++		attributes,
++		nullptr);
++	auto readonly = !readWrite;
++	if (handle == INVALID_HANDLE_VALUE && readWrite && !exclusive) {
++		handle = CreateFileW(
++			wide.c_str(),
++			GENERIC_READ,
++			FILE_SHARE_READ | FILE_SHARE_WRITE,
++			nullptr,
++			OPEN_EXISTING,
++			attributes,
++			nullptr);
++		readonly = handle != INVALID_HANDLE_VALUE;
++	}
++	if (handle == INVALID_HANDLE_VALUE) {
++		return SQLITE_CANTOPEN;
++	}
++	auto tag = FILE_ATTRIBUTE_TAG_INFO();
++	if (!GetFileInformationByHandleEx(
++			handle,
++			FileAttributeTagInfo,
++			&tag,
++			DWORD(sizeof(tag)))
++		|| (tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT
++			| FILE_ATTRIBUTE_DIRECTORY))) {
++		CloseHandle(handle);
++		return SQLITE_CANTOPEN;
++	}
++	std::memset(file, 0, std::size_t(vfs->szOsFile));
++	const auto opened = reinterpret_cast<OpenedFile*>(file);
++	opened->methods = methods;
++	opened->vfs = vfs;
++	opened->handle = handle;
++	opened->zPath = path;
++	opened->ctrlFlags = static_cast<unsigned char>(
++		(readonly ? 0x02 : 0)
++			| ((flags & SQLITE_OPEN_MAIN_DB) != 0 ? 0x10 : 0));
++	if (outFlags) {
++		*outFlags = readonly
++			? SQLITE_OPEN_READONLY
++			: SQLITE_OPEN_READWRITE;
++	}
++	return SQLITE_OK;
++#else
++	return PlatformVfs->xOpen(vfs, path, file, flags, outFlags);
++#endif
++}
++
++} // namespace
++
++const char *RegisterZeroingVfs() {
++	static const auto name = []() -> const char* {
++		PlatformVfs = tdesktop_sqlite3_vfs_find(nullptr);
++		if (!PlatformVfs) {
++			return nullptr;
++		}
++		ZeroingVfs = *PlatformVfs;
++		ZeroingVfs.zName = kZeroingVfsName;
++		ZeroingVfs.xOpen = &OpenChecked;
++		ZeroingVfs.xDelete = &DeleteZeroingJournal;
++		return (tdesktop_sqlite3_vfs_register(&ZeroingVfs, 0) == SQLITE_OK)
++			? kZeroingVfsName
++			: nullptr;
++	}();
++	return name;
++}
++
++} // namespace Storage::details
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp
+@@ -25,0 +26,1 @@
++			_secretChatDatabaseVersionUnsupported = true;
+@@ -49,2 +50,1 @@
+-		|| !_secretChatMaster
+-		|| _secretChatDatabase) {
++		|| !_secretChatMaster) {
+@@ -56,0 +57,1 @@
++	_secretChatDatabase.reset();
+@@ -108,3 +109,4 @@
+-	return _secretChatDatabase
+-		? _secretChatDatabase->retryableError()
+-		: !_secretChatDatabaseVersionUnsupported;
++	return !_secretChatDatabaseVersionUnsupported
++		&& (_secretChatDatabase
++			? _secretChatDatabase->retryableError()
++			: true);
+@@ -119,1 +121,1 @@
+-			*retryable = !_secretChatDatabaseVersionUnsupported;
++			*retryable = retryableSecretChatReadError();
+@@ -252,0 +255,1 @@
++			_secretChatDatabaseVersionUnsupported = true;
+@@ -261,0 +265,1 @@
++			_secretChatDatabaseVersionUnsupported = true;
+@@ -273,0 +278,1 @@
++			_secretChatDatabaseVersionUnsupported = true;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_delete.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_delete.cpp
+@@ -18,0 +19,2 @@
++constexpr auto kPeerDeletionBatch = 256;
++
+@@ -31,2 +33,9 @@
+-	const auto value = EncodeDeletion(request);
+-	const auto stored = db.get(request.chatId, Collection::PeerDeletion, id);
++	auto value = EncodeDeletion(request);
++	const auto wipeValue = gsl::finally(
++		[&] { SecretChats::WipeAndClear(value); });
++	auto stored = db.get(request.chatId, Collection::PeerDeletion, id);
++	const auto wipeStored = gsl::finally([&] {
++		if (stored) {
++			SecretChats::WipeAndClear(*stored);
++		}
++	});
+@@ -43,1 +52,3 @@
+-	const auto value = EncodeDeletion(request);
++	auto value = EncodeDeletion(request);
++	const auto wipeValue = gsl::finally(
++		[&] { SecretChats::WipeAndClear(value); });
+@@ -49,4 +60,6 @@
+-		const auto existing = db.get(
+-			0,
+-			Collection::PendingDeletion,
+-			qint64(row));
++		auto existing = db.get(0, Collection::PendingDeletion, qint64(row));
++		const auto wipeExisting = gsl::finally([&] {
++			if (existing) {
++				SecretChats::WipeAndClear(*existing);
++			}
++		});
+@@ -115,1 +128,6 @@
+-	const auto value = db.get(0, Collection::PendingDeletion, op.row);
++	auto value = db.get(0, Collection::PendingDeletion, op.row);
++	const auto wipeValue = gsl::finally([&] {
++		if (value) {
++			SecretChats::WipeAndClear(*value);
++		}
++	});
+@@ -120,2 +138,7 @@
+-	} else if (*value == EncodeDeletion(op.request)) {
+-		return db.erase(0, Collection::PendingDeletion, op.row);
++	} else {
++		auto encoded = EncodeDeletion(op.request);
++		const auto wipeEncoded = gsl::finally(
++			[&] { SecretChats::WipeAndClear(encoded); });
++		if (*value == encoded) {
++			return db.erase(0, Collection::PendingDeletion, op.row);
++		}
+@@ -132,1 +155,1 @@
+-	const auto rows = db ? db->list(
++	auto rows = db ? db->list(
+@@ -134,1 +157,10 @@
+-		Collection::PeerDeletion) : std::nullopt;
++		Collection::PeerDeletion,
++		kPeerDeletionBatch) : std::nullopt;
++	const auto wipeRows = gsl::finally([&] {
++		if (!rows) {
++			return;
++		}
++		for (auto &row : *rows) {
++			SecretChats::WipeAndClear(row.value);
++		}
++	});
+@@ -137,0 +170,1 @@
++	auto targets = size_t(0);
+@@ -150,0 +184,7 @@
++		targets += request.targets.size();
++		if (targets > 262144) {
++			if (!result.empty()) {
++				break;
++			}
++			return std::nullopt;
++		}
+@@ -160,5 +200,18 @@
+-	const auto episode = db->get(request.chatId, Collection::Account, 0);
+-	const auto current = db->get(
+-		request.chatId,
+-		Collection::PeerDeletion,
+-		row);
++	auto episode = db->get(request.chatId, Collection::Account, 0);
++	const auto wipeEpisode = gsl::finally([&] {
++		if (episode) {
++			SecretChats::WipeAndClear(*episode);
++		}
++	});
++	auto current = db->get(request.chatId, Collection::PeerDeletion, row);
++	const auto wipeCurrent = gsl::finally([&] {
++		if (current) {
++			SecretChats::WipeAndClear(*current);
++		}
++	});
++	auto episodeKey = QByteArray::number(request.historyFileKey);
++	const auto wipeEpisodeKey = gsl::finally(
++		[&] { SecretChats::WipeAndClear(episodeKey); });
++	auto encoded = EncodeDeletion(request);
++	const auto wipeEncoded = gsl::finally(
++		[&] { SecretChats::WipeAndClear(encoded); });
+@@ -166,1 +219,1 @@
+-		&& *episode == QByteArray::number(request.historyFileKey)
++		&& *episode == episodeKey
+@@ -169,1 +222,1 @@
+-			&& *current == EncodeDeletion(request)
++			&& *current == encoded
+@@ -306,0 +360,1 @@
++		_secretChatDeletions.uncertain = true;
+@@ -348,1 +402,6 @@
+-		const auto existing = db->get(id.bare, kind, 0);
++		auto existing = db->get(id.bare, kind, 0);
++		const auto wipeExisting = gsl::finally([&] {
++			if (existing) {
++				SecretChats::WipeAndClear(*existing);
++			}
++		});
+@@ -363,5 +422,4 @@
+-		return db->put(
+-			id.bare,
+-			kind,
+-			0,
+-			QByteArray::number(request.historyFileKey));
++		auto episodeKey = QByteArray::number(request.historyFileKey);
++		const auto wipeEpisodeKey = gsl::finally(
++			[&] { SecretChats::WipeAndClear(episodeKey); });
++		return db->put(id.bare, kind, 0, episodeKey);
+@@ -371,1 +429,4 @@
+-	if (EncodeDeletion(request).isEmpty()) {
++	auto encoded = EncodeDeletion(request);
++	const auto wipeEncoded = gsl::finally(
++		[&] { SecretChats::WipeAndClear(encoded); });
++	if (encoded.isEmpty()) {
+@@ -442,4 +503,10 @@
+-		const auto episode = db->get(id.bare, Kind::Account, 0);
+-		if (!episode
+-			|| *episode != QByteArray::number(
+-				request.historyFileKey)) {
++		auto episode = db->get(id.bare, Kind::Account, 0);
++		const auto wipeEpisode = gsl::finally([&] {
++			if (episode) {
++				SecretChats::WipeAndClear(*episode);
++			}
++		});
++		auto episodeKey = QByteArray::number(request.historyFileKey);
++		const auto wipeEpisodeKey = gsl::finally(
++			[&] { SecretChats::WipeAndClear(episodeKey); });
++		if (!episode || *episode != episodeKey) {
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -15,0 +16,1 @@
++#ifdef TDESKTOP_EXTERNAL_TEST_HOOKS
+@@ -19,0 +21,5 @@
++#else
++[[nodiscard]] bool SearchInjectPoint(const char *) {
++	return false;
++}
++#endif
+@@ -23,0 +30,1 @@
++		qint64 chatId,
+@@ -25,0 +33,4 @@
++	auto hash = QCryptographicHash(QCryptographicHash::Sha256);
++	hash.addData(reinterpret_cast<const char*>(&chatId), sizeof(chatId));
++	hash.addData(reinterpret_cast<const char*>(&msgId), sizeof(msgId));
++	hash.addData(sealed);
+@@ -29,3 +40,1 @@
+-		.mac = QCryptographicHash::hash(
+-			sealed,
+-			QCryptographicHash::Sha256),
++		.mac = hash.result(),
+@@ -234,1 +243,5 @@
+-		sealed = SecretChats::SealRecordPayload(msgId, *key, payload);
++		sealed = SecretChats::SealRecordPayload(
++			id.bare,
++			msgId,
++			*key,
++			payload);
+@@ -243,3 +256,1 @@
+-		SecretChatPayloadLocation(
+-			msgId,
+-			sealed)) : std::nullopt;
++		SecretChatPayloadLocation(id.bare, msgId, sealed)) : std::nullopt;
+@@ -282,0 +294,1 @@
++					id.bare,
+@@ -285,0 +298,1 @@
++						id.bare,
+@@ -311,1 +324,2 @@
+-			&& db->eraseIndexedMessages(id.bare);
++			&& db->eraseIndexedMessages(id.bare)
++			&& db->clearDeferredInbound(id.bare);
+

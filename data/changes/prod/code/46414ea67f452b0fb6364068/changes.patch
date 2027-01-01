@@ -1,0 +1,13 @@
+diff --git a/td/telegram/QuickReplyManager.cpp b/td/telegram/QuickReplyManager.cpp
+@@ -1138,1 +1138,3 @@
+-      FlatHashMap<MessageId, telegram_api::object_ptr<telegram_api::Message>, MessageIdHash> message_id_to_message;
++      // all messages must be created before any of them is registered, because creation of a message can update
++      // content of registered messages, but new messages aren't added to the list of shortcuts yet
++      FlatHashMap<MessageId, unique_ptr<QuickReplyMessage>, MessageIdHash> message_id_to_message;
+@@ -1144,1 +1146,1 @@
+-        message_id_to_message[message_id] = std::move(message);
++        message_id_to_message[message_id] = create_message(std::move(message), "on_reload_quick_reply_shortcuts");
+@@ -1180,1 +1182,1 @@
+-        auto message = create_message(std::move(it->second), "on_reload_quick_reply_shortcuts");
++        auto message = std::move(it->second);
+

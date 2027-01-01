@@ -1,0 +1,591 @@
+diff --git a/Telegram/SourceFiles/api/api_authorizations.cpp b/Telegram/SourceFiles/api/api_authorizations.cpp
+@@ -181,2 +181,3 @@
+-		&& !_toggleSecretChatsDisabledRequests.contains(0)) {
+-		_secretChatsDisabledHere = that->secretChatsDisabled;
++		&& !_pendingSecretChatsDisabled.contains(0)) {
++		_confirmedSecretChatsDisabledHere = that->secretChatsDisabled;
++		_secretChatsDisabledHere = _confirmedSecretChatsDisabledHere;
+@@ -294,2 +295,6 @@
+-	if (const auto sent = _toggleSecretChatsDisabledRequests.take(hash)) {
+-		_api.request(*sent).cancel();
++	const auto [i, inserted] = _pendingSecretChatsDisabled.emplace(
++		hash,
++		disabled);
++	i->second = disabled;
++	if (!hash) {
++		_secretChatsDisabledHere = disabled;
+@@ -296,0 +302,29 @@
++	if (!inserted) {
++		return;
++	}
++	const auto finish = [=](bool success) {
++		const auto desired = *_pendingSecretChatsDisabled.take(hash);
++		if (success) {
++			if (!hash) {
++				_confirmedSecretChatsDisabledHere = disabled;
++			}
++			const auto entry = ranges::find(_list, hash, &Entry::hash);
++			if (entry != end(_list)) {
++				entry->secretChatsDisabled = disabled;
++				_listChanges.fire({});
++			}
++		}
++		if (desired != disabled) {
++			toggleSecretChatsDisabled(hash, desired);
++			return;
++		}
++		const auto refresh = !success || _requestId;
++		if (refresh) {
++			cancelCurrentRequest();
++			reload();
++		}
++		if (!success && !hash) {
++			_secretChatsDisabledHere = _confirmedSecretChatsDisabledHere;
++			_secretChatsSettingErrors.fire({});
++		}
++	};
+@@ -298,8 +332,7 @@
+-	const auto id = _api.request(
+-		MTPaccount_ChangeAuthorizationSettings(
+-			MTP_flags(Flag::f_encrypted_requests_disabled),
+-			MTP_long(hash),
+-			MTP_bool(disabled),
+-			MTPBool() // call_requests_disabled
+-		)).done([=] {
+-		_toggleSecretChatsDisabledRequests.remove(hash);
++	_api.request(MTPaccount_ChangeAuthorizationSettings(
++		MTP_flags(Flag::f_encrypted_requests_disabled),
++		MTP_long(hash),
++		MTP_bool(disabled),
++		MTPBool()
++	)).done([=](const MTPBool &result) {
++		finish(mtpIsTrue(result));
+@@ -307,1 +340,1 @@
+-		_toggleSecretChatsDisabledRequests.remove(hash);
++		finish(false);
+@@ -309,4 +341,0 @@
+-	_toggleSecretChatsDisabledRequests.emplace(hash, id);
+-	if (!hash) {
+-		_secretChatsDisabledHere = disabled;
+-	}
+@@ -315,0 +345,5 @@
++	return _confirmedSecretChatsDisabledHere
++		|| secretChatsDisableRequestedHere();
++}
++
++bool Authorizations::secretChatsDisableRequestedHere() const {
+@@ -318,0 +353,4 @@
++rpl::producer<> Authorizations::secretChatsSettingErrors() const {
++	return _secretChatsSettingErrors.events();
++}
++
+
+diff --git a/Telegram/SourceFiles/api/api_authorizations.h b/Telegram/SourceFiles/api/api_authorizations.h
+@@ -77,0 +78,2 @@
++	[[nodiscard]] bool secretChatsDisableRequestedHere() const;
++	[[nodiscard]] rpl::producer<> secretChatsSettingErrors() const;
+@@ -126,3 +128,3 @@
+-	base::flat_map<
+-		uint64,
+-		mtpRequestId> _toggleSecretChatsDisabledRequests;
++	base::flat_map<uint64, bool> _pendingSecretChatsDisabled;
++	bool _confirmedSecretChatsDisabledHere = false;
++	rpl::event_stream<> _secretChatsSettingErrors;
+
+diff --git a/Telegram/SourceFiles/api/api_transcribes.cpp b/Telegram/SourceFiles/api/api_transcribes.cpp
+@@ -73,0 +74,4 @@
++bool CanUseCloudTranscription(not_null<const PeerData*> peer) {
++	return !peer->isSecretChat();
++}
++
+@@ -341,1 +345,3 @@
+-	if (!item->isHistoryEntry() || item->isLocal()) {
++	if (!CanUseCloudTranscription(item->history()->peer)
++		|| !item->isHistoryEntry()
++		|| item->isLocal()) {
+@@ -523,1 +529,3 @@
+-	if (!item->isHistoryEntry() || item->isLocal()) {
++	if (!CanUseCloudTranscription(item->history()->peer)
++		|| !item->isHistoryEntry()
++		|| item->isLocal()) {
+
+diff --git a/Telegram/SourceFiles/api/api_transcribes.h b/Telegram/SourceFiles/api/api_transcribes.h
+@@ -31,0 +32,2 @@
++[[nodiscard]] bool CanUseCloudTranscription(not_null<const PeerData*> peer);
++
+
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -588,0 +589,4 @@
++	if (result.type() == mtpc_updates_differenceTooLong) {
++		failDifferenceStartTimerFor(nullptr);
++		return;
++	}
+@@ -648,4 +651,0 @@
+-	case mtpc_updates_differenceTooLong: {
+-		session().secretChats().abortOnLostUpdates();
+-		LOG(("API Error: updates.differenceTooLong is not supported by Telegram Desktop!"));
+-	} break;
+
+diff --git a/Telegram/SourceFiles/api/api_updates.h b/Telegram/SourceFiles/api/api_updates.h
+@@ -27,0 +28,4 @@
++namespace Core::SecretChatsSelftests {
++struct Access;
++} // namespace Core::SecretChatsSelftests
++
+@@ -79,0 +84,2 @@
++	friend struct Core::SecretChatsSelftests::Access;
++
+
+diff --git a/Telegram/SourceFiles/boxes/edit_caption_box.cpp b/Telegram/SourceFiles/boxes/edit_caption_box.cpp
+@@ -639,7 +639,9 @@
+-	_aiButton = Ui::SetupCaptionAiButton({
+-		.parent = this,
+-		.field = _field.get(),
+-		.session = &_controller->session(),
+-		.show = _controller->uiShow(),
+-		.chatStyle = chatStyle,
+-	});
++	if (!_historyItem->history()->peer->isSecretChat()) {
++		_aiButton = Ui::SetupCaptionAiButton({
++			.parent = this,
++			.field = _field.get(),
++			.session = &_controller->session(),
++			.show = _controller->uiShow(),
++			.chatStyle = chatStyle,
++		});
++	}
+
+diff --git a/Telegram/SourceFiles/boxes/send_files_box.cpp b/Telegram/SourceFiles/boxes/send_files_box.cpp
+@@ -258,14 +258,16 @@
+-			const auto aiButton = Ui::SetupCaptionAiButton({
+-				.parent = field->parentWidget(),
+-				.field = field,
+-				.session = &controller->session(),
+-				.show = controller->uiShow(),
+-				.chatStyle = chatStyle,
+-			});
+-			rpl::combine(
+-				box->sizeValue(),
+-				field->geometryValue()
+-			) | rpl::on_next([=](QSize, QRect) {
+-				Ui::UpdateCaptionAiButtonGeometry(aiButton, field);
+-				aiButton->raise();
+-			}, aiButton->lifetime());
++			if (!captionToPeer || !captionToPeer->isSecretChat()) {
++				const auto aiButton = Ui::SetupCaptionAiButton({
++					.parent = field->parentWidget(),
++					.field = field,
++					.session = &controller->session(),
++					.show = controller->uiShow(),
++					.chatStyle = chatStyle,
++				});
++				rpl::combine(
++					box->sizeValue(),
++					field->geometryValue()
++				) | rpl::on_next([=](QSize, QRect) {
++					Ui::UpdateCaptionAiButtonGeometry(aiButton, field);
++					aiButton->raise();
++				}, aiButton->lifetime());
++			}
+@@ -2502,7 +2504,9 @@
+-	_aiButton = Ui::SetupCaptionAiButton({
+-		.parent = this,
+-		.field = _caption.data(),
+-		.session = &_show->session(),
+-		.show = _show,
+-		.chatStyle = chatStyle,
+-	});
++	if (!_toPeer->isSecretChat()) {
++		_aiButton = Ui::SetupCaptionAiButton({
++			.parent = this,
++			.field = _caption.data(),
++			.session = &_show->session(),
++			.show = _show,
++			.chatStyle = chatStyle,
++		});
++	}
+
+diff --git a/Telegram/SourceFiles/boxes/send_gif_with_caption_box.cpp b/Telegram/SourceFiles/boxes/send_gif_with_caption_box.cpp
+@@ -533,14 +533,16 @@
+-	const auto aiButton = Ui::SetupCaptionAiButton({
+-		.parent = input->parentWidget(),
+-		.field = input,
+-		.session = &controller->session(),
+-		.show = controller->uiShow(),
+-		.chatStyle = chatStyle,
+-	});
+-	rpl::combine(
+-		box->sizeValue(),
+-		input->geometryValue()
+-	) | rpl::on_next([=](QSize, QRect) {
+-		Ui::UpdateCaptionAiButtonGeometry(aiButton, input);
+-		aiButton->raise();
+-	}, aiButton->lifetime());
++	if (!peer->isSecretChat()) {
++		const auto aiButton = Ui::SetupCaptionAiButton({
++			.parent = input->parentWidget(),
++			.field = input,
++			.session = &controller->session(),
++			.show = controller->uiShow(),
++			.chatStyle = chatStyle,
++		});
++		rpl::combine(
++			box->sizeValue(),
++			input->geometryValue()
++		) | rpl::on_next([=](QSize, QRect) {
++			Ui::UpdateCaptionAiButtonGeometry(aiButton, input);
++			aiButton->raise();
++		}, aiButton->lifetime());
++	}
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -5072,0 +5073,1 @@
++			&& !_history->peer->isSecretChat()
+@@ -5193,0 +5195,18 @@
++	if (_history->peer->isSecretChat()) {
++		const auto original = getTextWithAppliedMarkdown();
++		Iv::Editor::ShowComposeBox(
++			_regularWindow,
++			_history->peer,
++			_sendActionFactory(),
++			sendMenuDetails(),
++			original,
++			nullptr,
++			{
++				.submitted = crl::guard(_wrap.get(), [=] {
++					if (getTextWithAppliedMarkdown() == original) {
++						clear();
++					}
++				}),
++			});
++		return;
++	}
+@@ -5881,1 +5900,3 @@
+-	const auto composeEligible = (_mode == Mode::Scheduled)
++	const auto secret = _history && _history->peer->isSecretChat();
++	const auto composeEligible = secret
++		|| (_mode == Mode::Scheduled)
+@@ -5896,1 +5917,1 @@
+-		&& Iv::Editor::CanAuthorRichMessages(&_show->session());
++		&& (secret || Iv::Editor::CanAuthorRichMessages(&_show->session()));
+@@ -5948,0 +5970,3 @@
++	if (!_history || _history->peer->isSecretChat()) {
++		return;
++	}
+@@ -6020,0 +6045,1 @@
++		&& !_history->peer->isSecretChat()
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.cpp b/Telegram/SourceFiles/history/view/media/history_view_document.cpp
+@@ -711,1 +711,2 @@
+-		} else if ((media && media->ttlSeconds())
++		} else if (!Api::CanUseCloudTranscription(history->peer)
++			|| (media && media->ttlSeconds())
+
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_gif.cpp b/Telegram/SourceFiles/history/view/media/history_view_gif.cpp
+@@ -3010,0 +3011,1 @@
++		&& Api::CanUseCloudTranscription(_realParent->history()->peer)
+
+diff --git a/Telegram/SourceFiles/iv/editor/iv_editor_secret.cpp b/Telegram/SourceFiles/iv/editor/iv_editor_secret.cpp
+@@ -0,0 +1,80 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "iv/editor/iv_editor_secret.h"
++
++#include "chat_helpers/compose/compose_show.h"
++#include "iv/iv_rich_page.h"
++#include "lang/lang_keys.h"
++#include "ui/boxes/confirm_box.h"
++
++namespace Iv::Editor {
++namespace {
++
++void RetainMediaCaptions(RichPage::Block &block) {
++	using Kind = RichPage::BlockKind;
++	switch (block.kind) {
++	case Kind::File:
++	case Kind::Photo:
++	case Kind::Video:
++	case Kind::Audio:
++	case Kind::Map:
++	case Kind::GroupedMedia:
++		block = RichPage::Block{
++			.kind = Kind::Paragraph,
++			.text = std::move(block.caption),
++		};
++		return;
++	default:
++		break;
++	}
++	for (auto &child : block.blocks) {
++		RetainMediaCaptions(child);
++	}
++	for (auto &item : block.listItems) {
++		for (auto &child : item.blocks) {
++			RetainMediaCaptions(child);
++		}
++	}
++}
++
++} // namespace
++
++TextWithEntities SecretChatFallbackText(RichPage page) {
++	for (auto &block : page.blocks) {
++		RetainMediaCaptions(block);
++	}
++	return FlattenRichPageToSimpleText(page, false);
++}
++
++bool SubmitSecretChatArticle(
++		std::shared_ptr<ChatHelpers::Show> show,
++		const RichPage &page,
++		Fn<bool(TextWithEntities)> send,
++		Fn<void()> close) {
++	if (auto simple = SerializeAsSimple(page, &show->session())) {
++		return send(std::move(*simple));
++	}
++	auto text = SecretChatFallbackText(page);
++	if (text.empty()) {
++		show->showToast(tr::lng_secret_article_empty(tr::now));
++		return false;
++	}
++	show->show(Ui::MakeConfirmBox({
++		.text = tr::lng_secret_article_send_text(),
++		.confirmed = [=, text = std::move(text)](Fn<void()> closeBox) {
++			closeBox();
++			if (send(text)) {
++				close();
++			}
++		},
++		.confirmText = tr::lng_send_button(),
++	}));
++	return false;
++}
++
++} // namespace Iv::Editor
+diff --git a/Telegram/SourceFiles/iv/editor/iv_editor_secret.h b/Telegram/SourceFiles/iv/editor/iv_editor_secret.h
+@@ -0,0 +1,28 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Iv {
++struct RichPage;
++} // namespace Iv
++
++namespace Iv::Editor {
++
++[[nodiscard]] TextWithEntities SecretChatFallbackText(RichPage page);
++
++[[nodiscard]] bool SubmitSecretChatArticle(
++	std::shared_ptr<ChatHelpers::Show> show,
++	const RichPage &page,
++	Fn<bool(TextWithEntities)> send,
++	Fn<void()> close);
++
++} // namespace Iv::Editor
+diff --git a/Telegram/SourceFiles/iv/editor/iv_editor_session.cpp b/Telegram/SourceFiles/iv/editor/iv_editor_session.cpp
+@@ -30,0 +31,1 @@
++#include "core/core_screenshot_protection.h"
+@@ -55,0 +57,1 @@
++#include "iv/editor/iv_editor_secret.h"
+@@ -599,0 +602,10 @@
++		if (peer->isSecretChat()) {
++			options.scope = ComposeBoxOptions::Scope::Detached;
++			for (const auto &entry : Live()) {
++				const auto opened = entry.lock();
++				if (opened && opened->_peer == peer && opened->_windowHost) {
++					opened->focusWindow();
++					return opened->_editorShow;
++				}
++			}
++		}
+@@ -869,1 +881,1 @@
+-	, _runtime(CreateMessageMediaRuntime(
++	, _runtime(peer->isSecretChat() ? nullptr : CreateMessageMediaRuntime(
+@@ -1141,1 +1152,0 @@
+-		auto simple = SerializeAsSimple(_state->richPage(), _session);
+@@ -1142,0 +1154,17 @@
++		if (_peer->isSecretChat()) {
++			return SubmitSecretChatArticle(
++				_editorShow,
++				_state->richPage(),
++				[weak](TextWithEntities text) {
++					const auto strong = weak.get();
++					return strong && strong->_windowHost
++						&& strong->submitSimpleText(std::move(text));
++				},
++				[weak] {
++					const auto strong = weak.get();
++					if (strong && strong->_windowHost) {
++						strong->_windowHost->close();
++					}
++				});
++		}
++		auto simple = SerializeAsSimple(_state->richPage(), _session);
+@@ -1240,7 +1268,4 @@
+-			const auto send = [&](const Api::SendAction &resolved) {
+-				auto message = Api::MessageToSend(resolved);
+-				message.textWithTags = {
+-					text.text,
+-					TextUtilities::ConvertEntitiesToTextTags(text.entities),
+-				};
+-				_session->api().sendMessage(std::move(message));
++			auto message = Api::MessageToSend(action);
++			message.textWithTags = {
++				text.text,
++				TextUtilities::ConvertEntitiesToTextTags(text.entities),
+@@ -1248,1 +1273,25 @@
+-			SendFromEditor(action, std::nullopt, true, send);
++			if (_peer->isSecretChat()) {
++				if (const auto error = GetErrorForSending(_peer, {
++					.text = &message.textWithTags,
++				})) {
++					showToast(*error);
++					return false;
++				}
++			}
++			if (_peer->isSecretChat()) {
++				_session->api().sendMessage(std::move(message));
++			} else {
++				const auto send = [&](const Api::SendAction &resolved) {
++					auto message = Api::MessageToSend(resolved);
++					message.textWithTags = {
++						text.text,
++						TextUtilities::ConvertEntitiesToTextTags(text.entities),
++					};
++					_session->api().sendMessage(std::move(message));
++				};
++				SendFromEditor(action, std::nullopt, true, send);
++			}
++			if (const auto submitted = base::take(
++					_composeOptions.submitted)) {
++				submitted();
++			}
+@@ -1943,0 +1993,28 @@
++		if (_peer->isSecretChat()) {
++			const auto self = shared_from_this();
++			_windowHost = ShowWindow({
++				.session = _session,
++				.peer = _peer,
++				.state = _state,
++				.title = windowTitle(),
++				.simpleTextOnly = true,
++				.centerOver = _controller
++					? _controller->widget()->geometry()
++					: QRect(),
++				.showCreated = [self](
++						std::shared_ptr<ChatHelpers::Show> show) {
++					const auto window = show->toastParent()->window();
++					Core::App().screenshotProtection().addAmbientReason(
++						window,
++						rpl::single(true),
++						self->_lifetime);
++					self->setEditorShow(std::move(show));
++				},
++				.editorCreated = [self](not_null<Widget*> editor) {
++					self->_editor = editor;
++				},
++				.confirmed = [self] { return self->submitRequested(); },
++				.closed = [self] { self->windowClosed(); },
++			});
++			return;
++		}
+@@ -5211,1 +5288,2 @@
+-	if (!CanAuthorRichMessages(&controller->session())) {
++	if (item->history()->peer->isSecretChat()
++		|| !CanAuthorRichMessages(&controller->session())) {
+@@ -5241,0 +5320,3 @@
++	if (item->history()->peer->isSecretChat()) {
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_protection.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_protection.cpp
+@@ -34,1 +34,5 @@
+-		_screenshotProtected || _retireProtectedWindow);
++		_screenshotProtected
++			|| _retireProtectedWindow
++			|| (_history
++				&& _history->peer->isSecretChat()
++				&& Platform::AmbientScreenshotProtectionSupported()));
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -226,3 +225,0 @@
+-	if (base::take(_lostUpdatesWhileLocked)) {
+-		abortOnLostUpdates();
+-	}
+@@ -852,28 +848,0 @@
+-void Instance::abortOnLostUpdates() {
+-	if (!_started) {
+-		_qts = -1;
+-		return;
+-	}
+-	if (!updatesAllowed()) {
+-		_lostUpdatesWhileLocked = true;
+-		return;
+-	}
+-	LOG(("SecretChats Error: difference too long, discarding %1 chats."
+-		).arg(_chats.size()));
+-	for (const auto &[id, chat] : _chats) {
+-		chat->abortLostUpdates();
+-	}
+-	_pendingMessages.clear();
+-	_refusedDifference.clear();
+-	_refusedDifferenceQts = -1;
+-	_refusedDifferenceDropped = false;
+-	_inboundStorageRefused = false;
+-	_qtsGapTimer.cancel();
+-	_qts = -1;
+-	_ackedQts = -1;
+-	if (!_session->local().writeSecretChatsQts(-1)) {
+-		_locked = true;
+-		_lockStateChanges.fire({});
+-	}
+-}
+-
+@@ -1088,0 +1058,4 @@
++		if (_session->api().authorizations().secretChatsDisabledHere()) {
++			discardWithTombstone(rawId, false);
++			return;
++		}
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp
+@@ -20,0 +21,1 @@
++#include "window/window_session_controller.h"
+@@ -41,0 +43,6 @@
++		const auto show = builder.controller()->uiShow();
++		authorizations->secretChatsSettingErrors(
++		) | rpl::on_next([=] {
++			show->showToast(
++				tr::lng_settings_accept_secret_chats_failed(tr::now));
++		}, acceptSecretChats->lifetime());
+@@ -46,1 +53,1 @@
+-				== authorizations->secretChatsDisabledHere());
++				== authorizations->secretChatsDisableRequestedHere());
+
+diff --git a/Telegram/SourceFiles/window/window_session_controller.cpp b/Telegram/SourceFiles/window/window_session_controller.cpp
+@@ -2219,4 +2219,6 @@
+-		return peer
+-			? (Data::AllowsForwardingValue(peer)
+-				| rpl::map(!rpl::mappers::_1))
+-			: (rpl::single(false) | rpl::type_erased);
++		if (peer && !peer->isSecretChat()) {
++			return Data::AllowsForwardingValue(peer)
++				| rpl::map(!rpl::mappers::_1)
++				| rpl::type_erased;
++		}
++		return rpl::single(peer != nullptr) | rpl::type_erased;
+

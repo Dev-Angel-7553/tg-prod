@@ -1,0 +1,3749 @@
+diff --git a/Telegram/SourceFiles/main/main_session_settings.cpp b/Telegram/SourceFiles/main/main_session_settings.cpp
+@@ -56,2 +56,1 @@
+-	auto size = sizeof(qint64)
+-		+ sizeof(qint32) // kVersionTag
++	auto size = sizeof(qint32) // kVersionTag
+@@ -251,1 +249,0 @@
+-		stream << _secretChatHintUntil;
+@@ -852,4 +849,0 @@
+-	auto hintUntil = qint64(0);
+-	if (!stream.atEnd()) {
+-		stream >> hintUntil;
+-	}
+@@ -865,1 +858,0 @@
+-	_secretChatHintUntil = hintUntil;
+
+diff --git a/Telegram/SourceFiles/main/main_session_settings.h b/Telegram/SourceFiles/main/main_session_settings.h
+@@ -43,6 +42,0 @@
+-	[[nodiscard]] qint64 secretChatHintUntil() const {
+-		return _secretChatHintUntil;
+-	}
+-	void setSecretChatHintUntil(qint64 until) {
+-		_secretChatHintUntil = until;
+-	}
+@@ -223,1 +216,0 @@
+-	qint64 _secretChatHintUntil = 0;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -45,1 +44,0 @@
+-#include "secret_chats/secret_chats_tl_view.h"
+@@ -63,16 +61,0 @@
+-[[nodiscard]] bool IsResendPlaceholder(
+-		const SecretApi::MTPDecryptedMessage &message) {
+-	using namespace SecretApi;
+-	if (message.type() != mtpc_decryptedMessageService) {
+-		return false;
+-	}
+-	const auto &service = message.c_decryptedMessageService();
+-	const auto &action = service.vaction();
+-	if (action.type() != mtpc_decryptedMessageActionDeleteMessages) {
+-		return false;
+-	}
+-	const auto &ids = action.c_decryptedMessageActionDeleteMessages()
+-		.vrandom_ids().v;
+-	return ids.size() == 1 && ids.front().v == service.vrandom_id().v;
+-}
+-
+@@ -83,1 +65,0 @@
+-constexpr auto kWrapperRandomBytes = 15;
+@@ -86,13 +67,0 @@
+-constexpr auto kPeerReportsOpenMaxTtl = 60;
+-
+-constexpr auto kMinTtlCheckDelay = crl::time(1000);
+-constexpr auto kMaxTtlCheckDelay = crl::time(24 * 60 * 60 * 1000);
+-
+-
+-constexpr auto kResendWindow = crl::time(60 * 1000);
+-constexpr auto kResendServedPerWindow = 4096;
+-
+-[[nodiscard]] crl::time TtlCheckDelay(TimeId destroyAt, TimeId now) {
+-	const auto left = (crl::time(destroyAt) - crl::time(now)) * 1000;
+-	return std::clamp(left, kMinTtlCheckDelay, kMaxTtlCheckDelay);
+-}
+@@ -124,24 +92,0 @@
+-[[nodiscard]] std::optional<QByteArray> ExtractPendingObject(
+-		const QByteArray &layer) {
+-	if (layer.size() % int(sizeof(mtpPrime))) {
+-		return std::nullopt;
+-	}
+-	const auto primes = PrimesView(layer);
+-	auto from = primes.data();
+-	const auto end = from + primes.size();
+-	auto wrapper = SecretApi::MTPDecryptedMessageLayer();
+-	if (!wrapper.read(from, end)) {
+-		return std::nullopt;
+-	}
+-	auto serialized = mtpBuffer();
+-	wrapper.c_decryptedMessageLayer().vmessage().write(serialized);
+-	const auto wipe = gsl::finally([&] {
+-		bytes::set_with_const(
+-			bytes::make_span(serialized),
+-			gsl::byte());
+-	});
+-	return QByteArray(
+-		reinterpret_cast<const char*>(serialized.constData()),
+-		serialized.size() * sizeof(mtpPrime));
+-}
+-
+@@ -178,35 +122,0 @@
+-QByteArray BuildWrapper(
+-		ChatState &state,
+-		int xIn,
+-		const SecretApi::MTPDecryptedMessage &message) {
+-	const auto inSeqNo = 2 * state.inSeqNo + xIn;
+-	const auto outSeqNo = 2 * state.outSeqNo + (1 - xIn);
+-	++state.outSeqNo;
+-	return BuildWrapper(state.hisLayer, inSeqNo, outSeqNo, message);
+-}
+-
+-QByteArray BuildWrapper(
+-		int layer,
+-		int inSeqNo,
+-		int outSeqNo,
+-		const SecretApi::MTPDecryptedMessage &message) {
+-	auto randomBytes = QByteArray(kWrapperRandomBytes, Qt::Uninitialized);
+-	base::RandomFill(randomBytes.data(), randomBytes.size());
+-	const auto supported = std::clamp(
+-		layer,
+-		73,
+-		int(SecretApi::details::kCurrentLayer));
+-	const auto wrapped = SecretApi::MTPDecryptedMessageLayer(
+-		SecretApi::MTP_decryptedMessageLayer(
+-			MTP_bytes(randomBytes),
+-			MTP_int(supported),
+-			MTP_int(inSeqNo),
+-			MTP_int(outSeqNo),
+-			message));
+-	auto serialized = mtpBuffer();
+-	wrapped.write(serialized);
+-	return QByteArray(
+-		reinterpret_cast<const char*>(serialized.constData()),
+-		serialized.size() * sizeof(mtpPrime));
+-}
+-
+@@ -473,1 +383,1 @@
+-		&& base::unixtime::now() >= _ttlRefusalRetryAt) {
++		&& _ttlScheduler.canRetry(base::unixtime::now())) {
+@@ -553,1 +463,1 @@
+-		drainPendingInbound();
++		inbound().drain();
+@@ -719,3 +629,1 @@
+-	_state.keyCreatedAt = base::unixtime::now();
+-	_state.keyOutCount = 0;
+-	_state.keyInCount = 0;
++	Rekey::ResetUsage(_state, base::unixtime::now());
+@@ -824,1 +732,1 @@
+-	auto wrapper = BuildWrapper(_state, xIn(), message);
++	auto wrapper = BuildWrapper(_state, message);
+@@ -877,1 +785,1 @@
+-	auto wrapper = BuildWrapper(_state, xIn(), message);
++	auto wrapper = BuildWrapper(_state, message);
+@@ -910,1 +818,1 @@
+-	auto wrapper = BuildWrapper(_state, xIn(), message);
++	auto wrapper = BuildWrapper(_state, message);
+@@ -924,5 +832,2 @@
+-	if (_state.state != State::Ready || ttl < 0) {
+-		return;
+-	}
+-	ttl = std::min(ttl, kMaxTtl);
+-	if (_state.ttl == ttl) {
++	const auto change = Ttl::Change(ttl);
++	if (_state.state != State::Ready || !change || _state.ttl == *change) {
+@@ -930,0 +836,1 @@
++	ttl = *change;
+@@ -1094,11 +1000,1 @@
+-	auto wire = Encrypt(
+-		bytes::make_span(_state.key),
+-		_state.keyFingerprint,
+-		bytes::make_span(op.wrapper),
+-		_state.out);
+-	WipeAndClear(op.wrapper);
+-	op.wrapper = std::move(wire);
+-	op.wireEncrypted = true;
+-	op.inSeqNo = _state.inSeqNo;
+-	++_state.keyOutCount;
+-	_state.outbox.push_back(std::move(op));
++	Outbox::Enqueue(_state, std::move(op));
+@@ -1115,1 +1011,1 @@
+-		dropUnsentOp();
++		Outbox::Rollback(_state);
+@@ -1138,9 +1033,0 @@
+-void Chat::dropUnsentOp() {
+-	auto &op = _state.outbox.back();
+-	const auto seq = op.seq;
+-	WipeAndClear(op.wrapper);
+-	_state.outSeqNo = seq;
+-	_state.outbox.pop_back();
+-	--_state.keyOutCount;
+-}
+-
+@@ -1164,7 +1050,0 @@
+-	const auto data = op.wireEncrypted
+-		? wrapper
+-		: Encrypt(
+-			bytes::make_span(_state.key),
+-			_state.keyFingerprint,
+-			bytes::make_span(wrapper),
+-			_state.out);
+@@ -1215,1 +1095,1 @@
+-				MTP_bytes(data),
++				MTP_bytes(wrapper),
+@@ -1226,1 +1106,1 @@
+-					MTP_bytes(data)
++					MTP_bytes(wrapper)
+@@ -1234,1 +1114,1 @@
+-				MTP_bytes(data)
++				MTP_bytes(wrapper)
+@@ -1280,3 +1160,3 @@
+-	} else if (error.type() == u"ENCRYPTION_DECLINED"_q
+-		|| error.type() == u"CHAT_ID_INVALID"_q
+-		|| error.type() == u"ENCRYPTION_ID_INVALID"_q) {
++	}
++	switch (Outbox::OnFailure(_sendRetries, randomId, error.type())) {
++	case Outbox::Failure::Close:
+@@ -1285,4 +1165,1 @@
+-	}
+-
+-	const auto retries = ++_sendRetries[randomId];
+-	if (error.type() == u"MSG_WAIT_FAILED"_q && retries <= 5) {
++	case Outbox::Failure::Retry:
+@@ -1290,0 +1168,3 @@
++	case Outbox::Failure::Fail:
++		failOutgoing(randomId);
++		return;
+@@ -1292,1 +1171,0 @@
+-	failOutgoing(randomId);
+@@ -1296,5 +1175,1 @@
+-	const auto i = ranges::find(
+-		_state.outbox,
+-		randomId,
+-		&OutboxOp::randomId);
+-	return (i != end(_state.outbox)) ? &*i : nullptr;
++	return Outbox::Find(_state, randomId);
+@@ -1378,98 +1253,1 @@
+-	return processEnvelope(data, date, file);
+-}
+-
+-InboundAdmission Chat::processEnvelope(
+-		const QByteArray &data,
+-		TimeId date,
+-		const EnvelopeFile &file) {
+-	if (_state.state == State::Closed) {
+-		return InboundAdmission::Accepted;
+-	} else if (_state.state != State::Ready) {
+-		return InboundAdmission::RetryStorage;
+-	} else if (data.size() < kEnvelopeSize + 16) {
+-		LOG(("SecretChats Error: too short envelope in chat %1."
+-			).arg(_state.rawId));
+-		return InboundAdmission::Accepted;
+-	}
+-	auto admission = InboundAdmission::Accepted;
+-	auto fingerprint = uint64();
+-	memcpy(&fingerprint, data.constData(), 8);
+-	const auto sealed = bytes::make_span(data).subspan(8);
+-	if (fingerprint == _state.keyFingerprint) {
+-		if (auto decrypted = tryDecrypt(_state.key, sealed)) {
+-			admission = handleDecrypted(
+-				base::take(decrypted->object),
+-				date,
+-				decrypted->version,
+-				file,
+-				fingerprint,
+-				sealed);
+-		}
+-	} else if (!_state.oldKey.isEmpty()
+-		&& fingerprint == _state.oldKeyFingerprint) {
+-		if (auto decrypted = tryDecrypt(_state.oldKey, sealed)) {
+-			admission = handleDecrypted(
+-				base::take(decrypted->object),
+-				date,
+-				decrypted->version,
+-				file,
+-				fingerprint,
+-				sealed);
+-		}
+-	} else if (_state.rekeyState == RekeyState::Accepted
+-		&& fingerprint == _state.rekeyKeyFingerprint) {
+-		if (auto decrypted = tryDecrypt(_state.rekeyKey, sealed)) {
+-			LOG(("SecretChats Info: "
+-				"peer uses the new key of rekey %1 in chat "
+-				"%2."
+-				).arg(
+-					_state.rekeyExchangeId
+-				).arg(_state.rawId));
+-			if (!commitProtocolState([&] {
+-				adoptRekeyKey();
+-				maybeSendNoop();
+-				return true;
+-			})) {
+-				return InboundAdmission::RetryStorage;
+-			}
+-			admission = handleDecrypted(
+-				base::take(decrypted->object),
+-				date,
+-				decrypted->version,
+-				file,
+-				fingerprint,
+-				sealed);
+-		}
+-	} else {
+-		LOG(
+-			("SecretChats Info: unknown key fingerprint in chat "
+-				"%1, deferred."
+-			).arg(_state.rawId));
+-		return InboundAdmission::UnknownKey;
+-	}
+-	return admission;
+-}
+-
+-std::optional<Chat::Decrypted> Chat::tryDecrypt(
+-		const QByteArray &key,
+-		bytes::const_span sealed) const {
+-	const auto keySpan = bytes::make_span(key);
+-	const auto v2 = DecryptV2(keySpan, sealed, !_state.out);
+-	if (v2) {
+-		return Decrypted{ *v2, 2 };
+-	}
+-	const auto triedV1 = (v2.error() == DecryptError::BadMsgKey)
+-		&& (_state.mtprotoV2Watermark != 0);
+-	if (triedV1) {
+-		if (const auto v1 = DecryptV1(keySpan, sealed)) {
+-			return Decrypted{ *v1, 1 };
+-		}
+-	}
+-	LOG(("SecretChats Error: "
+-		"could not decrypt a message in chat %1 (v2 error %2%3)."
+-		).arg(
+-			_state.rawId
+-		).arg(
+-			int(v2.error())
+-		).arg(triedV1 ? u", v1 tried too"_q : QString()));
+-	return std::nullopt;
++	return inbound().receive(data, date, file);
+@@ -1478,35 +1256,9 @@
+-InboundAdmission Chat::handleDecrypted(
+-		QByteArray object,
+-		TimeId date,
+-		int version,
+-		const EnvelopeFile &file,
+-		uint64 keyFingerprint,
+-		bytes::const_span sealed) {
+-	const auto wipeObject = gsl::finally([&] { WipeAndClear(object); });
+-	Expects(object.size() % 4 == 0);
+-
+-	const auto primes = PrimesView(object);
+-	const auto end = primes.data() + primes.size();
+-
+-	if (object.size() >= 4
+-		&& *primes.data()
+-			== SecretApi::mtpc_decryptedMessageService8) {
+-		auto from = primes.data();
+-		auto bare = SecretApi::MTPDecryptedMessage();
+-		if (bare.read(
+-			from,
+-			end,
+-			SecretApi::mtpc_decryptedMessageService8)) {
+-			const auto &fields
+-				= bare.c_decryptedMessageService8();
+-			auto admission = InboundAdmission::Accepted;
+-			fields.vaction().match([&](
+-					const NotifyLayerAction
+-						&
+-					data) {
+-				admission = processInbound({
+-					.object = std::move(object),
+-					.keyFingerprint = keyFingerprint,
+-					.date = date,
+-					.seq = -1,
+-					.version = version,
++Inbound Chat::inbound() {
++	return Inbound(
++		_state,
++		{
++			.adoptKey = [this] {
++				return commitProtocolState([&] {
++					adoptRekeyKey();
++					maybeSendNoop();
++					return true;
+@@ -1515,207 +1267,19 @@
+-				[&](const auto &) {
+-				LOG(
+-					("SecretChats Error: "
+-					"unexpected bare service action in "
+-					"chat %1."
+-					).arg(_state.rawId));
+-			});
+-			return admission;
+-		}
+-	}
+-
+-	auto from = primes.data();
+-	auto wrapper = SecretApi::MTPDecryptedMessageLayer();
+-	if (!wrapper.read(from, end)) {
+-		LOG(
+-			("SecretChats Error: could not parse a message in "
+-				"chat %1."
+-			).arg(_state.rawId));
+-		sendNotifyLayer();
+-		return InboundAdmission::Accepted;
+-	}
+-	const auto &fields = wrapper.c_decryptedMessageLayer();
+-	const auto randomBytes = fields.vrandom_bytes().v.size();
+-	const auto layer = fields.vlayer().v;
+-	if (randomBytes < 15 || randomBytes > 255) {
+-		LOG(("SecretChats Error: bad random_bytes size %1 in chat %2."
+-			).arg(
+-				randomBytes
+-			).arg(_state.rawId));
+-		return InboundAdmission::Accepted;
+-	} else if (layer < 17) {
+-		LOG(("SecretChats Error: bad layer %1 in chat %2."
+-			).arg(
+-				layer
+-			).arg(_state.rawId));
+-		return InboundAdmission::Accepted;
+-	}
+-
+-	const auto inSeqNo = fields.vin_seq_no().v;
+-	const auto outSeqNo = fields.vout_seq_no().v;
+-	if ((inSeqNo % 2) != (1 - xIn()) || (outSeqNo % 2) != xIn()) {
+-		return failAndDiscard(u"Bad seq_no parity."_q);
+-	} else if (inSeqNo < 0 || outSeqNo < 0) {
+-		return failAndDiscard(u"Negative seq_no."_q);
+-	}
+-	const auto outRaw = outSeqNo / 2;
+-	const auto placeholder = outRaw >= _state.inSeqNo
+-		&& outRaw <= _state.resendRequestedTill
+-		&& int64(inSeqNo) == int64(outSeqNo) + 1
+-		&& IsResendPlaceholder(fields.vmessage());
+-	const auto inRaw = placeholder ? _state.hisInSeqNo : inSeqNo / 2;
+-	if (outRaw < _state.inSeqNo) {
+-		DEBUG_LOG(("SecretChats Info: dropping old seq %1 in chat %2."
+-			).arg(
+-				outRaw
+-			).arg(_state.rawId));
+-		return InboundAdmission::Accepted;
+-	} else if (inRaw < _state.hisInSeqNo) {
+-		return failAndDiscard(u"in_seq_no is not monotonic."_q);
+-	} else if (inRaw > _state.outSeqNo) {
+-		return failAndDiscard(
+-			u"in_seq_no is bigger than my out count."_q);
+-	} else if (version == 1
+-		&& _state.mtprotoV2Watermark >= 0
+-		&& outRaw >= _state.mtprotoV2Watermark) {
+-		LOG(
+-			("SecretChats Error: 1.0 above the 2.0 watermark in "
+-				"chat %1."
+-			).arg(_state.rawId));
+-		return InboundAdmission::Accepted;
+-	}
+-
+-	if (layer > _state.hisLayer) {
+-		_state.hisLayer = layer;
+-		syncPeer();
+-	}
+-
+-	auto serialized = mtpBuffer();
+-	fields.vmessage().write(serialized);
+-	const auto wipeSerialized = gsl::finally(
+-		[&] {
+-		bytes::set_with_const(
+-			bytes::make_span(
+-			serialized),
+-			gsl::byte());
+-	});
+-	auto message = PendingInbound{
+-		.object = QByteArray(
+-			reinterpret_cast<const char*>(serialized.constData()),
+-			serialized.size() * sizeof(mtpPrime)),
+-		.sealed = QByteArray(
+-			reinterpret_cast<const char*>(sealed.data()),
+-			sealed.size()),
+-		.keyFingerprint = keyFingerprint,
+-		.date = date,
+-		.seq = outRaw,
+-		.ack = inRaw,
+-		.version = version,
+-		.file = file,
+-	};
+-	const auto wipeMessage = gsl::finally([&] {
+-		WipeAndClear(message.object);
+-	});
+-	if (outRaw > _state.inSeqNo) {
+-		if (_state.pendingInbound.size() >= kMaxPendingInbound
+-			&& !_state.pendingInbound.contains(outRaw)) {
+-			LOG(("SecretChats Info: pending queue full in chat %1, "
+-				"deferring %2."
+-				).arg(
+-					_state.rawId)
+-				.arg(outRaw));
+-			return InboundAdmission::Defer;
+-		}
+-		LOG(("SecretChats Info: gap %1..%2 in chat %3, queued."
+-			).arg(
+-				_state.inSeqNo
+-			).arg(
+-				outRaw
+-			).arg(_state.rawId));
+-		if (!maybeServeEarlyResend(message)) {
+-			return InboundAdmission::RetryStorage;
+-		} else if (_state.state == State::Closed) {
+-			return InboundAdmission::Accepted;
+-		}
+-		const auto requestTill = outRaw - 1;
+-		if (requestTill > _state.resendRequestedTill) {
+-			const auto from = std::max(
+-				_state.inSeqNo,
+-				_state.resendRequestedTill + 1);
+-			if (!requestResend(from, requestTill)) {
+-				return InboundAdmission::RetryStorage;
+-			}
+-			_state.resendRequestedTill = requestTill;
+-		}
+-		WipeAndClear(message.object);
+-		_state.pendingInbound[outRaw] = std::move(message);
+-		if (!persist()) {
+-			LOG(("SecretChats Error: gap envelope persistence "
+-				"refused."));
+-			return InboundAdmission::RetryStorage;
+-		}
+-		return InboundAdmission::Accepted;
+-	}
+-	const auto admission = processInbound(std::move(message));
+-	if (admission == InboundAdmission::Accepted) {
+-		drainPendingInbound();
+-	}
+-	return admission;
+-}
+-
+-void Chat::drainPendingInbound() {
+-	while (!_state.pendingInbound.empty()
+-		&& _state.pendingInbound.begin()->first < _state.inSeqNo) {
+-		WipeAndClear(_state.pendingInbound.begin()->second.object);
+-		_state.pendingInbound.erase(_state.pendingInbound.begin());
+-	}
+-	while (!_state.pendingInbound.empty()
+-		&& _state.pendingInbound.begin()->first == _state.inSeqNo) {
+-		auto i = _state.pendingInbound.begin();
+-		auto next = i->second;
+-		if (!decryptPending(next)) {
+-			LOG(
+-				("SecretChats Error: could not decrypt "
+-					"queued message %1 "
+-				"in chat %2.").arg(
+-				i->first).arg(
+-				_state.rawId));
+-			return;
+-		}
+-		const auto seq = i->first;
+-		next.ack = std::max(next.ack, _state.hisInSeqNo);
+-		if (processInbound(std::move(next))
+-			== InboundAdmission::RetryStorage) {
+-			return;
+-		}
+-		_state.pendingInbound.erase(seq);
+-		persist();
+-	}
+-}
+-
+-bool Chat::decryptPending(PendingInbound &message) const {
+-	if (message.object.isEmpty() && !message.sealed.isEmpty()) {
+-		const auto key = [&]() -> const QByteArray* {
+-			if (message.keyFingerprint == _state.keyFingerprint) {
+-				return &_state.key;
+-			} else if (!_state.oldKey.isEmpty()
+-				&& message.keyFingerprint
+-					== _state.oldKeyFingerprint) {
+-				return &_state.oldKey;
+-			} else if (_state.rekeyState == RekeyState::Accepted
+-				&& message.keyFingerprint
+-					== _state.rekeyKeyFingerprint) {
+-				return &_state.rekeyKey;
+-			}
+-			return nullptr;
+-		}();
+-		if (!key) {
+-			return false;
+-		}
+-		auto decrypted = tryDecrypt(
+-			*key,
+-			bytes::make_span(message.sealed));
+-		if (!decrypted) {
+-			return false;
+-		}
+-		const auto wipeDecrypted = gsl::finally([&] {
+-			WipeAndClear(decrypted->object);
++			.notifyLayer = [this] { sendNotifyLayer(); },
++			.syncPeer = [this] { syncPeer(); },
++			.discard = [this](const QString &reason) {
++				return failAndDiscard(reason);
++			},
++			.earlyResend = [this](const auto &message, const auto &data) {
++				return applyInboundAction(
++					message,
++					data.vrandom_id().v,
++					data.vaction());
++			},
++			.requestResend = [this](Resend::Range range) {
++				return requestResend(range);
++			},
++			.persist = [this] { return persist(); },
++			.apply = [this](const auto &message) {
++				return applyInbound(message);
++			},
++			.maybeRekey = [this] { maybeRekey(); },
+@@ -1723,40 +1286,0 @@
+-		auto object = ExtractPendingObject(decrypted->object);
+-		if (!object) {
+-			LOG(("SecretChats Error: could not parse a queued "
+-				"layer in "
+-				"chat %1.").arg(_state.rawId));
+-			return false;
+-		}
+-		message.object = std::move(*object);
+-		message.version = decrypted->version;
+-	}
+-	return !message.object.isEmpty();
+-}
+-
+-InboundAdmission Chat::processInbound(PendingInbound &&message) {
+-	const auto wipeInbound = gsl::finally([&] {
+-		WipeAndClear(message.object);
+-	});
+-	if (!decryptPending(message)) {
+-		LOG(
+-			("SecretChats Error: could not decrypt a queued "
+-				"message in "
+-			"chat %1.").arg(_state.rawId));
+-		return InboundAdmission::Accepted;
+-	}
+-	if (message.seq >= 0) {
+-		Assert(message.seq == _state.inSeqNo);
+-		if (message.ack < _state.hisInSeqNo) {
+-			return failAndDiscard(
+-				u"in_seq_no decreased along the stream."_q);
+-		}
+-	}
+-	if (!applyInbound(message)) {
+-		LOG(
+-			("SecretChats Error: not accepting a message in chat "
+-				"%1: its "
+-			"record did not reach the disk.").arg(_state.rawId));
+-		return InboundAdmission::RetryStorage;
+-	}
+-	maybeRekey();
+-	return InboundAdmission::Accepted;
+@@ -1795,5 +1319,2 @@
+-	const auto primes = PrimesView(message.object);
+-	auto from = primes.data();
+-	const auto end = from + primes.size();
+-	auto parsed = SecretApi::MTPDecryptedMessage();
+-	if (!parsed.read(from, end)) {
++	const auto parsed = Inbound::Parse(message);
++	if (!parsed) {
+@@ -1805,1 +1326,1 @@
+-	parsed.match([&](const SecretApi::MTPDdecryptedMessage &data) {
++	parsed->match([&](const SecretApi::MTPDdecryptedMessage &data) {
+@@ -1890,1 +1411,1 @@
+-		.ttl = std::clamp(ttl, 0, kMaxTtl),
++		.ttl = Ttl::ForMessage(ttl),
+@@ -1924,1 +1445,2 @@
+-		if (ttl < 0) {
++		const auto change = Ttl::Change(ttl);
++		if (!change) {
+@@ -1932,1 +1454,1 @@
+-			.ttl = std::min(ttl, kMaxTtl),
++			.ttl = *change,
+@@ -2016,28 +1538,1 @@
+-	if (message.seq >= 0) {
+-		++state.inSeqNo;
+-		state.hisInSeqNo = message.ack;
+-		if (message.version == 2 && state.mtprotoV2Watermark < 0) {
+-			state.mtprotoV2Watermark = message.seq;
+-		}
+-	}
+-	auto acknowledged = std::vector<uint64>();
+-	if (message.seq >= 0) {
+-		std::erase_if(
+-			state.outbox,
+-			[&](OutboxOp &op) {
+-			if (!op.sent || op.seq >= message.ack) {
+-				return false;
+-			}
+-			acknowledged.push_back(op.randomId);
+-			WipeAndClear(op.wrapper);
+-			return true;
+-		});
+-	}
+-	if (message.keyFingerprint
+-		&& message.keyFingerprint == state.keyFingerprint) {
+-		++state.keyInCount;
+-		if (state.pendingInbound.empty()) {
+-			WipeAndClear(state.oldKey);
+-			state.oldKeyFingerprint = 0;
+-		}
+-	}
++	const auto acknowledged = Inbound::Advance(state, message);
+@@ -2234,1 +1729,1 @@
+-		.mediaSpoiler = isCovered(record),
++		.mediaSpoiler = Ttl::Covered(record),
+@@ -2275,25 +1770,18 @@
+-	auto nearest = local.nextSecretChatDeadline(id(), 0);
+-	if (nearest && ExpiredAt(*nearest, now)) {
+-		const auto expiredIds = local.expiredSecretChatMessageIds(
+-			id(),
+-			now,
+-			1,
+-			TimeId(0),
+-			int64(0));
+-		if (expiredIds && expiredIds->empty()) {
+-			nearest = local.nextSecretChatDeadline(id(), now);
+-		}
+-	}
+-	if (!nearest) {
+-		nearest = TimeId(0);
+-		for (const auto &record : _history) {
+-			if (record.destroyAt > 0
+-				&& (!*nearest
+-					|| record.destroyAt < *nearest)) {
+-				nearest = record.destroyAt;
+-			}
+-		}
+-	}
+-	if (!*nearest) {
+-		_ttlRefusalRetryAt = 0;
+-		_ttlRefusalDelaySeconds = 0;
++	const auto delay = _ttlScheduler.nextCheck(
++		now,
++		_history,
++		[&](TimeId after) {
++			return local.nextSecretChatDeadline(id(), after);
++		},
++		[&] {
++			const auto expired = local.expiredSecretChatMessageIds(
++				id(),
++				now,
++				1,
++				TimeId(0),
++				int64(0));
++			return expired && expired->empty();
++		});
++	if (delay) {
++		_ttlTimer.callOnce(*delay);
++	} else {
+@@ -2301,1 +1788,0 @@
+-		return;
+@@ -2303,8 +1789,0 @@
+-	auto delay = TtlCheckDelay(*nearest, now);
+-	if (_ttlRefusalRetryAt > now
+-		&& ExpiredAt(*nearest, now)) {
+-		delay = std::max(delay, crl::time((_ttlRefusalRetryAt - now) * 1000));
+-	} else if (_ttlRefusalRetryAt) {
+-		_ttlRefusalRetryAt = 0;
+-	}
+-	_ttlTimer.callOnce(delay);
+@@ -2449,16 +1928,10 @@
+-		const auto duplicate = hasSeenRandomId(randomId);
+-		if (!duplicate) {
+-			return false;
+-		} else if (*duplicate) {
+-			return true;
+-		}
+-		const auto result = applyDeleteMessages(
+-			action.c_decryptedMessageActionDeleteMessages()
+-				.vrandom_ids().v,
+-			Storage::details::InboundDeletionWitness{randomId,
+-				std::max(message.seq, 0)});
+-		if (!result.accepted()) {
+-			return false;
+-		}
+-		rememberRandomId(randomId);
+-		return true;
++		return Deletion::ApplyPeer(
++			randomId,
++			message.seq,
++			[&] { return hasSeenRandomId(randomId); },
++			[&](Storage::details::InboundDeletionWitness witness) {
++				const auto &data = action
++					.c_decryptedMessageActionDeleteMessages();
++				return applyDeleteMessages(data.vrandom_ids().v, witness);
++			},
++			[&] { rememberRandomId(randomId); });
+@@ -2514,20 +1986,0 @@
+-bool Chat::isCovered(const HistoryRecord &record) const {
+-	if (record.ttl <= 0 || record.mediaTl.isEmpty()) {
+-		return false;
+-	}
+-	return CoveredMedia(record.mediaTl, record.ttl);
+-}
+-
+-bool Chat::countdownOnOpen(const HistoryRecord &record) const {
+-	if (record.ttl <= 0 || record.mediaTl.isEmpty()) {
+-		return false;
+-	}
+-	return CountdownOnOpen(record.mediaTl, record.ttl);
+-}
+-
+-bool Chat::peerReportsOpen(const HistoryRecord &record) const {
+-	return (record.ttl <= kPeerReportsOpenMaxTtl)
+-		&& countdownOnOpen(
+-		record);
+-}
+-
+@@ -2638,1 +2091,1 @@
+-	return isCovered(record);
++	return Ttl::Covered(record);
+@@ -2655,2 +2108,4 @@
+-	if (i->out || i->ttl <= 0 || i->destroyAt) {
+-		return true;
++	switch (Ttl::OnOpen(*i, [&] { ensurePayloadAt(index); })) {
++	case Ttl::Open::Allow: return true;
++	case Ttl::Open::Deny: return false;
++	case Ttl::Open::Start: break;
+@@ -2658,7 +2113,1 @@
+-	ensurePayloadAt(index);
+-	if (!i->payloadLoaded || i->payloadUnreadable) {
+-		return false;
+-	} else if (i->mediaTl.isEmpty()) {
+-		return true;
+-	}
+-	const auto deadline = base::unixtime::now() + i->ttl;
++	const auto deadline = Ttl::Deadline(*i, base::unixtime::now());
+@@ -2725,4 +2174,1 @@
+-			return record.randomId == uint64(target.v)
+-				&& record.out
+-				&& !record.ttlChange
+-				&& !record.screenshot;
++			return Ttl::ContentReadTarget(record, uint64(target.v));
+@@ -2730,1 +2175,0 @@
+-		constexpr auto kPageLimit = 1024;
+@@ -2737,1 +2182,1 @@
+-				.limit = kPageLimit,
++				.limit = Ttl::kContentReadPage,
+@@ -2747,2 +2192,3 @@
+-				if (found->ttl > 0 && !found->destroyAt) {
+-					deadlines.emplace(found->msgId, now + found->ttl);
++				if (Ttl::CanStart(*found)) {
++					const auto deadline = Ttl::Deadline(*found, now);
++					deadlines.emplace(found->msgId, deadline);
+@@ -2788,1 +2233,0 @@
+-		constexpr auto kPageLimit = 256;
+@@ -2795,1 +2240,1 @@
+-				.limit = kPageLimit,
++				.limit = Ttl::kReadPage,
+@@ -2865,1 +2309,0 @@
+-	constexpr auto kPageLimit = 256;
+@@ -2872,1 +2316,1 @@
+-			.limit = kPageLimit,
++			.limit = Ttl::kReadPage,
+@@ -2898,8 +2342,1 @@
+-		const auto schedule = _pendingReadReceipts.empty();
+-		const auto i = _pendingReadReceipts.find(maxDate);
+-		if (i == end(_pendingReadReceipts)) {
+-			_pendingReadReceipts.emplace(maxDate, readAt);
+-		} else {
+-			i->second = std::min(i->second, readAt);
+-		}
+-		if (schedule) {
++		if (Ttl::DeferReceipt(_pendingReadReceipts, maxDate, readAt)) {
+@@ -2933,3 +2370,2 @@
+-bool Chat::requestResend(int32 fromRaw, int32 tillRaw) {
+-	Expects(fromRaw <= tillRaw);
+-
++bool Chat::requestResend(Resend::Range range) {
++	const auto wire = Resend::ToWire(_state, range);
+@@ -2938,4 +2374,3 @@
+-			fromRaw
+-		).arg(
+-			tillRaw
+-		).arg(_state.rawId));
++			range.first)
++		.arg(range.last)
++		.arg(_state.rawId));
+@@ -2944,2 +2379,2 @@
+-			MTP_int(2 * fromRaw + xIn()),
+-			MTP_int(2 * tillRaw + xIn())));
++			MTP_int(wire.first),
++			MTP_int(wire.last)));
+@@ -2949,5 +2384,6 @@
+-	const auto parity = 1 - xIn();
+-	if ((startWire % 2) != parity
+-		|| (endWire % 2) != parity
+-		|| startWire > endWire
+-		|| startWire < 0) {
++	const auto [status, range] = _resends.check(
++		_state,
++		{ startWire, endWire },
++		crl::now());
++	switch (status) {
++	case Resend::Status::BadBounds:
+@@ -2956,4 +2392,1 @@
+-	}
+-	const auto fromRaw = startWire / 2;
+-	const auto tillRaw = endWire / 2;
+-	if (tillRaw - fromRaw >= 1000) {
++	case Resend::Status::TooLarge:
+@@ -2962,8 +2395,1 @@
+-	}
+-	const auto now = crl::now();
+-	if (now - _resendWindowStart > kResendWindow) {
+-		_resendWindowStart = now;
+-		_resendServedInWindow = 0;
+-	}
+-	_resendServedInWindow += (tillRaw - fromRaw + 1);
+-	if (_resendServedInWindow > kResendServedPerWindow) {
++	case Resend::Status::Throttled:
+@@ -2972,0 +2399,2 @@
++	case Resend::Status::Serve:
++		break;
+@@ -2976,19 +2404,4 @@
+-			fromRaw
+-		).arg(
+-			tillRaw
+-		).arg(_state.rawId));
+-	return serveResendRange(fromRaw, tillRaw, 1);
+-}
+-
+-bool Chat::maybeServeEarlyResend(const PendingInbound &message) {
+-	const auto primes = PrimesView(message.object);
+-	auto from = primes.data();
+-	auto parsed = SecretApi::MTPDecryptedMessage();
+-	if (!parsed.read(from, primes.data() + primes.size())
+-		|| parsed.type() != SecretApi::mtpc_decryptedMessageService) {
+-		return true;
+-	}
+-	const auto &data = parsed.c_decryptedMessageService();
+-	return (data.vaction().type()
+-			!= SecretApi::mtpc_decryptedMessageActionResend)
+-		|| applyInboundAction(message, data.vrandom_id().v, data.vaction());
++			range.first)
++		.arg(range.last)
++		.arg(_state.rawId));
++	return serveResendRange(range.first, range.last, 1);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -20,0 +21,5 @@
++#include "secret_chats/secret_chats_inbound_core.h"
++#include "secret_chats/secret_chats_outbox.h"
++#include "secret_chats/secret_chats_protocol.h"
++#include "secret_chats/secret_chats_rekey.h"
++#include "secret_chats/secret_chats_resend.h"
+@@ -21,0 +27,1 @@
++#include "secret_chats/secret_chats_ttl_core.h"
+@@ -189,3 +194,0 @@
+-	[[nodiscard]] int xIn() const {
+-		return _state.out ? 0 : 1;
+-	}
+@@ -229,13 +232,1 @@
+-	struct PreparedRekey {
+-		~PreparedRekey() {
+-			WipeAndClear(secret);
+-		}
+-
+-		bool accepting = false;
+-		int64 exchangeId = 0;
+-		QByteArray publicValue;
+-		QByteArray secret;
+-		QByteArray prime;
+-		int g = 0;
+-		int version = 0;
+-	};
++	void resetRekeyConfig();
+@@ -275,4 +265,0 @@
+-	enum class OutboxError {
+-		Invalid,
+-		StorageUnavailable,
+-	};
+@@ -283,2 +270,1 @@
+-		Storage::details::PendingDeletion request,
+-		bool notifyPeer);
++		Storage::details::PendingDeletion request);
+@@ -290,1 +275,0 @@
+-	void dropUnsentOp();
+@@ -314,22 +299,1 @@
+-	struct Decrypted {
+-		QByteArray object;
+-		int version = 2;
+-	};
+-
+-	InboundAdmission processEnvelope(
+-		const QByteArray &data,
+-		TimeId date,
+-		const EnvelopeFile &file);
+-	[[nodiscard]] std::optional<Decrypted> tryDecrypt(
+-		const QByteArray &key,
+-		bytes::const_span sealed) const;
+-	InboundAdmission handleDecrypted(
+-		QByteArray object,
+-		TimeId date,
+-		int version,
+-		const EnvelopeFile &file,
+-		uint64 keyFingerprint,
+-		bytes::const_span sealed);
+-	[[nodiscard]] bool decryptPending(PendingInbound &message) const;
+-	InboundAdmission processInbound(PendingInbound &&message);
+-	void drainPendingInbound();
++	[[nodiscard]] Inbound inbound();
+@@ -365,4 +329,1 @@
+-		std::vector<Storage::details::DeletionTarget> targets,
+-		Storage::details::DeletionOrigin origin,
+-		std::optional<
+-			Storage::details::InboundDeletionWitness> witness);
++		Storage::details::PendingDeletion request);
+@@ -403,3 +363,0 @@
+-	[[nodiscard]] bool isCovered(const HistoryRecord &record) const;
+-	[[nodiscard]] bool countdownOnOpen(const HistoryRecord &record) const;
+-	[[nodiscard]] bool peerReportsOpen(const HistoryRecord &record) const;
+@@ -426,1 +383,0 @@
+-	[[nodiscard]] std::vector<int> expiredRecordIndexes(TimeId now);
+@@ -472,1 +429,1 @@
+-	bool requestResend(int32 fromRaw, int32 tillRaw);
++	bool requestResend(Resend::Range range);
+@@ -474,1 +430,0 @@
+-	bool maybeServeEarlyResend(const PendingInbound &message);
+@@ -497,1 +453,1 @@
+-	std::vector<Fn<void()>> *_afterProtocolCommit = nullptr;
++	ProtocolTransaction _protocol;
+@@ -502,4 +458,1 @@
+-	base::flat_map<int32, int32> _deferredResends;
+-
+-	crl::time _resendWindowStart = 0;
+-	int _resendServedInWindow = 0;
++	Resend::Scheduler _resends;
+@@ -528,4 +481,1 @@
+-	TimeId _ttlRefusalRetryAt = 0;
+-	int _ttlRefusalDelaySeconds = 0;
+-	TimeId _ttlExpiredCursorDeadline = 0;
+-	int64 _ttlExpiredCursorId = 0;
++	Ttl::Scheduler _ttlScheduler;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_helpers.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat_helpers.h
+@@ -4,1 +4,1 @@
+-#include "secret_scheme.h"
++#include "secret_chats/secret_chats_outbox.h"
+@@ -8,9 +7,0 @@
+-[[nodiscard]] QByteArray BuildWrapper(
+-		ChatState &state,
+-		int xIn,
+-		const SecretApi::MTPDecryptedMessage &message);
+-[[nodiscard]] QByteArray BuildWrapper(
+-	int layer,
+-	int inSeqNo,
+-	int outSeqNo,
+-	const SecretApi::MTPDecryptedMessage &message);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_rekey.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_rekey.cpp
+@@ -13,0 +14,6 @@
++
++bool ReadyToRekey(const ChatState &state) {
++	return state.state == State::Ready
++		&& state.rekeyState == RekeyState::None;
++}
++
+@@ -15,13 +21,1 @@
+-	if (_state.state != State::Ready
+-		|| _state.rekeyState != RekeyState::None
+-		|| !_state.oldKey.isEmpty()
+-		|| _rekeyConfigPending
+-		|| _state.hisLayer < kRekeyMinLayer) {
+-		return;
+-	}
+-	const auto used = _state.keyOutCount + _state.keyInCount;
+-	const auto age = base::unixtime::now() - _state.keyCreatedAt;
+-	const auto due = (_state.keyOutCount > 0
+-			&& (used > kRekeyAfterUses || age > kRekeyAfterAge))
+-		|| (_state.keyInCount >= kRekeyInboundFallback);
+-	if (due) {
++	if (!_rekeyConfigPending && Rekey::Due(_state, base::unixtime::now())) {
+@@ -33,2 +27,1 @@
+-	if (_state.state != State::Ready
+-		|| _state.rekeyState != RekeyState::None
++	if (!ReadyToRekey(_state)
+@@ -81,12 +74,1 @@
+-	if (_state.state != State::Ready
+-		|| _state.rekeyState != RekeyState::None
+-		|| !_state.oldKey.isEmpty()
+-		|| !(_state.hisLayer >= kRekeyMinLayer)) {
+-		return;
+-	}
+-	const auto used = _state.keyOutCount + _state.keyInCount;
+-	const auto age = base::unixtime::now() - _state.keyCreatedAt;
+-	const auto due = (_state.keyOutCount > 0
+-			&& (used > kRekeyAfterUses || age > kRekeyAfterAge))
+-		|| (_state.keyInCount >= kRekeyInboundFallback);
+-	if (!due) {
++	if (!Rekey::Due(_state, base::unixtime::now())) {
+@@ -101,8 +83,4 @@
+-	auto prepared = std::make_unique<PreparedRekey>();
+-	prepared->accepting = (_state.rekeyState == RekeyState::Accepting);
+-	prepared->exchangeId = prepared->accepting
+-		? _state.rekeyExchangeId
+-		: base::RandomValue<int64>();
+-	prepared->prime = _state.dhPrime;
+-	prepared->g = _state.dhG;
+-	prepared->version = _state.dhVersion;
++	auto prepared = std::make_unique<PreparedRekey>(_state);
++	if (!prepared->accepting) {
++		prepared->exchangeId = base::RandomValue<int64>();
++	}
+@@ -148,9 +126,1 @@
+-	if (!prepared || _state.state != State::Ready) {
+-		return false;
+-	}
+-	if (prepared->accepting) {
+-		if (_state.rekeyState != RekeyState::Accepting
+-			|| _state.rekeyExchangeId != prepared->exchangeId) {
+-			return false;
+-		}
+-	} else if (_state.rekeyState != RekeyState::None) {
++	if (!prepared || !Rekey::CanApply(_state, *prepared)) {
+@@ -177,4 +147,4 @@
+-	_state.dhPrime = prepared.prime;
+-	_state.dhG = prepared.g;
+-	_state.dhVersion = prepared.version;
+-	_state.rekeyExchangeId = prepared.exchangeId;
++	if (!Rekey::ApplyPrepared(_state, prepared)) {
++		abortRekey(u"Bad g_a in requestKey."_q);
++		return true;
++	}
+@@ -182,9 +151,0 @@
+-		if (prepared.secret.isEmpty()) {
+-			abortRekey(u"Bad g_a in requestKey."_q);
+-			return true;
+-		}
+-		_state.rekeyKey = prepared.secret;
+-		_state.rekeyKeyFingerprint = KeyFingerprint(
+-			bytes::make_span(_state.rekeyKey));
+-		_state.rekeyState = RekeyState::Accepted;
+-		_state.rekeyGaOrB = {};
+@@ -202,3 +162,0 @@
+-	_state.rekeyExponent = prepared.secret;
+-	_state.rekeyGaOrB = prepared.publicValue;
+-	_state.rekeyState = RekeyState::Requested;
+@@ -218,2 +176,1 @@
+-	if (_state.rekeyState != RekeyState::Requested
+-		|| _state.rekeyExchangeId != exchangeId) {
++	if (!Rekey::AwaitingAccept(_state, exchangeId)) {
+@@ -237,6 +194,4 @@
+-	auto key = LeftPaddedKey(std::move(computed));
+-	const auto computedFingerprint = KeyFingerprint(
+-		bytes::make_span(
+-		key));
+-	if (computedFingerprint != fingerprint) {
+-		WipeAndClear(key);
++	if (!Rekey::BeginCommit(
++			_state,
++			LeftPaddedKey(std::move(computed)),
++			fingerprint)) {
+@@ -246,5 +200,0 @@
+-	_state.rekeyKey = std::move(key);
+-	_state.rekeyKeyFingerprint = computedFingerprint;
+-	_state.rekeyState = RekeyState::Committing;
+-	WipeAndClear(_state.rekeyExponent);
+-	_state.rekeyGaOrB = {};
+@@ -254,1 +204,1 @@
+-			MTP_long(computedFingerprint)))) {
++			MTP_long(fingerprint)))) {
+@@ -280,11 +230,2 @@
+-	Expects(_state.rekeyKey.size() == kKeySize);
+-
+-	WipeAndClear(_state.oldKey);
+-	_state.oldKey = _state.key;
+-	_state.oldKeyFingerprint = _state.keyFingerprint;
+-	_state.key = base::take(_state.rekeyKey);
+-	_state.keyFingerprint = std::exchange(_state.rekeyKeyFingerprint, 0);
+-	_state.keyCreatedAt = base::unixtime::now();
+-	_state.keyOutCount = 0;
+-	_state.keyInCount = 0;
+-	clearRekey();
++	Rekey::Adopt(_state, base::unixtime::now());
++	resetRekeyConfig();
+@@ -309,30 +250,20 @@
+-	if (_state.rekeyState == RekeyState::Requested) {
+-		if (exchangeId < _state.rekeyExchangeId) {
+-			LOG(("SecretChats Info: "
+-				"rekey collision, ours %1 wins over %2 in "
+-				"chat %3."
+-				).arg(
+-					_state.rekeyExchangeId
+-				).arg(
+-					exchangeId
+-				).arg(_state.rawId));
+-		} else if (exchangeId == _state.rekeyExchangeId) {
+-			LOG(("SecretChats Info: "
+-				"rekey collision with equal ids %1 in chat "
+-				"%2, both lost."
+-				).arg(
+-					exchangeId
+-				).arg(_state.rawId));
+-			clearRekey();
+-			persist();
+-		} else {
+-			LOG(("SecretChats Info: "
+-				"rekey collision, theirs %1 wins over %2 in "
+-				"chat %3."
+-				).arg(
+-					exchangeId
+-				).arg(
+-					_state.rekeyExchangeId
+-				).arg(_state.rawId));
+-			acceptRekeyReusingExponent(exchangeId, ga);
+-		}
++	using Request = Rekey::Request;
++	switch (Rekey::ResolveRequest(_state, exchangeId)) {
++	case Request::KeepLocal:
++		LOG(("SecretChats Info: "
++			"rekey collision, ours %1 wins over %2 in "
++			"chat %3."
++			).arg(
++				_state.rekeyExchangeId)
++			.arg(exchangeId)
++			.arg(_state.rawId));
++		return;
++	case Request::CancelBoth:
++		LOG(("SecretChats Info: "
++			"rekey collision with equal ids %1 in chat "
++			"%2, both lost."
++			).arg(
++				exchangeId)
++			.arg(_state.rawId));
++		clearRekey();
++		persist();
+@@ -340,8 +271,27 @@
+-	} else if (_state.rekeyState != RekeyState::None) {
+-		if (_state.rekeyState == RekeyState::Accepted
+-			&& exchangeId != _state.rekeyExchangeId) {
+-			LOG(("SecretChats Info: "
+-				"requestKey %1 supersedes accepted "
+-				"exchange %2 in chat %3."
+-				).arg(
+-					exchangeId)
++	case Request::ReuseExponent:
++		LOG(("SecretChats Info: "
++			"rekey collision, theirs %1 wins over %2 in "
++			"chat %3."
++			).arg(
++				exchangeId)
++			.arg(_state.rekeyExchangeId)
++			.arg(_state.rawId));
++		acceptRekeyReusingExponent(exchangeId, ga);
++		return;
++	case Request::Supersede:
++		LOG(("SecretChats Info: "
++			"requestKey %1 supersedes accepted "
++			"exchange %2 in chat %3."
++			).arg(
++				exchangeId)
++			.arg(_state.rekeyExchangeId)
++			.arg(_state.rawId));
++		abortRekey(u"Superseded by new requestKey."_q);
++		break;
++	case Request::Ignore:
++		LOG(
++			("SecretChats Info: "
++			"requestKey %1 during exchange %2 in chat %3, "
++			"ignoring."
++			).arg(
++				exchangeId)
+@@ -350,12 +300,3 @@
+-			abortRekey(u"Superseded by new requestKey."_q);
+-		} else {
+-			LOG(
+-				("SecretChats Info: "
+-				"requestKey %1 during exchange %2 in chat %3, "
+-				"ignoring."
+-				).arg(
+-					exchangeId)
+-					.arg(_state.rekeyExchangeId)
+-					.arg(_state.rawId));
+-			return;
+-		}
++		return;
++	case Request::Accept:
++		break;
+@@ -363,3 +304,1 @@
+-	_state.rekeyExchangeId = exchangeId;
+-	_state.rekeyGaOrB = ga;
+-	_state.rekeyState = RekeyState::Accepting;
++	Rekey::BeginAccept(_state, exchangeId, ga);
+@@ -385,2 +324,6 @@
+-	_state.rekeyExchangeId = exchangeId;
+-	if (computed.empty()) {
++	if (!Rekey::AcceptKey(
++			_state,
++			exchangeId,
++			computed.empty()
++				? QByteArray()
++				: LeftPaddedKey(std::move(computed)))) {
+@@ -390,4 +332,0 @@
+-	_state.rekeyKey = LeftPaddedKey(std::move(computed));
+-	_state.rekeyKeyFingerprint = KeyFingerprint(
+-		bytes::make_span(_state.rekeyKey));
+-	_state.rekeyState = RekeyState::Accepted;
+@@ -410,4 +349,1 @@
+-	const auto abortable = (_state.rekeyState == RekeyState::Requested)
+-		|| (_state.rekeyState == RekeyState::Accepting)
+-		|| (_state.rekeyState == RekeyState::Accepted);
+-	if (!abortable || _state.rekeyExchangeId != exchangeId) {
++	if (!Rekey::CanAbort(_state, exchangeId)) {
+@@ -433,1 +369,1 @@
+-	if (_afterProtocolCommit) {
++	if (_protocol.active()) {
+@@ -522,2 +458,2 @@
+-	if (_state.rekeyState != RekeyState::Accepted
+-		|| _state.rekeyExchangeId != exchangeId) {
++	const auto decision = Rekey::CheckCommit(_state, exchangeId, fingerprint);
++	if (decision == Rekey::Commit::Ignore) {
+@@ -532,1 +468,1 @@
+-	} else if (fingerprint != _state.rekeyKeyFingerprint) {
++	} else if (decision == Rekey::Commit::Discard) {
+@@ -554,0 +491,5 @@
++	resetRekeyConfig();
++	Rekey::Clear(_state);
++}
++
++void Chat::resetRekeyConfig() {
+@@ -559,6 +499,0 @@
+-	_state.rekeyState = RekeyState::None;
+-	_state.rekeyExchangeId = 0;
+-	WipeAndClear(_state.rekeyExponent);
+-	_state.rekeyGaOrB = {};
+-	WipeAndClear(_state.rekeyKey);
+-	_state.rekeyKeyFingerprint = 0;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp
+@@ -22,6 +21,0 @@
+-	for (const auto &target : session().local().secretChatDeletionTargets(
+-		id(),
+-		msgIds,
+-		{})) {
+-		targets.push_back(target);
+-	}
+@@ -29,3 +23,5 @@
+-		std::move(targets),
+-		Storage::details::DeletionOrigin::User,
+-		{});
++		Deletion::Request(
++			id().bare,
++			Storage::details::DeletionOrigin::User,
++			std::move(targets),
++			session().local().secretChatDeletionTargets(id(), msgIds, {})));
+@@ -37,9 +33,6 @@
+-	auto targets = std::vector<Storage::details::DeletionTarget>();
+-	for (const auto &randomId : randomIds) {
+-		if (!randomId.v) {
+-			continue;
+-		}
+-		constexpr auto kPageLimit = 1024;
+-		auto first = int64(1);
+-		while (true) {
+-			auto records = queryHeads({
++	auto request = Deletion::PeerRequest(
++		id().bare,
++		randomIds,
++		witness,
++		[&](uint64 randomId, int64 first) {
++			return queryHeads({
+@@ -48,2 +41,2 @@
+-				.randomId = uint64(randomId.v),
+-				.limit = kPageLimit,
++				.randomId = randomId,
++				.limit = Deletion::kPageLimit,
+@@ -51,31 +44,8 @@
+-			if (!records) {
+-				return {};
+-			} else if (records->empty()) {
+-				break;
+-			}
+-			const auto last = records->back().msgId;
+-			for (auto &record : *records) {
+-				if (record.randomId == uint64(randomId.v)) {
+-					targets.push_back({ record.msgId, record.randomId });
+-					(void)cacheHead(std::move(record));
+-				}
+-			}
+-			first = last + 1;
+-		}
+-	}
+-	auto wantedRandomIds = std::vector<quint64>();
+-	for (const auto &randomId : randomIds) {
+-		if (randomId.v) {
+-			wantedRandomIds.push_back(uint64(randomId.v));
+-		}
+-	}
+-	for (const auto &target : session().local().secretChatDeletionTargets(
+-		id(),
+-		{},
+-		wantedRandomIds)) {
+-		targets.push_back(target);
+-	}
+-	return deleteRecords(
+-		std::move(targets),
+-		Storage::details::DeletionOrigin::Peer,
+-		witness);
++		},
++		[&](HistoryRecord &&record) { return cacheHead(std::move(record)); },
++		[&](const std::vector<uint64> &ids) {
++			return session().local().secretChatDeletionTargets(id(), {}, ids);
++		});
++	return request
++		? deleteRecords(std::move(*request))
++		: Storage::DeletionResult();
+@@ -85,8 +55,2 @@
+-		std::vector<Storage::details::DeletionTarget> targets,
+-		Storage::details::DeletionOrigin origin,
+-		std::optional<
+-			Storage::details::InboundDeletionWitness> witness) {
+-	ranges::sort(targets);
+-	targets.erase(
+-		std::unique(targets.begin(), targets.end()),
+-		targets.end());
++		Storage::details::PendingDeletion request) {
++	const auto &targets = request.targets;
+@@ -107,9 +71,1 @@
+-	const auto result = beginDeletion(
+-		{
+-			.chatId = id().bare,
+-			.origin = origin,
+-			.inbound = witness,
+-			.targets = targets,
+-		},
+-		origin == Storage::details::DeletionOrigin::User
+-		&& _state.state == State::Ready);
++	const auto result = beginDeletion(request);
+@@ -125,1 +81,1 @@
+-		origin == Storage::details::DeletionOrigin::User);
++		request.origin == Storage::details::DeletionOrigin::User);
+@@ -210,11 +166,5 @@
+-	const Storage::details::PendingDeletion &request) {
+-	if (_state.state != State::Ready || request.chatId != id().bare)
+-		return false;
+-	auto randomIds = QVector<MTPlong>();
+-	randomIds.reserve(request.targets.size());
+-	for (const auto &target : request.targets) randomIds.push_back(
+-		MTP_long(target.randomId));
+-	return
+-		sendServiceAction(
+-			SecretApi::MTP_decryptedMessageActionDeleteMessages(
+-		MTP_vector<MTPlong>(randomIds)),
++		const Storage::details::PendingDeletion &request) {
++	const auto action = Deletion::Action(request, id().bare, _state.state);
++	return action
++		&& sendServiceAction(
++			*action,
+@@ -222,3 +172,1 @@
+-			[&] {
+-		return session().local().consumePeerDeletion(request);
+-	});
++			[&] { return session().local().consumePeerDeletion(request); });
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_deletion.h b/Telegram/SourceFiles/secret_chats/secret_chats_deletion.h
+@@ -3,1 +3,1 @@
+-#include "storage/storage_account_secret_chat_delete.h"
++#include "secret_chats/secret_chats_deletion_core.h"
+@@ -5,1 +5,1 @@
+-namespace SecretChats {
++namespace SecretChats::Deletion {
+@@ -7,6 +7,1 @@
+-enum class InboundAdmission {
+-	Accepted,
+-	Defer,
+-	UnknownKey,
+-	RetryStorage,
+-};
++constexpr auto kPageLimit = 1024;
+@@ -14,1 +9,1 @@
+-} // namespace SecretChats
++} // namespace SecretChats::Deletion
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_deletion_core.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_deletion_core.cpp
+@@ -0,0 +1,178 @@
++#include "secret_chats/secret_chats_deletion_core.h"
++
++namespace SecretChats::Deletion {
++namespace {
++
++constexpr auto kDeliveryBatch = 256;
++constexpr auto kMaxRetryDelay = 30000;
++
++} // namespace
++
++PendingDeletion Request(
++		uint64 chatId,
++		DeletionOrigin origin,
++		Targets targets,
++		Targets pending,
++		std::optional<InboundDeletionWitness> witness) {
++	targets.insert(end(targets), begin(pending), end(pending));
++	if (origin != DeletionOrigin::Expired) {
++		ranges::sort(targets);
++		targets.erase(
++			std::unique(begin(targets), end(targets)),
++			end(targets));
++	}
++	return {
++		.chatId = chatId,
++		.origin = origin,
++		.inbound = witness,
++		.targets = std::move(targets),
++	};
++}
++
++std::optional<PendingDeletion> PeerRequest(
++		uint64 chatId,
++		const QVector<MTPlong> &ids,
++		InboundDeletionWitness witness,
++		const Fn<std::optional<Heads>(uint64, int64)> &query,
++		const Fn<void(HistoryRecord&&)> &cache,
++		const Fn<Targets(const std::vector<uint64>&)> &pending) {
++	auto targets = Targets();
++	auto wanted = std::vector<uint64>();
++	for (const auto &id : ids) {
++		if (!id.v) {
++			continue;
++		}
++		const auto randomId = uint64(id.v);
++		wanted.push_back(randomId);
++		auto first = int64(1);
++		while (true) {
++			auto records = query(randomId, first);
++			if (!records) {
++				return std::nullopt;
++			} else if (records->empty()) {
++				break;
++			}
++			const auto last = records->back().msgId;
++			for (auto &record : *records) {
++				if (record.randomId == randomId) {
++					targets.push_back({ record.msgId, record.randomId });
++					cache(std::move(record));
++				}
++			}
++			first = last + 1;
++		}
++	}
++	return Request(
++		chatId,
++		DeletionOrigin::Peer,
++		std::move(targets),
++		pending(wanted),
++		witness);
++}
++
++bool ApplyPeer(
++		uint64 randomId,
++		int32 seq,
++		const Fn<std::optional<bool>()> &seen,
++		const Fn<Storage::DeletionResult(InboundDeletionWitness)> &apply,
++		const Fn<void()> &remember) {
++	const auto duplicate = seen();
++	if (!duplicate) {
++		return false;
++	} else if (*duplicate) {
++		return true;
++	}
++	if (!apply({ randomId, std::max(seq, 0) }).accepted()) {
++		return false;
++	}
++	remember();
++	return true;
++}
++
++bool NotifyPeer(const PendingDeletion &request, State state) {
++	return request.origin == DeletionOrigin::User && state == State::Ready;
++}
++
++bool Matches(const PendingDeletion &request, const OutboxOp &op) {
++	return ranges::binary_search(
++		request.targets,
++		DeletionTarget{ op.msgId, op.randomId });
++}
++
++auto Action(const PendingDeletion &request, uint64 chatId, State state)
++-> std::optional<SecretApi::MTPDecryptedMessageAction> {
++	if (state != State::Ready || request.chatId != chatId) {
++		return std::nullopt;
++	}
++	auto ids = QVector<MTPlong>();
++	ids.reserve(request.targets.size());
++	for (const auto &target : request.targets) {
++		ids.push_back(MTP_long(target.randomId));
++	}
++	return SecretApi::MTP_decryptedMessageActionDeleteMessages(
++		MTP_vector<MTPlong>(std::move(ids)));
++}
++
++Completion Finish(const Storage::DeletionResult &result, bool userDeletion) {
++	return {
++		.deliver = result.accepted() && userDeletion,
++		.retry = result.accepted()
++			&& result.advanced
++			&& result.token != Storage::details::DeletionToken(),
++	};
++}
++
++int RetryDelay(int delay, bool advanced) {
++	return advanced
++		? kInitialRetryDelay
++		: std::min(delay * 2, kMaxRetryDelay);
++}
++
++void Delivery::deliver(
++		const ChatState &state,
++		const Fn<std::optional<Requests>()> &fetch,
++		const Fn<bool(const PendingDeletion&)> &send,
++		const Fn<bool(const PendingDeletion&)> &consume) {
++	while (!full()) {
++		auto pending = fetch();
++		if (!pending) {
++			_retry = true;
++			return;
++		} else if (pending->empty()) {
++			return;
++		}
++		for (auto &request : *pending) {
++			const auto remaining = kDeliveryBatch - _delivered;
++			if (int(request.targets.size()) > remaining) {
++				request.targets.resize(remaining);
++			}
++			const auto done = (state.state == State::Closed)
++				? consume(request)
++				: send(request);
++			if (!done) {
++				_retry = true;
++				return;
++			}
++			_advanced = true;
++			_delivered += int(request.targets.size());
++			if (full()) {
++				_retry = true;
++				return;
++			}
++		}
++	}
++}
++
++bool Delivery::full() const {
++	return _delivered >= kDeliveryBatch;
++}
++
++bool Delivery::advanced() const {
++	return _advanced;
++}
++
++bool Delivery::retry() const {
++	return _retry;
++}
++
++} // namespace SecretChats::Deletion
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_deletion_core.h b/Telegram/SourceFiles/secret_chats/secret_chats_deletion_core.h
+@@ -0,0 +1,76 @@
++#pragma once
++
++#include "secret_chats/secret_chats_store.h"
++#include "secret_scheme.h"
++#include "storage/details/storage_secret_chat_deletion_snapshot.h"
++
++namespace SecretChats::Deletion {
++
++using Storage::details::DeletionOrigin;
++using Storage::details::DeletionTarget;
++using Storage::details::InboundDeletionWitness;
++using Storage::details::PendingDeletion;
++using Targets = std::vector<DeletionTarget>;
++using Requests = std::vector<PendingDeletion>;
++using Heads = std::vector<HistoryRecord>;
++
++constexpr auto kInitialRetryDelay = 1000;
++
++[[nodiscard]] PendingDeletion Request(
++		uint64 chatId,
++		DeletionOrigin origin,
++		Targets targets,
++		Targets pending = {},
++		std::optional<InboundDeletionWitness> witness = {});
++[[nodiscard]] std::optional<PendingDeletion> PeerRequest(
++		uint64 chatId,
++		const QVector<MTPlong> &ids,
++		InboundDeletionWitness witness,
++		const Fn<std::optional<Heads>(uint64, int64)> &query,
++		const Fn<void(HistoryRecord&&)> &cache,
++		const Fn<Targets(const std::vector<uint64>&)> &pending);
++[[nodiscard]] bool ApplyPeer(
++		uint64 randomId,
++		int32 seq,
++		const Fn<std::optional<bool>()> &seen,
++		const Fn<Storage::DeletionResult(InboundDeletionWitness)> &apply,
++		const Fn<void()> &remember);
++[[nodiscard]] bool NotifyPeer(const PendingDeletion &request, State state);
++[[nodiscard]] bool Matches(
++		const PendingDeletion &request,
++		const OutboxOp &op);
++[[nodiscard]] auto Action(
++		const PendingDeletion &request,
++		uint64 chatId,
++		State state)
++-> std::optional<SecretApi::MTPDecryptedMessageAction>;
++
++struct Completion {
++	bool deliver = false;
++	bool retry = false;
++};
++
++[[nodiscard]] Completion Finish(
++		const Storage::DeletionResult &result,
++		bool userDeletion);
++[[nodiscard]] int RetryDelay(int delay, bool advanced);
++
++class Delivery final {
++public:
++	void deliver(
++		const ChatState &state,
++		const Fn<std::optional<Requests>()> &fetch,
++		const Fn<bool(const PendingDeletion&)> &send,
++		const Fn<bool(const PendingDeletion&)> &consume);
++	[[nodiscard]] bool full() const;
++	[[nodiscard]] bool advanced() const;
++	[[nodiscard]] bool retry() const;
++
++private:
++	int _delivered = 0;
++	bool _retry = false;
++	bool _advanced = false;
++
++};
++
++} // namespace SecretChats::Deletion
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound_core.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_inbound_core.cpp
+@@ -0,0 +1,389 @@
++#include "secret_chats/secret_chats_inbound_core.h"
++
++#include "base/debug_log.h"
++#include "secret_chats/secret_chats_encryption.h"
++#include "secret_chats/secret_chats_rekey.h"
++#include "secret_chats/secret_chats_seq_no.h"
++#include "secret_chats/secret_chats_tl_view.h"
++
++namespace SecretChats {
++namespace {
++
++[[nodiscard]] QByteArray SerializeObject(
++		const SecretApi::MTPDecryptedMessage &message) {
++	auto serialized = mtpBuffer();
++	message.write(serialized);
++	const auto wipe = gsl::finally([&] {
++		bytes::set_with_const(bytes::make_span(serialized), gsl::byte());
++	});
++	return QByteArray(
++		reinterpret_cast<const char*>(serialized.constData()),
++		serialized.size() * sizeof(mtpPrime));
++}
++
++[[nodiscard]] std::optional<QByteArray> ExtractPendingObject(
++		const QByteArray &layer) {
++	if (layer.size() % int(sizeof(mtpPrime))) {
++		return std::nullopt;
++	}
++	const auto primes = PrimesView(layer);
++	auto from = primes.data();
++	const auto end = from + primes.size();
++	auto wrapper = SecretApi::MTPDecryptedMessageLayer();
++	if (!wrapper.read(from, end)) {
++		return std::nullopt;
++	}
++	return SerializeObject(wrapper.c_decryptedMessageLayer().vmessage());
++}
++
++} // namespace
++
++Inbound::Inbound(ChatState &state, Effects effects)
++: _state(state)
++, _effects(std::move(effects)) {
++}
++
++std::optional<SecretApi::MTPDecryptedMessage> Inbound::Parse(
++		const PendingInbound &message) {
++	const auto primes = PrimesView(message.object);
++	auto from = primes.data();
++	auto parsed = SecretApi::MTPDecryptedMessage();
++	if (!parsed.read(from, primes.data() + primes.size())) {
++		return std::nullopt;
++	}
++	return parsed;
++}
++
++std::vector<uint64> Inbound::Advance(
++		ChatState &state,
++		const PendingInbound &message) {
++	auto acknowledged = ApplyInboundSeqNo(state, message);
++	Rekey::CountInbound(state, message.keyFingerprint);
++	return acknowledged;
++}
++
++InboundAdmission Inbound::receive(
++		const QByteArray &data,
++		TimeId date,
++		const EnvelopeFile &file) {
++	if (_state.state == State::Closed) {
++		return InboundAdmission::Accepted;
++	} else if (_state.state != State::Ready) {
++		return InboundAdmission::RetryStorage;
++	} else if (data.size() < kEnvelopeSize + 16) {
++		LOG(("SecretChats Error: too short envelope in chat %1."
++			).arg(_state.rawId));
++		return InboundAdmission::Accepted;
++	}
++	auto fingerprint = uint64();
++	memcpy(&fingerprint, data.constData(), 8);
++	const auto sealed = bytes::make_span(data).subspan(8);
++	const auto key = Rekey::InboundKey(_state, fingerprint);
++	if (!key) {
++		LOG(
++			("SecretChats Info: unknown key fingerprint in chat "
++				"%1, deferred."
++			).arg(_state.rawId));
++		return InboundAdmission::UnknownKey;
++	}
++	auto decrypted = tryDecrypt(*key, sealed);
++	if (!decrypted) {
++		return InboundAdmission::Accepted;
++	}
++	if (key == &_state.rekeyKey) {
++		LOG(("SecretChats Info: "
++			"peer uses the new key of rekey %1 in chat "
++			"%2."
++			).arg(
++				_state.rekeyExchangeId)
++			.arg(_state.rawId));
++		if (!_effects.adoptKey()) {
++			return InboundAdmission::RetryStorage;
++		}
++	}
++	return handleDecrypted(
++		std::move(decrypted->object),
++		date,
++		decrypted->version,
++		file,
++		fingerprint,
++		sealed);
++}
++
++std::optional<Inbound::Decrypted> Inbound::tryDecrypt(
++		const QByteArray &key,
++		bytes::const_span sealed) const {
++	const auto keySpan = bytes::make_span(key);
++	const auto v2 = DecryptV2(keySpan, sealed, !_state.out);
++	if (v2) {
++		return Decrypted{ *v2, 2 };
++	}
++	const auto triedV1 = (v2.error() == DecryptError::BadMsgKey)
++		&& (_state.mtprotoV2Watermark != 0);
++	if (triedV1) {
++		if (const auto v1 = DecryptV1(keySpan, sealed)) {
++			return Decrypted{ *v1, 1 };
++		}
++	}
++	LOG(("SecretChats Error: "
++		"could not decrypt a message in chat %1 (v2 error %2%3)."
++		).arg(
++			_state.rawId)
++		.arg(int(v2.error()))
++		.arg(triedV1 ? u", v1 tried too"_q : QString()));
++	return std::nullopt;
++}
++
++InboundAdmission Inbound::handleDecrypted(
++		QByteArray object,
++		TimeId date,
++		int version,
++		const EnvelopeFile &file,
++		uint64 keyFingerprint,
++		bytes::const_span sealed) {
++	const auto wipeObject = gsl::finally([&] { WipeAndClear(object); });
++	Expects(object.size() % 4 == 0);
++
++	const auto primes = PrimesView(object);
++	const auto end = primes.data() + primes.size();
++
++	if (object.size() >= 4
++		&& *primes.data()
++			== SecretApi::mtpc_decryptedMessageService8) {
++		auto from = primes.data();
++		auto bare = SecretApi::MTPDecryptedMessage();
++		if (bare.read(from, end, SecretApi::mtpc_decryptedMessageService8)) {
++			const auto &fields = bare.c_decryptedMessageService8();
++			if (fields.vaction().type()
++				!= SecretApi::mtpc_decryptedMessageActionNotifyLayer) {
++				LOG(("SecretChats Error: unexpected bare service "
++					"action in chat %1.")
++					.arg(_state.rawId));
++				return InboundAdmission::Accepted;
++			}
++			return process({
++				.object = std::move(object),
++				.keyFingerprint = keyFingerprint,
++				.date = date,
++				.seq = -1,
++				.version = version,
++			});
++		}
++	}
++
++	auto from = primes.data();
++	auto wrapper = SecretApi::MTPDecryptedMessageLayer();
++	if (!wrapper.read(from, end)) {
++		LOG(
++			("SecretChats Error: could not parse a message in "
++				"chat %1."
++			).arg(_state.rawId));
++		_effects.notifyLayer();
++		return InboundAdmission::Accepted;
++	}
++	const auto &fields = wrapper.c_decryptedMessageLayer();
++	const auto randomBytes = fields.vrandom_bytes().v.size();
++	const auto layer = fields.vlayer().v;
++	if (randomBytes < 15 || randomBytes > 255) {
++		LOG(("SecretChats Error: bad random_bytes size %1 in chat %2."
++			).arg(
++				randomBytes)
++			.arg(_state.rawId));
++		return InboundAdmission::Accepted;
++	} else if (layer < 17) {
++		LOG(("SecretChats Error: bad layer %1 in chat %2."
++			).arg(
++				layer)
++			.arg(_state.rawId));
++		return InboundAdmission::Accepted;
++	}
++
++	const auto [status, outRaw, inRaw] = CheckInboundSeqNo(
++		_state,
++		{ fields.vin_seq_no().v, fields.vout_seq_no().v },
++		version,
++		Resend::IsPlaceholder(fields.vmessage()));
++	switch (status) {
++	case SeqNoStatus::BadParity:
++		return _effects.discard(u"Bad seq_no parity."_q);
++	case SeqNoStatus::Negative:
++		return _effects.discard(u"Negative seq_no."_q);
++	case SeqNoStatus::Old:
++		DEBUG_LOG(("SecretChats Info: dropping old seq %1 in chat %2."
++			).arg(
++				outRaw)
++			.arg(_state.rawId));
++		return InboundAdmission::Accepted;
++	case SeqNoStatus::AckDecreased:
++		return _effects.discard(u"in_seq_no is not monotonic."_q);
++	case SeqNoStatus::AckTooHigh:
++		return _effects.discard(u"in_seq_no is bigger than my out count."_q);
++	case SeqNoStatus::BelowVersion:
++		LOG(
++			("SecretChats Error: 1.0 above the 2.0 watermark in "
++				"chat %1."
++			).arg(_state.rawId));
++		return InboundAdmission::Accepted;
++	case SeqNoStatus::Ready:
++	case SeqNoStatus::Gap:
++		break;
++	}
++
++	if (layer > _state.hisLayer) {
++		_state.hisLayer = layer;
++		_effects.syncPeer();
++	}
++
++	auto message = PendingInbound{
++		.object = SerializeObject(fields.vmessage()),
++		.sealed = QByteArray(
++			reinterpret_cast<const char*>(sealed.data()),
++			sealed.size()),
++		.keyFingerprint = keyFingerprint,
++		.date = date,
++		.seq = outRaw,
++		.ack = inRaw,
++		.version = version,
++		.file = file,
++	};
++	const auto wipeMessage = gsl::finally([&] {
++		WipeAndClear(message.object);
++	});
++	if (status == SeqNoStatus::Gap) {
++		return queue(std::move(message));
++	}
++	const auto admission = process(std::move(message));
++	if (admission == InboundAdmission::Accepted) {
++		drain();
++	}
++	return admission;
++}
++
++InboundAdmission Inbound::queue(PendingInbound &&message) {
++	const auto outRaw = message.seq;
++	if (_state.pendingInbound.size() >= kMaxPendingInbound
++		&& !_state.pendingInbound.contains(outRaw)) {
++		LOG(("SecretChats Info: pending queue full in chat %1, "
++			"deferring %2."
++			).arg(
++				_state.rawId)
++			.arg(outRaw));
++		return InboundAdmission::Defer;
++	}
++	LOG(("SecretChats Info: gap %1..%2 in chat %3, queued."
++		).arg(
++			_state.inSeqNo)
++		.arg(outRaw)
++		.arg(_state.rawId));
++	if (const auto early = Resend::EarlyRequest(message)
++		; early
++		&& !_effects.earlyResend(
++			message,
++			early->c_decryptedMessageService())) {
++		return InboundAdmission::RetryStorage;
++	} else if (_state.state == State::Closed) {
++		return InboundAdmission::Accepted;
++	}
++	if (const auto range = Resend::Missing(_state, outRaw)) {
++		if (!_effects.requestResend(*range)) {
++			return InboundAdmission::RetryStorage;
++		}
++		_state.resendRequestedTill = range->last;
++	}
++	WipeAndClear(message.object);
++	_state.pendingInbound[outRaw] = std::move(message);
++	if (!_effects.persist()) {
++		LOG(("SecretChats Error: gap envelope persistence "
++			"refused."));
++		return InboundAdmission::RetryStorage;
++	}
++	return InboundAdmission::Accepted;
++}
++
++void Inbound::drain() {
++	while (!_state.pendingInbound.empty()
++		&& _state.pendingInbound.begin()->first < _state.inSeqNo) {
++		WipeAndClear(_state.pendingInbound.begin()->second.object);
++		_state.pendingInbound.erase(_state.pendingInbound.begin());
++	}
++	while (!_state.pendingInbound.empty()
++		&& _state.pendingInbound.begin()->first == _state.inSeqNo) {
++		auto i = _state.pendingInbound.begin();
++		auto next = i->second;
++		if (!decryptPending(next)) {
++			LOG(("SecretChats Error: could not decrypt queued "
++				"message %1 in chat %2.")
++				.arg(i->first)
++				.arg(_state.rawId));
++			return;
++		}
++		const auto seq = i->first;
++		next.ack = std::max(next.ack, _state.hisInSeqNo);
++		if (process(std::move(next))
++			== InboundAdmission::RetryStorage) {
++			return;
++		}
++		_state.pendingInbound.erase(seq);
++		_effects.persist();
++	}
++}
++
++bool Inbound::decryptPending(PendingInbound &message) const {
++	if (message.object.isEmpty() && !message.sealed.isEmpty()) {
++		const auto key = Rekey::InboundKey(_state, message.keyFingerprint);
++		if (!key) {
++			return false;
++		}
++		auto decrypted = tryDecrypt(*key, bytes::make_span(message.sealed));
++		if (!decrypted) {
++			return false;
++		}
++		const auto wipeDecrypted = gsl::finally([&] {
++			WipeAndClear(decrypted->object);
++		});
++		auto object = ExtractPendingObject(decrypted->object);
++		if (!object) {
++			LOG(("SecretChats Error: could not parse a queued "
++				"layer in "
++				"chat %1.")
++				.arg(_state.rawId));
++			return false;
++		}
++		message.object = std::move(*object);
++		message.version = decrypted->version;
++	}
++	return !message.object.isEmpty();
++}
++
++InboundAdmission Inbound::process(PendingInbound &&message) {
++	const auto wipeInbound = gsl::finally([&] {
++		WipeAndClear(message.object);
++	});
++	if (!decryptPending(message)) {
++		LOG(
++			("SecretChats Error: could not decrypt a queued "
++				"message in "
++			"chat %1.")
++				.arg(_state.rawId));
++		return InboundAdmission::Accepted;
++	}
++	if (message.seq >= 0) {
++		Assert(message.seq == _state.inSeqNo);
++		if (message.ack < _state.hisInSeqNo) {
++			return _effects.discard(
++				u"in_seq_no decreased along the stream."_q);
++		}
++	}
++	if (!_effects.apply(message)) {
++		LOG(
++			("SecretChats Error: not accepting a message in chat "
++				"%1: its "
++			"record did not reach the disk.")
++				.arg(_state.rawId));
++		return InboundAdmission::RetryStorage;
++	}
++	_effects.maybeRekey();
++	return InboundAdmission::Accepted;
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound_core.h b/Telegram/SourceFiles/secret_chats/secret_chats_inbound_core.h
+@@ -0,0 +1,70 @@
++#pragma once
++
++#include "base/bytes.h"
++#include "secret_chats/secret_chats_resend.h"
++
++namespace SecretChats {
++
++enum class InboundAdmission {
++	Accepted,
++	Defer,
++	UnknownKey,
++	RetryStorage,
++};
++
++class Inbound final {
++public:
++	struct Effects {
++		Fn<bool()> adoptKey;
++		Fn<void()> notifyLayer;
++		Fn<void()> syncPeer;
++		Fn<InboundAdmission(const QString&)> discard;
++		Fn<bool(
++			const PendingInbound&,
++			const SecretApi::MTPDdecryptedMessageService&)> earlyResend;
++		Fn<bool(Resend::Range)> requestResend;
++		Fn<bool()> persist;
++		Fn<bool(const PendingInbound&)> apply;
++		Fn<void()> maybeRekey;
++	};
++
++	Inbound(ChatState &state, Effects effects);
++
++	[[nodiscard]] InboundAdmission receive(
++		const QByteArray &data,
++		TimeId date,
++		const EnvelopeFile &file);
++	void drain();
++
++	[[nodiscard]] static std::optional<SecretApi::MTPDecryptedMessage> Parse(
++		const PendingInbound &message);
++	[[nodiscard]] static std::vector<uint64> Advance(
++		ChatState &state,
++		const PendingInbound &message);
++
++private:
++	struct Decrypted {
++		QByteArray object;
++		int version = 2;
++	};
++
++	[[nodiscard]] std::optional<Decrypted> tryDecrypt(
++		const QByteArray &key,
++		bytes::const_span sealed) const;
++	[[nodiscard]] InboundAdmission handleDecrypted(
++		QByteArray object,
++		TimeId date,
++		int version,
++		const EnvelopeFile &file,
++		uint64 keyFingerprint,
++		bytes::const_span sealed);
++	[[nodiscard]] bool decryptPending(PendingInbound &message) const;
++	[[nodiscard]] InboundAdmission process(PendingInbound &&message);
++	[[nodiscard]] InboundAdmission queue(PendingInbound &&message);
++
++	ChatState &_state;
++	Effects _effects;
++
++};
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -112,3 +111,0 @@
+-		if (unlocked) {
+-			scheduleHintRefresh();
+-		}
+@@ -122,1 +119,1 @@
+-			_deletionRetryDelay = kInitialDeletionRetryDelay;
++			_deletionRetryDelay = Deletion::kInitialRetryDelay;
+@@ -128,14 +124,0 @@
+-void Instance::scheduleHintRefresh() {
+-	if (_hintTimer.isActive()) {
+-		return;
+-	}
+-	_hintTimer.setCallback([=] {
+-		const auto until = _session->local().computeSecretChatHintUntil();
+-		if (until && *until != _session->settings().secretChatHintUntil()) {
+-			_session->settings().setSecretChatHintUntil(*until);
+-			_session->saveSettings();
+-		}
+-	});
+-	_hintTimer.callOnce(0);
+-}
+-
+@@ -195,1 +177,0 @@
+-	scheduleHintRefresh();
+@@ -355,1 +336,0 @@
+-	scheduleHintRefresh();
+@@ -875,1 +855,0 @@
+-	scheduleHintRefresh();
+@@ -904,1 +883,0 @@
+-	scheduleHintRefresh();
+@@ -909,1 +887,0 @@
+-	scheduleHintRefresh();
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -14,0 +15,1 @@
++#include "secret_chats/secret_chats_inbound_core.h"
+@@ -314,1 +314,0 @@
+-	static constexpr auto kInitialDeletionRetryDelay = 1000;
+@@ -316,1 +316,1 @@
+-	int _deletionRetryDelay = kInitialDeletionRetryDelay;
++	int _deletionRetryDelay = Deletion::kInitialRetryDelay;
+@@ -338,2 +337,0 @@
+-	void scheduleHintRefresh();
+-	base::Timer _hintTimer;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_outbox.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_outbox.cpp
+@@ -0,0 +1,242 @@
++#include "secret_chats/secret_chats_outbox.h"
++
++#include "base/random.h"
++#include "secret_chats/secret_chats_encryption.h"
++#include "secret_chats/secret_chats_seq_no.h"
++#include "secret_chats/secret_chats_tl_view.h"
++
++namespace SecretChats {
++namespace ChatHelpers {
++namespace {
++
++constexpr auto kWrapperRandomBytes = 15;
++
++} // namespace
++
++QByteArray BuildWrapper(
++		ChatState &state,
++		const SecretApi::MTPDecryptedMessage &message) {
++	const auto wire = TakeOutgoingSeqNo(state);
++	return BuildWrapper(state.hisLayer, wire.in, wire.out, message);
++}
++
++QByteArray BuildWrapper(
++		int layer,
++		int inSeqNo,
++		int outSeqNo,
++		const SecretApi::MTPDecryptedMessage &message) {
++	auto randomBytes = QByteArray(kWrapperRandomBytes, Qt::Uninitialized);
++	base::RandomFill(randomBytes.data(), randomBytes.size());
++	const auto supported = std::clamp(
++		layer,
++		73,
++		int(SecretApi::details::kCurrentLayer));
++	const auto wrapped = SecretApi::MTPDecryptedMessageLayer(
++		SecretApi::MTP_decryptedMessageLayer(
++			MTP_bytes(randomBytes),
++			MTP_int(supported),
++			MTP_int(inSeqNo),
++			MTP_int(outSeqNo),
++			message));
++	auto serialized = mtpBuffer();
++	wrapped.write(serialized);
++	return QByteArray(
++		reinterpret_cast<const char*>(serialized.constData()),
++		serialized.size() * sizeof(mtpPrime));
++}
++
++} // namespace ChatHelpers
++
++namespace Outbox {
++void Enqueue(ChatState &state, OutboxOp &&op) {
++	auto wire = Encrypt(
++		bytes::make_span(state.key),
++		state.keyFingerprint,
++		bytes::make_span(op.wrapper),
++		state.out);
++	WipeAndClear(op.wrapper);
++	op.wrapper = std::move(wire);
++	op.inSeqNo = state.inSeqNo;
++	++state.keyOutCount;
++	state.outbox.push_back(std::move(op));
++}
++
++void Rollback(ChatState &state) {
++	auto &op = state.outbox.back();
++	const auto seq = op.seq;
++	WipeAndClear(op.wrapper);
++	state.outSeqNo = seq;
++	state.outbox.pop_back();
++	--state.keyOutCount;
++}
++
++auto StoredWrapper(const OutboxOp &op, QByteArray entry)
++-> base::expected<QByteArray, OutboxError> {
++	auto stored = DeserializeOutboxOp(entry);
++	WipeAndClear(entry);
++	if (!stored
++		|| stored->randomId != op.randomId
++		|| stored->sent != op.sent
++		|| stored->inSeqNo != op.inSeqNo
++		|| stored->seq != op.seq
++		|| stored->msgId != op.msgId
++		|| stored->service != op.service
++		|| stored->file != op.file) {
++		if (stored) {
++			WipeAndClear(stored->wrapper);
++		}
++		return base::make_unexpected(OutboxError::Invalid);
++	}
++	return std::move(stored->wrapper);
++}
++
++OutboxOp *Find(ChatState &state, uint64 randomId) {
++	const auto i = ranges::find(state.outbox, randomId, &OutboxOp::randomId);
++	return (i != end(state.outbox)) ? &*i : nullptr;
++}
++
++std::vector<uint64> Acknowledge(ChatState &state) {
++	auto acknowledged = std::vector<uint64>();
++	std::erase_if(state.outbox, [&](OutboxOp &op) {
++		if (!op.sent || op.seq >= state.hisInSeqNo) {
++			return false;
++		}
++		acknowledged.push_back(op.randomId);
++		WipeAndClear(op.wrapper);
++		return true;
++	});
++	return acknowledged;
++}
++
++bool CanFinish(
++		const OutboxOp *op,
++		const std::optional<EnvelopeFile> &file) {
++	return op && !op->sent && !(op->service && file);
++}
++
++auto Finish(
++		ChatState &state,
++		uint64 randomId,
++		const std::optional<EnvelopeFile> &file,
++		const ReadWrapper &read)
++-> base::expected<OutboxOp*, OutboxError> {
++	const auto staged = ranges::find(
++		state.outbox,
++		randomId,
++		&OutboxOp::randomId);
++	Assert(staged != end(state.outbox));
++	if ((file && !file->id) || staged->seq < state.hisInSeqNo) {
++		WipeAndClear(staged->wrapper);
++		state.outbox.erase(staged);
++		return nullptr;
++	}
++	if (staged->storedCiphertext) {
++		auto loaded = read(*staged);
++		if (!loaded || loaded->isEmpty()) {
++			return base::make_unexpected(OutboxError::Invalid);
++		}
++		staged->wrapper = std::move(*loaded);
++		staged->storedCiphertext = false;
++	}
++	staged->sent = true;
++	if (file) {
++		staged->file = {
++			.kind = OutboxFileKind::Remote,
++			.id = file->id,
++			.accessHash = file->accessHash,
++		};
++	}
++	return &*staged;
++}
++
++Failure OnFailure(
++		base::flat_map<uint64, int> &retries,
++		uint64 randomId,
++		const QString &type) {
++	if (type == u"ENCRYPTION_DECLINED"_q
++		|| type == u"CHAT_ID_INVALID"_q
++		|| type == u"ENCRYPTION_ID_INVALID"_q) {
++		return Failure::Close;
++	}
++	const auto count = ++retries[randomId];
++	return (type == u"MSG_WAIT_FAILED"_q && count <= 5)
++		? Failure::Retry
++		: Failure::Fail;
++}
++
++auto Replacement(
++		const ChatState &state,
++		const OutboxOp &op)
++-> base::expected<OutboxOp, OutboxError> {
++	auto next = OutboxOp();
++	next.randomId = op.randomId;
++	next.seq = op.seq;
++	next.sent = op.sent;
++	next.service = true;
++	if (op.seq < state.hisInSeqNo) {
++		return next;
++	}
++	next.inSeqNo = op.inSeqNo;
++	if (op.inSeqNo < 0
++		|| op.inSeqNo > INT_MAX / 2
++		|| op.seq > INT_MAX / 2
++		|| state.key.size() != kKeySize) {
++		return base::make_unexpected(OutboxError::Invalid);
++	}
++	const auto parity = state.out ? 0 : 1;
++	auto plain = ChatHelpers::BuildWrapper(
++		state.hisLayer,
++		2 * op.inSeqNo + parity,
++		2 * op.seq + (1 - parity),
++		SecretApi::MTP_decryptedMessageService(
++			MTP_long(op.randomId),
++			SecretApi::MTP_decryptedMessageActionNoop()));
++	const auto wipePlain = gsl::finally([&] { WipeAndClear(plain); });
++	next.wrapper = Encrypt(
++		bytes::make_span(state.key),
++		state.keyFingerprint,
++		bytes::make_span(plain),
++		state.out);
++	return next;
++}
++
++std::vector<Pending> ApplyReplacements(
++		ChatState &state,
++		std::vector<OutboxOp> &&replacements,
++		base::flat_map<uint64, int> &retries,
++		const Fn<bool(uint64)> &inFlight) {
++	auto retired = std::vector<int32>();
++	auto pending = std::vector<Pending>();
++	for (auto &next : replacements) {
++		const auto send = !next.sent || inFlight(next.randomId);
++		pending.push_back({
++			next.randomId,
++			next.seq,
++			send && !next.wrapper.isEmpty(),
++		});
++		retries.remove(next.randomId);
++		const auto i = ranges::lower_bound(
++			state.outbox,
++			next.seq,
++			ranges::less(),
++			&OutboxOp::seq);
++		if (i == end(state.outbox) || i->seq != next.seq) {
++			continue;
++		}
++		WipeAndClear(i->wrapper);
++		if (next.wrapper.isEmpty()) {
++			retired.push_back(next.seq);
++		} else {
++			*i = std::move(next);
++		}
++	}
++	if (!retired.empty()) {
++		std::erase_if(state.outbox, [&](const OutboxOp &op) {
++			return ranges::binary_search(retired, op.seq);
++		});
++	}
++	return pending;
++}
++
++} // namespace Outbox
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_outbox.h b/Telegram/SourceFiles/secret_chats/secret_chats_outbox.h
+@@ -0,0 +1,74 @@
++#pragma once
++
++#include "base/expected.h"
++#include "secret_chats/secret_chats_store.h"
++#include "secret_scheme.h"
++
++namespace SecretChats {
++
++enum class OutboxError {
++	Invalid,
++	StorageUnavailable,
++};
++
++namespace ChatHelpers {
++
++[[nodiscard]] QByteArray BuildWrapper(
++		ChatState &state,
++		const SecretApi::MTPDecryptedMessage &message);
++[[nodiscard]] QByteArray BuildWrapper(
++		int layer,
++		int inSeqNo,
++		int outSeqNo,
++		const SecretApi::MTPDecryptedMessage &message);
++
++} // namespace ChatHelpers
++
++namespace Outbox {
++
++enum class Failure {
++	Close,
++	Retry,
++	Fail,
++};
++
++struct Pending {
++	uint64 randomId = 0;
++	int32 seq = 0;
++	bool send = false;
++};
++
++using ReadWrapper = Fn<base::expected<QByteArray, OutboxError>(
++	const OutboxOp&)>;
++
++void Enqueue(ChatState &state, OutboxOp &&op);
++void Rollback(ChatState &state);
++[[nodiscard]] auto StoredWrapper(const OutboxOp &op, QByteArray entry)
++-> base::expected<QByteArray, OutboxError>;
++[[nodiscard]] OutboxOp *Find(ChatState &state, uint64 randomId);
++[[nodiscard]] std::vector<uint64> Acknowledge(ChatState &state);
++[[nodiscard]] bool CanFinish(
++		const OutboxOp *op,
++		const std::optional<EnvelopeFile> &file);
++[[nodiscard]] auto Finish(
++		ChatState &state,
++		uint64 randomId,
++		const std::optional<EnvelopeFile> &file,
++		const ReadWrapper &read)
++-> base::expected<OutboxOp*, OutboxError>;
++[[nodiscard]] Failure OnFailure(
++		base::flat_map<uint64, int> &retries,
++		uint64 randomId,
++		const QString &type);
++[[nodiscard]] auto Replacement(
++		const ChatState &state,
++		const OutboxOp &op)
++-> base::expected<OutboxOp, OutboxError>;
++[[nodiscard]] std::vector<Pending> ApplyReplacements(
++		ChatState &state,
++		std::vector<OutboxOp> &&replacements,
++		base::flat_map<uint64, int> &retries,
++		const Fn<bool(uint64)> &inFlight);
++
++} // namespace Outbox
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_outbox_revoke.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_outbox_revoke.cpp
+@@ -10,1 +9,0 @@
+-#include "secret_chats/secret_chats_chat_helpers.h"
+@@ -13,1 +12,1 @@
+-#include "secret_chats/secret_chats_tl_view.h"
++#include "secret_chats/secret_chats_outbox.h"
+@@ -37,11 +36,3 @@
+-		auto &next = replacements.emplace_back();
+-		next.randomId = op.randomId;
+-		next.seq = op.seq;
+-		next.sent = op.sent;
+-		next.service = true;
+-		if (op.seq < _state.hisInSeqNo) {
+-			continue;
+-		}
+-		next.inSeqNo = op.inSeqNo;
+-		if (op.inSeqNo < 0 || op.inSeqNo > INT_MAX / 2 || op.seq > INT_MAX / 2 || _state.key.size() != kKeySize) {
+-			return base::make_unexpected(OutboxError::Invalid);
++		auto next = Outbox::Replacement(_state, op);
++		if (!next) {
++			return base::make_unexpected(next.error());
+@@ -49,14 +40,1 @@
+-		auto plain = ChatHelpers::BuildWrapper(
+-			_state.hisLayer,
+-			2 * op.inSeqNo + xIn(),
+-			2 * op.seq + (1 - xIn()),
+-			SecretApi::MTP_decryptedMessageService(
+-				MTP_long(op.randomId),
+-				SecretApi::MTP_decryptedMessageActionNoop()));
+-		const auto wipePlain = gsl::finally([&] { WipeAndClear(plain); });
+-		next.wrapper = Encrypt(
+-			bytes::make_span(_state.key),
+-			_state.keyFingerprint,
+-			bytes::make_span(plain),
+-			_state.out);
+-		next.wireEncrypted = true;
++		replacements.push_back(std::move(*next));
+@@ -77,35 +55,5 @@
+-	struct Pending {
+-		uint64 randomId = 0;
+-		int32 seq = 0;
+-		bool send = false;
+-	};
+-	auto retired = std::vector<int32>();
+-	auto pending = std::vector<Pending>();
+-	for (auto &next : replacements) {
+-		const auto send = !next.sent || _sendRequests.contains(next.randomId);
+-		pending.push_back({
+-			next.randomId,
+-			next.seq,
+-			send && !next.wrapper.isEmpty(),
+-		});
+-		_sendRetries.remove(next.randomId);
+-		const auto i = ranges::lower_bound(
+-			_state.outbox,
+-			next.seq,
+-			ranges::less(),
+-			&OutboxOp::seq);
+-		if (i == end(_state.outbox) || i->seq != next.seq) {
+-			continue;
+-		}
+-		WipeAndClear(i->wrapper);
+-		if (next.wrapper.isEmpty()) {
+-			retired.push_back(next.seq);
+-		} else {
+-			*i = std::move(next);
+-		}
+-	}
+-	if (!retired.empty()) {
+-		std::erase_if(_state.outbox, [&](const OutboxOp &op) {
+-			return ranges::binary_search(retired, op.seq);
+-		});
+-	}
++	auto pending = Outbox::ApplyReplacements(
++		_state,
++		std::move(replacements),
++		_sendRetries,
++		[&](uint64 id) { return _sendRequests.contains(id); });
+@@ -227,2 +175,2 @@
+-		Storage::details::PendingDeletion request,
+-		bool notifyPeer) {
++		Storage::details::PendingDeletion request) {
++	const auto notifyPeer = Deletion::NotifyPeer(request, _state.state);
+@@ -232,5 +180,1 @@
+-		[&](const OutboxOp &op) {
+-			return ranges::binary_search(
+-				request.targets,
+-				Storage::details::DeletionTarget{ op.msgId, op.randomId });
+-		},
++		[&](const OutboxOp &op) { return Deletion::Matches(request, op); },
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_protocol.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_protocol.cpp
+@@ -0,0 +1,53 @@
++#include "secret_chats/secret_chats_protocol.h"
++
++namespace SecretChats {
++
++bool ProtocolTransaction::active() const {
++	return _effects != nullptr;
++}
++
++bool ProtocolTransaction::commit(
++		not_null<base::has_weak_ptr*> owner,
++		ChatState &state,
++		base::flat_map<uint64, int> &sendRetries,
++		const Fn<bool()> &operation,
++		const Fn<bool()> &persist,
++		const Fn<bool(const Fn<bool()>&)> &transaction) {
++	const auto apply = [&] { return operation() && persist(); };
++	if (active()) {
++		return transaction(apply);
++	}
++
++	auto previous = state;
++	const auto wipe = gsl::finally([&] { WipeState(previous); });
++	auto retries = sendRetries;
++	auto effects = std::vector<Fn<void()>>();
++	const auto committed = transaction([&] {
++		_effects = &effects;
++		const auto reset = gsl::finally([&] { _effects = nullptr; });
++		return apply();
++	});
++	if (!committed) {
++		std::swap(state, previous);
++		std::swap(sendRetries, retries);
++		return false;
++	}
++	const auto weak = base::make_weak(owner);
++	for (auto &effect : effects) {
++		if (!weak) {
++			break;
++		}
++		effect();
++	}
++	return true;
++}
++
++void ProtocolTransaction::afterCommit(Fn<void()> effect) {
++	if (_effects) {
++		_effects->push_back(std::move(effect));
++	} else {
++		effect();
++	}
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_protocol.h b/Telegram/SourceFiles/secret_chats/secret_chats_protocol.h
+@@ -0,0 +1,25 @@
++#pragma once
++
++#include "base/weak_ptr.h"
++#include "secret_chats/secret_chats_store.h"
++
++namespace SecretChats {
++
++class ProtocolTransaction final {
++public:
++	[[nodiscard]] bool active() const;
++	[[nodiscard]] bool commit(
++		not_null<base::has_weak_ptr*> owner,
++		ChatState &state,
++		base::flat_map<uint64, int> &sendRetries,
++		const Fn<bool()> &operation,
++		const Fn<bool()> &persist,
++		const Fn<bool(const Fn<bool()>&)> &transaction);
++	void afterCommit(Fn<void()> effect);
++
++private:
++	std::vector<Fn<void()>> *_effects = nullptr;
++
++};
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_protocol_transaction.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_protocol_transaction.cpp
+@@ -21,13 +21,8 @@
+-	if (_afterProtocolCommit) {
+-		return local.secretChatTransaction([&] { return operation()
+-			&& persist(); }, retryable);
+-	}
+-	auto previous = _state;
+-	const auto wipe = gsl::finally([&] { WipeState(previous); });
+-	auto retries = _sendRetries;
+-	auto effects = std::vector<Fn<void()>>();
+-	const auto committed = local.secretChatTransaction(
+-		[&] {
+-		_afterProtocolCommit = &effects;
+-		const auto reset = gsl::finally([&] {
+-			_afterProtocolCommit = nullptr;
++	return _protocol.commit(
++		this,
++		_state,
++		_sendRetries,
++		operation,
++		[this] { return persist(); },
++		[&](const Fn<bool()> &apply) {
++			return local.secretChatTransaction(apply, retryable);
+@@ -35,16 +29,0 @@
+-		return operation() && persist();
+-	},
+-		retryable);
+-	if (!committed) {
+-		std::swap(_state, previous);
+-		std::swap(_sendRetries, retries);
+-		return false;
+-	}
+-	const auto weak = base::make_weak(this);
+-	for (auto &effect : effects) {
+-		if (!weak) {
+-			break;
+-		}
+-		effect();
+-	}
+-	return true;
+@@ -54,5 +33,1 @@
+-	if (_afterProtocolCommit) {
+-		_afterProtocolCommit->push_back(std::move(effect));
+-	} else {
+-		effect();
+-	}
++	_protocol.afterCommit(std::move(effect));
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_rekey.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_rekey.cpp
+@@ -0,0 +1,186 @@
++#include "secret_chats/secret_chats_rekey.h"
++
++#include "secret_chats/secret_chats_encryption.h"
++
++namespace SecretChats {
++
++PreparedRekey::PreparedRekey(const ChatState &state)
++: accepting(state.rekeyState == RekeyState::Accepting)
++, exchangeId(accepting ? state.rekeyExchangeId : 0)
++, prime(state.dhPrime)
++, g(state.dhG)
++, version(state.dhVersion) {
++}
++
++PreparedRekey::~PreparedRekey() {
++	WipeAndClear(secret);
++}
++
++namespace Rekey {
++namespace {
++
++constexpr auto kRekeyAfterUses = 100;
++constexpr auto kRekeyAfterAge = TimeId(7 * 24 * 60 * 60);
++constexpr auto kRekeyInboundFallback = 120;
++constexpr auto kRekeyMinLayer = 20;
++
++} // namespace
++
++bool Due(const ChatState &state, TimeId now) {
++	if (state.state != State::Ready
++		|| state.rekeyState != RekeyState::None
++		|| !state.oldKey.isEmpty()
++		|| state.hisLayer < kRekeyMinLayer) {
++		return false;
++	}
++	const auto used = state.keyOutCount + state.keyInCount;
++	const auto age = now - state.keyCreatedAt;
++	return (state.keyOutCount > 0
++			&& (used > kRekeyAfterUses || age > kRekeyAfterAge))
++		|| (state.keyInCount >= kRekeyInboundFallback);
++}
++
++Request ResolveRequest(const ChatState &state, int64 id) {
++	if (state.rekeyState == RekeyState::Requested) {
++		return (id < state.rekeyExchangeId)
++			? Request::KeepLocal
++			: (id == state.rekeyExchangeId)
++			? Request::CancelBoth
++			: Request::ReuseExponent;
++	} else if (state.rekeyState == RekeyState::Accepted
++		&& id != state.rekeyExchangeId) {
++		return Request::Supersede;
++	}
++	return (state.rekeyState == RekeyState::None)
++		? Request::Accept
++		: Request::Ignore;
++}
++
++void BeginAccept(ChatState &state, int64 id, const QByteArray &ga) {
++	state.rekeyExchangeId = id;
++	state.rekeyGaOrB = ga;
++	state.rekeyState = RekeyState::Accepting;
++}
++
++bool CanApply(const ChatState &state, const PreparedRekey &prepared) {
++	return state.state == State::Ready
++		&& (prepared.accepting
++			? (state.rekeyState == RekeyState::Accepting
++				&& state.rekeyExchangeId == prepared.exchangeId)
++			: (state.rekeyState == RekeyState::None));
++}
++
++bool ApplyPrepared(ChatState &state, const PreparedRekey &prepared) {
++	state.dhPrime = prepared.prime;
++	state.dhG = prepared.g;
++	state.dhVersion = prepared.version;
++	if (prepared.accepting) {
++		return AcceptKey(state, prepared.exchangeId, prepared.secret);
++	}
++	state.rekeyExchangeId = prepared.exchangeId;
++	state.rekeyExponent = prepared.secret;
++	state.rekeyGaOrB = prepared.publicValue;
++	state.rekeyState = RekeyState::Requested;
++	return true;
++}
++
++bool AcceptKey(ChatState &state, int64 id, QByteArray key) {
++	state.rekeyExchangeId = id;
++	if (key.isEmpty()) {
++		return false;
++	}
++	state.rekeyKey = std::move(key);
++	state.rekeyKeyFingerprint = KeyFingerprint(
++		bytes::make_span(state.rekeyKey));
++	state.rekeyState = RekeyState::Accepted;
++	state.rekeyGaOrB = {};
++	return true;
++}
++
++bool AwaitingAccept(const ChatState &state, int64 id) {
++	return state.rekeyState == RekeyState::Requested
++		&& state.rekeyExchangeId == id;
++}
++
++bool BeginCommit(ChatState &state, QByteArray key, uint64 fingerprint) {
++	if (KeyFingerprint(bytes::make_span(key)) != fingerprint) {
++		WipeAndClear(key);
++		return false;
++	}
++	state.rekeyKey = std::move(key);
++	state.rekeyKeyFingerprint = fingerprint;
++	state.rekeyState = RekeyState::Committing;
++	WipeAndClear(state.rekeyExponent);
++	state.rekeyGaOrB = {};
++	return true;
++}
++
++Commit CheckCommit(const ChatState &state, int64 id, uint64 fingerprint) {
++	if (state.rekeyState != RekeyState::Accepted
++		|| state.rekeyExchangeId != id) {
++		return Commit::Ignore;
++	}
++	return (fingerprint == state.rekeyKeyFingerprint)
++		? Commit::Adopt
++		: Commit::Discard;
++}
++
++bool CanAbort(const ChatState &state, int64 id) {
++	return state.rekeyExchangeId == id
++		&& (state.rekeyState == RekeyState::Requested
++			|| state.rekeyState == RekeyState::Accepting
++			|| state.rekeyState == RekeyState::Accepted);
++}
++
++void Clear(ChatState &state) {
++	state.rekeyState = RekeyState::None;
++	state.rekeyExchangeId = 0;
++	WipeAndClear(state.rekeyExponent);
++	state.rekeyGaOrB = {};
++	WipeAndClear(state.rekeyKey);
++	state.rekeyKeyFingerprint = 0;
++}
++
++void ResetUsage(ChatState &state, TimeId now) {
++	state.keyCreatedAt = now;
++	state.keyOutCount = 0;
++	state.keyInCount = 0;
++}
++
++void Adopt(ChatState &state, TimeId now) {
++	Expects(state.rekeyKey.size() == kKeySize);
++
++	WipeAndClear(state.oldKey);
++	state.oldKey = state.key;
++	state.oldKeyFingerprint = state.keyFingerprint;
++	state.key = std::exchange(state.rekeyKey, QByteArray());
++	state.keyFingerprint = std::exchange(state.rekeyKeyFingerprint, 0);
++	ResetUsage(state, now);
++	Clear(state);
++}
++
++void CountInbound(ChatState &state, uint64 fingerprint) {
++	if (fingerprint && fingerprint == state.keyFingerprint) {
++		++state.keyInCount;
++		if (state.pendingInbound.empty()) {
++			WipeAndClear(state.oldKey);
++			state.oldKeyFingerprint = 0;
++		}
++	}
++}
++
++const QByteArray *InboundKey(const ChatState &state, uint64 fingerprint) {
++	if (fingerprint == state.keyFingerprint) {
++		return &state.key;
++	} else if (!state.oldKey.isEmpty()
++		&& fingerprint == state.oldKeyFingerprint) {
++		return &state.oldKey;
++	} else if (state.rekeyState == RekeyState::Accepted
++		&& fingerprint == state.rekeyKeyFingerprint) {
++		return &state.rekeyKey;
++	}
++	return nullptr;
++}
++
++} // namespace Rekey
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_rekey.h b/Telegram/SourceFiles/secret_chats/secret_chats_rekey.h
+@@ -0,0 +1,66 @@
++#pragma once
++
++#include "secret_chats/secret_chats_store.h"
++
++namespace SecretChats {
++
++struct PreparedRekey {
++	explicit PreparedRekey(const ChatState &state);
++	~PreparedRekey();
++
++	bool accepting = false;
++	int64 exchangeId = 0;
++	QByteArray publicValue;
++	QByteArray secret;
++	QByteArray prime;
++	int g = 0;
++	int version = 0;
++};
++
++namespace Rekey {
++
++enum class Request {
++	Accept,
++	KeepLocal,
++	CancelBoth,
++	ReuseExponent,
++	Supersede,
++	Ignore,
++};
++
++enum class Commit {
++	Ignore,
++	Discard,
++	Adopt,
++};
++
++[[nodiscard]] bool Due(const ChatState &state, TimeId now);
++[[nodiscard]] Request ResolveRequest(const ChatState &state, int64 id);
++void BeginAccept(ChatState &state, int64 id, const QByteArray &ga);
++[[nodiscard]] bool CanApply(
++		const ChatState &state,
++		const PreparedRekey &prepared);
++[[nodiscard]] bool ApplyPrepared(
++		ChatState &state,
++		const PreparedRekey &prepared);
++[[nodiscard]] bool AcceptKey(ChatState &state, int64 id, QByteArray key);
++[[nodiscard]] bool AwaitingAccept(const ChatState &state, int64 id);
++[[nodiscard]] bool BeginCommit(
++		ChatState &state,
++		QByteArray key,
++		uint64 fingerprint);
++[[nodiscard]] Commit CheckCommit(
++		const ChatState &state,
++		int64 id,
++		uint64 fingerprint);
++[[nodiscard]] bool CanAbort(const ChatState &state, int64 id);
++void Clear(ChatState &state);
++void ResetUsage(ChatState &state, TimeId now);
++void Adopt(ChatState &state, TimeId now);
++void CountInbound(ChatState &state, uint64 fingerprint);
++[[nodiscard]] const QByteArray *InboundKey(
++		const ChatState &state,
++		uint64 fingerprint);
++
++} // namespace Rekey
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_resend.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_resend.cpp
+@@ -0,0 +1,117 @@
++#include "secret_chats/secret_chats_resend.h"
++
++#include "secret_chats/secret_chats_tl_view.h"
++
++namespace SecretChats::Resend {
++namespace {
++
++constexpr auto kWindow = crl::time(60 * 1000);
++constexpr auto kServedPerWindow = 4096;
++constexpr auto kMaxRangeSize = 1000;
++constexpr auto kMaxRetryDelay = 30;
++
++} // namespace
++
++std::optional<Range> Missing(const ChatState &state, int32 seq) {
++	const auto last = seq - 1;
++	if (seq <= state.inSeqNo || last <= state.resendRequestedTill) {
++		return std::nullopt;
++	}
++	return Range{
++		std::max(state.inSeqNo, state.resendRequestedTill + 1),
++		last,
++	};
++}
++
++Range ToWire(const ChatState &state, Range range) {
++	const auto parity = state.out ? 0 : 1;
++	return { 2 * range.first + parity, 2 * range.last + parity };
++}
++
++Slot Select(
++		const ChatState &state,
++		int32 seq,
++		const base::flat_set<uint64> &pendingFailures) {
++	const auto i = ranges::find(state.outbox, seq, &OutboxOp::seq);
++	if (i == end(state.outbox)) {
++		return {};
++	}
++	return { &*i, !i->service && pendingFailures.contains(i->randomId) };
++}
++
++bool IsPlaceholder(const SecretApi::MTPDecryptedMessage &message) {
++	using namespace SecretApi;
++	if (message.type() != mtpc_decryptedMessageService) {
++		return false;
++	}
++	const auto &service = message.c_decryptedMessageService();
++	const auto &action = service.vaction();
++	if (action.type() != mtpc_decryptedMessageActionDeleteMessages) {
++		return false;
++	}
++	const auto &ids = action.c_decryptedMessageActionDeleteMessages()
++		.vrandom_ids().v;
++	return ids.size() == 1 && ids.front().v == service.vrandom_id().v;
++}
++
++std::optional<SecretApi::MTPDecryptedMessage> EarlyRequest(
++		const PendingInbound &message) {
++	const auto primes = PrimesView(message.object);
++	auto from = primes.data();
++	auto parsed = SecretApi::MTPDecryptedMessage();
++	if (!parsed.read(from, primes.data() + primes.size())
++		|| parsed.type() != SecretApi::mtpc_decryptedMessageService
++		|| parsed.c_decryptedMessageService().vaction().type()
++			!= SecretApi::mtpc_decryptedMessageActionResend) {
++		return std::nullopt;
++	}
++	return parsed;
++}
++
++Request Scheduler::check(const ChatState &state, Range wire, crl::time now) {
++	const auto parity = state.out ? 1 : 0;
++	if ((wire.first % 2) != parity
++		|| (wire.last % 2) != parity
++		|| wire.first > wire.last
++		|| wire.first < 0) {
++		return { Status::BadBounds, {} };
++	}
++	const auto range = Range{ wire.first / 2, wire.last / 2 };
++	const auto count = range.last - range.first + 1;
++	if (count > kMaxRangeSize) {
++		return { Status::TooLarge, {} };
++	}
++	if (now - _windowStart > kWindow) {
++		_windowStart = now;
++		_served = 0;
++	}
++	_served += count;
++	return {
++		(_served > kServedPerWindow) ? Status::Throttled : Status::Serve,
++		range,
++	};
++}
++
++bool Scheduler::defer(Range range) {
++	const auto [i, added] = _deferred.emplace(range.first, range.last);
++	if (!added) {
++		i->second = std::max(i->second, range.last);
++	}
++	return added;
++}
++
++std::optional<Retry> Scheduler::take(
++		const ChatState &state,
++		int32 first,
++		int delay) {
++	const auto last = _deferred.take(first);
++	if (!last || state.state != State::Ready || *last < state.hisInSeqNo) {
++		return std::nullopt;
++	}
++	return Retry{
++		{ std::max(first, state.hisInSeqNo), *last },
++		std::min(2 * delay, kMaxRetryDelay),
++	};
++}
++
++} // namespace SecretChats::Resend
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_resend.h b/Telegram/SourceFiles/secret_chats/secret_chats_resend.h
+@@ -0,0 +1,68 @@
++#pragma once
++
++#include "base/flat_set.h"
++#include "secret_chats/secret_chats_store.h"
++#include "secret_scheme.h"
++
++#include <crl/crl.h>
++
++namespace SecretChats::Resend {
++
++struct Range {
++	int32 first = 0;
++	int32 last = 0;
++};
++
++enum class Status {
++	Serve,
++	BadBounds,
++	TooLarge,
++	Throttled,
++};
++
++struct Request {
++	Status status;
++	Range range;
++};
++
++struct Retry {
++	Range range;
++	int delay = 0;
++};
++
++struct Slot {
++	const OutboxOp *op = nullptr;
++	bool skip = false;
++};
++
++[[nodiscard]] std::optional<Range> Missing(const ChatState &state, int32 seq);
++[[nodiscard]] Range ToWire(const ChatState &state, Range range);
++[[nodiscard]] Slot Select(
++		const ChatState &state,
++		int32 seq,
++		const base::flat_set<uint64> &pendingFailures);
++[[nodiscard]] bool IsPlaceholder(
++		const SecretApi::MTPDecryptedMessage &message);
++[[nodiscard]] std::optional<SecretApi::MTPDecryptedMessage> EarlyRequest(
++		const PendingInbound &message);
++
++class Scheduler final {
++public:
++	[[nodiscard]] Request check(
++		const ChatState &state,
++		Range wire,
++		crl::time now);
++	[[nodiscard]] bool defer(Range range);
++	[[nodiscard]] std::optional<Retry> take(
++		const ChatState &state,
++		int32 first,
++		int delay);
++
++private:
++	base::flat_map<int32, int32> _deferred;
++	crl::time _windowStart = 0;
++	int _served = 0;
++
++};
++
++} // namespace SecretChats::Resend
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_seq_no.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_seq_no.cpp
+@@ -0,0 +1,64 @@
++#include "secret_chats/secret_chats_seq_no.h"
++
++#include "secret_chats/secret_chats_outbox.h"
++#include "secret_chats/secret_chats_store.h"
++
++namespace SecretChats {
++
++WireSeqNo TakeOutgoingSeqNo(ChatState &state) {
++	const auto xIn = state.out ? 0 : 1;
++	const auto result = WireSeqNo{
++		.in = 2 * state.inSeqNo + xIn,
++		.out = 2 * state.outSeqNo + (1 - xIn),
++	};
++	++state.outSeqNo;
++	return result;
++}
++
++InboundSeqNo CheckInboundSeqNo(
++		const ChatState &state,
++		WireSeqNo wire,
++		int version,
++		bool resendPlaceholder) {
++	using Status = SeqNoStatus;
++	const auto xIn = state.out ? 0 : 1;
++	if ((wire.in % 2) != (1 - xIn) || (wire.out % 2) != xIn) {
++		return { Status::BadParity };
++	} else if (wire.in < 0 || wire.out < 0) {
++		return { Status::Negative };
++	}
++	const auto seq = wire.out / 2;
++	if (seq < state.inSeqNo) {
++		return { Status::Old, seq };
++	}
++	const auto placeholder = resendPlaceholder
++		&& seq <= state.resendRequestedTill
++		&& int64(wire.in) == int64(wire.out) + 1;
++	const auto ack = placeholder ? state.hisInSeqNo : wire.in / 2;
++	if (ack < state.hisInSeqNo) {
++		return { Status::AckDecreased };
++	} else if (ack > state.outSeqNo) {
++		return { Status::AckTooHigh };
++	} else if (version == 1
++		&& state.mtprotoV2Watermark >= 0
++		&& seq >= state.mtprotoV2Watermark) {
++		return { Status::BelowVersion };
++	}
++	return { (seq > state.inSeqNo) ? Status::Gap : Status::Ready, seq, ack };
++}
++
++std::vector<uint64> ApplyInboundSeqNo(
++		ChatState &state,
++		const PendingInbound &message) {
++	if (message.seq < 0) {
++		return {};
++	}
++	++state.inSeqNo;
++	state.hisInSeqNo = message.ack;
++	if (message.version == 2 && state.mtprotoV2Watermark < 0) {
++		state.mtprotoV2Watermark = message.seq;
++	}
++	return Outbox::Acknowledge(state);
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_seq_no.h b/Telegram/SourceFiles/secret_chats/secret_chats_seq_no.h
+@@ -0,0 +1,44 @@
++#pragma once
++
++#include "base/basic_types.h"
++
++#include <vector>
++
++namespace SecretChats {
++
++struct ChatState;
++struct PendingInbound;
++
++struct WireSeqNo {
++	int in = 0;
++	int out = 0;
++};
++
++enum class SeqNoStatus {
++	Ready,
++	Gap,
++	Old,
++	BadParity,
++	Negative,
++	AckDecreased,
++	AckTooHigh,
++	BelowVersion,
++};
++
++struct InboundSeqNo {
++	SeqNoStatus status;
++	int seq = 0;
++	int ack = 0;
++};
++
++[[nodiscard]] WireSeqNo TakeOutgoingSeqNo(ChatState &state);
++[[nodiscard]] InboundSeqNo CheckInboundSeqNo(
++		const ChatState &state,
++		WireSeqNo wire,
++		int version,
++		bool resendPlaceholder);
++[[nodiscard]] std::vector<uint64> ApplyInboundSeqNo(
++		ChatState &state,
++		const PendingInbound &message);
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_ttl.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_ttl.cpp
+@@ -18,7 +17,0 @@
+-namespace {
+-
+-constexpr auto kMaxExpiredBatch = std::size_t{ 256 };
+-constexpr auto kMaxExpiredFetch = int{ 1024 };
+-
+-} // namespace
+-
+@@ -36,53 +28,0 @@
+-std::vector<int> Chat::expiredRecordIndexes(TimeId now) {
+-	auto result = std::vector<int>();
+-	auto expired = std::vector<int64>();
+-	const auto ids = session().local().expiredSecretChatMessageIds(
+-		id(),
+-		now,
+-		kMaxExpiredFetch,
+-		_ttlExpiredCursorDeadline,
+-		_ttlExpiredCursorId);
+-	if (ids) {
+-		expired.reserve(std::min(ids->size(), kMaxExpiredBatch));
+-		for (const auto [msgId, deadline] : *ids) {
+-			_ttlExpiredCursorDeadline = deadline;
+-			_ttlExpiredCursorId = msgId;
+-			const auto index = ensureHead(msgId);
+-			if (index >= 0
+-				&& _history[index].msgId == msgId
+-				&& ExpiredAt(_history[index].destroyAt, now)) {
+-				expired.push_back(msgId);
+-				if (expired.size() == kMaxExpiredBatch) {
+-					break;
+-				}
+-			}
+-		}
+-		if (ids->empty()
+-			|| (ids->size() < std::size_t(kMaxExpiredFetch)
+-				&& expired.size() < kMaxExpiredBatch)) {
+-			_ttlExpiredCursorDeadline = 0;
+-			_ttlExpiredCursorId = 0;
+-		}
+-		result.reserve(expired.size());
+-		for (const auto msgId : expired) {
+-			const auto index = ensureHead(msgId);
+-			if (index >= 0) {
+-				result.push_back(index);
+-			}
+-		}
+-		std::sort(begin(result), end(result));
+-	} else {
+-		_ttlExpiredCursorDeadline = 0;
+-		_ttlExpiredCursorId = 0;
+-		for (auto i = 0; i != int(_history.size()); ++i) {
+-			if (ExpiredAt(_history[i].destroyAt, now)) {
+-				result.push_back(i);
+-				if (result.size() == kMaxExpiredBatch) {
+-					break;
+-				}
+-			}
+-		}
+-	}
+-	return result;
+-}
+-
+@@ -91,1 +31,12 @@
+-	const auto indexes = expiredRecordIndexes(now);
++	const auto indexes = _ttlScheduler.expiredIndexes(
++		now,
++		_history,
++		[&](TimeId after, int64 msgId) {
++			return session().local().expiredSecretChatMessageIds(
++				id(),
++				now,
++				Ttl::kExpiredFetch,
++				after,
++				msgId);
++		},
++		[this](int64 id) { return ensureHead(id); });
+@@ -93,2 +44,1 @@
+-		_ttlRefusalRetryAt = 0;
+-		_ttlRefusalDelaySeconds = 0;
++		_ttlScheduler.resetRetry();
+@@ -108,5 +58,5 @@
+-	const auto result = beginDeletion({
+-		.chatId = id().bare,
+-		.origin = Storage::details::DeletionOrigin::Expired,
+-		.targets = std::move(targets),
+-	}, false);
++	const auto result = beginDeletion(
++		Deletion::Request(
++			id().bare,
++			Storage::details::DeletionOrigin::Expired,
++			std::move(targets)));
+@@ -139,2 +89,1 @@
+-		_ttlRefusalRetryAt = 0;
+-		_ttlRefusalDelaySeconds = 0;
++		_ttlScheduler.resetRetry();
+@@ -143,2 +92,1 @@
+-		_ttlRefusalRetryAt = 0;
+-		_ttlRefusalDelaySeconds = 0;
++		_ttlScheduler.resetRetry();
+@@ -148,4 +96,1 @@
+-		_ttlRefusalDelaySeconds = _ttlRefusalDelaySeconds
+-			? std::min(_ttlRefusalDelaySeconds * 2, 30)
+-			: 1;
+-		_ttlRefusalRetryAt = now + _ttlRefusalDelaySeconds;
++		_ttlScheduler.refused(now);
+@@ -183,1 +128,1 @@
+-	if (indexes.size() == kMaxExpiredBatch) {
++	if (indexes.size() == Ttl::kExpiredBatch) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_ttl_core.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_ttl_core.cpp
+@@ -0,0 +1,185 @@
++#include "secret_chats/secret_chats_ttl_core.h"
++
++#include "secret_chats/secret_chats_media_tl.h"
++
++namespace SecretChats::Ttl {
++namespace {
++
++constexpr auto kPeerReportsOpenMaxTtl = 60;
++constexpr auto kMinCheckDelay = crl::time(1000);
++constexpr auto kMaxCheckDelay = crl::time(24 * 60 * 60 * 1000);
++constexpr auto kMaxRetrySeconds = 30;
++
++} // namespace
++
++Open OnOpen(const HistoryRecord &record, const Fn<void()> &load) {
++	if (record.out || !CanStart(record)) {
++		return Open::Allow;
++	}
++	load();
++	if (!record.payloadLoaded || record.payloadUnreadable) {
++		return Open::Deny;
++	}
++	return record.mediaTl.isEmpty() ? Open::Allow : Open::Start;
++}
++
++std::optional<int32> Change(int32 ttl) {
++	if (ttl < 0) {
++		return std::nullopt;
++	}
++	return ForMessage(ttl);
++}
++
++int32 ForMessage(int32 ttl) {
++	return std::clamp(ttl, 0, kMaxTtl);
++}
++
++bool Covered(const HistoryRecord &record) {
++	return record.ttl > 0
++		&& !record.mediaTl.isEmpty()
++		&& CoveredMedia(record.mediaTl, record.ttl);
++}
++
++bool CanStart(const HistoryRecord &record) {
++	return record.ttl > 0 && !record.destroyAt;
++}
++
++bool ContentReadTarget(const HistoryRecord &record, uint64 id) {
++	return record.randomId == id
++		&& record.out
++		&& !record.ttlChange
++		&& !record.screenshot;
++}
++
++TimeId Deadline(const HistoryRecord &record, TimeId now) {
++	return now + record.ttl;
++}
++
++std::optional<TimeId> ReadDeadline(
++		const HistoryRecord &record,
++		TimeId readAt,
++		bool outbound) {
++	const auto waitsForOpen = (!outbound
++			|| record.ttl <= kPeerReportsOpenMaxTtl)
++		&& record.ttl > 0
++		&& !record.mediaTl.isEmpty()
++		&& CountdownOnOpen(record.mediaTl, record.ttl);
++	if (!record.payloadUnreadable && waitsForOpen) {
++		return std::nullopt;
++	}
++	return Deadline(record, readAt);
++}
++
++bool DeferReceipt(
++		base::flat_map<TimeId, TimeId> &receipts,
++		TimeId maxDate,
++		TimeId readAt) {
++	const auto schedule = receipts.empty();
++	const auto [i, added] = receipts.emplace(maxDate, readAt);
++	if (!added) {
++		i->second = std::min(i->second, readAt);
++	}
++	return schedule;
++}
++
++bool Scheduler::canRetry(TimeId now) const {
++	return now >= _retryAt;
++}
++
++void Scheduler::resetRetry() {
++	_retryAt = 0;
++	_delaySeconds = 0;
++}
++
++void Scheduler::refused(TimeId now) {
++	_delaySeconds = _delaySeconds
++		? std::min(_delaySeconds * 2, kMaxRetrySeconds)
++		: 1;
++	_retryAt = now + _delaySeconds;
++}
++
++std::optional<crl::time> Scheduler::nextCheck(
++		TimeId now,
++		const std::vector<HistoryRecord> &history,
++		const Fn<std::optional<TimeId>(TimeId)> &nextDeadline,
++		const Fn<bool()> &expiredPageEmpty) {
++	auto nearest = nextDeadline(0);
++	if (nearest && ExpiredAt(*nearest, now) && expiredPageEmpty()) {
++		nearest = nextDeadline(now);
++	}
++	if (!nearest) {
++		nearest = TimeId(0);
++		for (const auto &record : history) {
++			if (record.destroyAt > 0
++				&& (!*nearest || record.destroyAt < *nearest)) {
++				nearest = record.destroyAt;
++			}
++		}
++	}
++	if (!*nearest) {
++		resetRetry();
++		return std::nullopt;
++	}
++	const auto left = (crl::time(*nearest) - crl::time(now)) * 1000;
++	auto delay = std::clamp(left, kMinCheckDelay, kMaxCheckDelay);
++	if (!canRetry(now) && ExpiredAt(*nearest, now)) {
++		delay = std::max(delay, crl::time(_retryAt - now) * 1000);
++	} else {
++		_retryAt = 0;
++	}
++	return delay;
++}
++
++std::vector<int> Scheduler::expiredIndexes(
++		TimeId now,
++		const std::vector<HistoryRecord> &history,
++		const Fn<std::optional<Deadlines>(TimeId, int64)> &fetch,
++		const Fn<int(int64)> &ensureHead) {
++	auto result = std::vector<int>();
++	auto expired = std::vector<int64>();
++	const auto ids = fetch(_cursorDeadline, _cursorId);
++	if (ids) {
++		expired.reserve(std::min(ids->size(), kExpiredBatch));
++		for (const auto [msgId, deadline] : *ids) {
++			_cursorDeadline = deadline;
++			_cursorId = msgId;
++			const auto index = ensureHead(msgId);
++			if (index >= 0
++				&& history[index].msgId == msgId
++				&& ExpiredAt(history[index].destroyAt, now)) {
++				expired.push_back(msgId);
++				if (expired.size() == kExpiredBatch) {
++					break;
++				}
++			}
++		}
++		if (ids->empty()
++			|| (ids->size() < std::size_t(kExpiredFetch)
++				&& expired.size() < kExpiredBatch)) {
++			_cursorDeadline = 0;
++			_cursorId = 0;
++		}
++		result.reserve(expired.size());
++		for (const auto msgId : expired) {
++			const auto index = ensureHead(msgId);
++			if (index >= 0) {
++				result.push_back(index);
++			}
++		}
++		std::sort(begin(result), end(result));
++	} else {
++		_cursorDeadline = 0;
++		_cursorId = 0;
++		for (auto i = 0; i != int(history.size()); ++i) {
++			if (ExpiredAt(history[i].destroyAt, now)) {
++				result.push_back(i);
++				if (result.size() == kExpiredBatch) {
++					break;
++				}
++			}
++		}
++	}
++	return result;
++}
++
++} // namespace SecretChats::Ttl
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_ttl_core.h b/Telegram/SourceFiles/secret_chats/secret_chats_ttl_core.h
+@@ -0,0 +1,65 @@
++#pragma once
++
++#include "secret_chats/secret_chats_lifetime.h"
++#include "secret_chats/secret_chats_store.h"
++
++#include <crl/crl.h>
++
++namespace SecretChats::Ttl {
++
++constexpr auto kReadPage = 256;
++constexpr auto kContentReadPage = 1024;
++constexpr auto kExpiredBatch = std::size_t{ 256 };
++constexpr auto kExpiredFetch = 1024;
++
++using Deadlines = std::vector<std::pair<int64, TimeId>>;
++
++enum class Open {
++	Allow,
++	Deny,
++	Start,
++};
++
++[[nodiscard]] Open OnOpen(
++		const HistoryRecord &record,
++		const Fn<void()> &load);
++[[nodiscard]] std::optional<int32> Change(int32 ttl);
++[[nodiscard]] int32 ForMessage(int32 ttl);
++[[nodiscard]] bool Covered(const HistoryRecord &record);
++[[nodiscard]] bool CanStart(const HistoryRecord &record);
++[[nodiscard]] bool ContentReadTarget(const HistoryRecord &record, uint64 id);
++[[nodiscard]] TimeId Deadline(const HistoryRecord &record, TimeId now);
++[[nodiscard]] std::optional<TimeId> ReadDeadline(
++		const HistoryRecord &record,
++		TimeId readAt,
++		bool outbound);
++[[nodiscard]] bool DeferReceipt(
++		base::flat_map<TimeId, TimeId> &receipts,
++		TimeId maxDate,
++		TimeId readAt);
++
++class Scheduler final {
++public:
++	[[nodiscard]] bool canRetry(TimeId now) const;
++	void resetRetry();
++	void refused(TimeId now);
++	[[nodiscard]] std::optional<crl::time> nextCheck(
++		TimeId now,
++		const std::vector<HistoryRecord> &history,
++		const Fn<std::optional<TimeId>(TimeId)> &nextDeadline,
++		const Fn<bool()> &expiredPageEmpty);
++	[[nodiscard]] std::vector<int> expiredIndexes(
++		TimeId now,
++		const std::vector<HistoryRecord> &history,
++		const Fn<std::optional<Deadlines>(TimeId, int64)> &fetch,
++		const Fn<int(int64)> &ensureHead);
++
++private:
++	TimeId _retryAt = 0;
++	int _delaySeconds = 0;
++	TimeId _cursorDeadline = 0;
++	int64 _cursorId = 0;
++
++};
++
++} // namespace SecretChats::Ttl
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -331,1 +330,0 @@
+-	[[nodiscard]] std::optional<qint64> computeSecretChatHintUntil();
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -44,49 +43,0 @@
+-std::optional<qint64> Account::computeSecretChatHintUntil() {
+-	if (!_secretChatMaster || _secretChatsIndexUnreadable) {
+-		return std::nullopt;
+-	}
+-	const auto mode = _secretChatMaster->mode();
+-	if (mode == details::SecretChatMasterMode::Locked) {
+-		return std::nullopt;
+-	} else if (mode != details::SecretChatMasterMode::Passcode) {
+-		return 0;
+-	}
+-	auto latest = TimeId(0);
+-	for (const auto id : secretChatsIds()) {
+-		for (const auto filter : { Database::HeadFilter::Inbound,
+-				Database::HeadFilter::Outbound }) {
+-			const auto rows = querySecretChatHeads(id, {
+-				.filter = filter,
+-				.limit = 1,
+-				.newestFirst = true,
+-				.orderByDate = true,
+-			});
+-			if (!rows) {
+-				return std::nullopt;
+-			} else if (!rows->empty()) {
+-				const auto head = SecretChats::DeserializeHead(
+-					rows->front().value);
+-				if (!head) {
+-					return std::nullopt;
+-				}
+-				latest = std::max(latest, head->date);
+-			}
+-		}
+-	}
+-	if (!latest) {
+-		return 0;
+-	}
+-	constexpr auto kDay = 86400;
+-	auto key = _secretChatMaster->subkey("dialogs-lock-hint:"
+-		+ QByteArray::number(latest));
+-	if (key.size() < 4) {
+-		return std::nullopt;
+-	}
+-	const auto offset = (quint32(uchar(key[0])) << 24)
+-		| (quint32(uchar(key[1])) << 16)
+-		| (quint32(uchar(key[2])) << 8)
+-		| quint32(uchar(key[3]));
+-	SecretChats::WipeAndClear(key);
+-	return qint64(latest) + 6 * kDay + offset % (2 * kDay + 1);
+-}
+-
+@@ -569,4 +520,2 @@
+-		if (op->wireEncrypted) {
+-			SecretChats::WipeAndClear(op->wrapper);
+-			op->storedCiphertext = true;
+-		}
++		SecretChats::WipeAndClear(op->wrapper);
++		op->storedCiphertext = true;
+

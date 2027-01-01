@@ -1,0 +1,216 @@
+diff --git a/Telegram/SourceFiles/api/api_send_progress.cpp b/Telegram/SourceFiles/api/api_send_progress.cpp
+@@ -32,1 +32,8 @@
+-, _stopTypingTimer([=] { cancelTyping(base::take(_stopTypingHistory)); }) {
++, _stopTypingTimer([=] {
++	const auto history = base::take(_stopTypingHistory);
++	if (history->peer->isSecretChat()) {
++		update(history, SendProgressType::Typing, -1);
++	} else {
++		cancelTyping(history);
++	}
++}) {
+@@ -70,5 +77,13 @@
+-	if (const auto secret = peer->asSecretChat()) {
+-		if (type == SendProgressType::Typing) {
+-			secret->session().secretChats().sendTyping(
+-				secret,
+-				progress >= 0);
++	const auto secret = peer->asSecretChat();
++	const auto doing = (progress >= 0);
++	const auto key = Key{ history, topMsgId, type };
++	if (secret) {
++		if (type != SendProgressType::Typing) {
++			return;
++		}
++		if (doing) {
++			_stopTypingHistory = history;
++			_stopTypingTimer.callOnce(kCancelTypingActionTimeout);
++		}
++		if (updated(key, doing)) {
++			secret->session().secretChats().sendTyping(secret, doing);
+@@ -83,3 +97,0 @@
+-
+-	const auto doing = (progress >= 0);
+-	const auto key = Key{ history, topMsgId, type };
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp
+@@ -16,0 +17,1 @@
++#include "secret_chats/secret_chats_media_tl.h"
+@@ -79,0 +81,47 @@
++std::optional<FileSecret> Chat::readFileSecret(
++		Storage::details::DeletionTarget target,
++		uint64 remoteId) const {
++	auto record = readHead(target.msgId);
++	if (!record
++		|| record->randomId != target.randomId
++		|| ExpiredAt(record->destroyAt, base::unixtime::now())
++		|| session().local().secretChatRecordDenied(id(), target.msgId)) {
++		return std::nullopt;
++	}
++	auto payloads = _owner->loadHistoryPayloads(
++		id(),
++		{{
++		target.msgId,
++		{
++			.offset = record->payloadOffset,
++			.seq = record->payloadSeq,
++			.mac = record->payloadMac,
++		},
++	}});
++	if (!payloads || payloads->empty()) {
++		return std::nullopt;
++	}
++	const auto wipe = gsl::finally([&] {
++		WipeRecord(*record);
++		for (auto &payload : *payloads) {
++			WipeAndClear(payload);
++		}
++	});
++	ApplyHistoryPayload(*record, payloads->front());
++	if (record->payloadUnreadable
++		|| !record->file.valid()
++		|| record->file.id != remoteId) {
++		return std::nullopt;
++	}
++	const auto media = ParseMedia(record->mediaTl);
++	auto fields = media ? ReadFileFields(*media) : std::nullopt;
++	if (!fields) {
++		return std::nullopt;
++	}
++	return FileSecret{
++		.key = std::move(fields->key),
++		.iv = std::move(fields->iv),
++		.size = fields->size,
++	};
++}
++
+@@ -262,8 +309,0 @@
+-void Chat::removeRecordStorage(int64 msgId) {
+-	if (!_owner->removeHistoryRecords(id(), { msgId })) {
+-		LOG(("SecretChats Error: could not remove record %1 of chat "
+-			"%2."
+-			).arg(msgId).arg(_state.rawId));
+-	}
+-}
+-
+@@ -392,7 +432,2 @@
+-		const auto index = cacheHead(record);
+-		ensurePayloadAt(index);
+-		scrubRecordMedia(_history[index]);
+-		_randomIdToMsgId.remove(record.randomId);
+-		WipeRecord(_history[index]);
+-		eraseRecordAt(index);
+-		removeRecordStorage(record.msgId);
++		(void)cacheHead(record);
++		dropSendingMedia(record.msgId);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_file_access.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_file_access.cpp
+@@ -17,0 +18,13 @@
++namespace {
++
++constexpr auto kMaxResidentFileSecrets = 32;
++
++[[nodiscard]] bytes::vector FileSecretHash(const FileSecret &secret) {
++	return openssl::Sha256(
++		bytes::make_span(secret.key),
++		bytes::make_span(secret.iv),
++		bytes::object_as_span(&secret.size));
++}
++
++} // namespace
++
+@@ -53,2 +66,2 @@
+-	const auto i = _fileSecrets.find(localId);
+-	return (i != end(_fileSecrets)) ? i->second.remoteId : 0;
++	const auto i = _registeredFiles.find(localId);
++	return (i != end(_registeredFiles)) ? i->second.remoteId : 0;
+@@ -74,2 +87,3 @@
+-	const auto i = _fileSecrets.find(localId);
+-	if (i != end(_fileSecrets)) {
++	auto hash = FileSecretHash(secret);
++	const auto i = _registeredFiles.find(localId);
++	if (i != end(_registeredFiles)) {
+@@ -80,3 +94,1 @@
+-			|| bound.secret.key != secret.key
+-			|| bound.secret.iv != secret.iv
+-			|| bound.secret.size != secret.size) {
++			|| bound.secretHash != hash) {
+@@ -87,3 +99,3 @@
+-		if (i->second.destroyAt > 0
+-			&& (destroyAt <= 0 || i->second.destroyAt < destroyAt)) {
+-			destroyAt = i->second.destroyAt;
++		if (bound.destroyAt > 0
++			&& (destroyAt <= 0 || bound.destroyAt < destroyAt)) {
++			destroyAt = bound.destroyAt;
+@@ -92,2 +103,0 @@
+-		WipeAndClear(secret.key);
+-		WipeAndClear(secret.iv);
+@@ -95,1 +105,1 @@
+-		_fileSecrets.emplace(
++		_registeredFiles.emplace(
+@@ -98,1 +108,11 @@
+-				std::move(secret), chatId, target, fileId, destroyAt });
++				std::move(hash), chatId, target, fileId, destroyAt });
++	}
++	if (_fileSecrets.contains(localId)) {
++		WipeAndClear(secret.key);
++		WipeAndClear(secret.iv);
++	} else {
++		if (_fileSecrets.size() == kMaxResidentFileSecrets) {
++			evictFileSecret(_fileSecretOrder.front());
++		}
++		_fileSecrets.emplace(localId, std::move(secret));
++		_fileSecretOrder.push_back(localId);
+@@ -106,2 +126,2 @@
+-	const auto i = _fileSecrets.find(fileId);
+-	if (i != end(_fileSecrets)
++	const auto i = _registeredFiles.find(fileId);
++	if (i != end(_registeredFiles)
+@@ -118,2 +138,2 @@
+-	const auto i = _fileSecrets.find(fileId);
+-	return i != end(_fileSecrets)
++	const auto i = _registeredFiles.find(fileId);
++	return i != end(_registeredFiles)
+@@ -126,3 +146,10 @@
+-	const auto i = _fileSecrets.find(fileId);
+-	return (i != end(_fileSecrets) && fileAccessible(fileId))
+-		? std::make_optional(i->second.secret)
++	if (!fileAccessible(fileId)) {
++		return std::nullopt;
++	}
++	if (const auto i = _fileSecrets.find(fileId); i != end(_fileSecrets)) {
++		return i->second;
++	}
++	const auto &bound = _registeredFiles.find(fileId)->second;
++	const auto chat = chatByRawId(rawIdFromSecretChatId(bound.chatId));
++	auto result = chat
++		? chat->readFileSecret(bound.target, bound.remoteId)
+@@ -129,0 +157,6 @@
++	if (result && FileSecretHash(*result) != bound.secretHash) {
++		WipeAndClear(result->key);
++		WipeAndClear(result->iv);
++		return std::nullopt;
++	}
++	return result;
+@@ -133,2 +166,5 @@
+-	const auto i = _fileSecrets.find(fileId);
+-	return (i != end(_fileSecrets) && fileAccessible(fileId))
++	if (!fileAccessible(fileId)) {
++		return std::nullopt;
++	}
++	const auto i = _registeredFiles.find(fileId);
++	return (i != end(_registeredFiles))
+@@ -139,0 +176,5 @@
++	_registeredFiles.remove(fileId);
++	evictFileSecret(fileId);
++}
++
++void Instance::evictFileSecret(uint64 fileId) {
+@@ -142,2 +183,2 @@
+-		WipeAndClear(i->second.secret.key);
+-		WipeAndClear(i->second.secret.iv);
++		WipeAndClear(i->second.key);
++		WipeAndClear(i->second.iv);
+@@ -144,0 +186,1 @@
++		std::erase(_fileSecretOrder, fileId);
+

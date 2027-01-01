@@ -1,0 +1,321 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -1301,1 +1300,0 @@
+-	WipeAndClear(_state.keyHash);
+@@ -2209,1 +2208,6 @@
+-		const auto expiredIds = local.expiredSecretChatMessageIds(id(), now);
++		const auto expiredIds = local.expiredSecretChatMessageIds(
++			id(),
++			now,
++			1,
++			TimeId(0),
++			int64(0));
+@@ -2950,1 +2954,1 @@
+-bool Chat::applyDiscarded(bool deleteHistory) {
++bool Chat::applyDiscarded(bool deleteHistory, bool notifyServer) {
+@@ -2952,1 +2956,2 @@
+-		*_pendingDiscard |= deleteHistory;
++		_pendingDiscard->deleteHistory |= deleteHistory;
++		_pendingDiscard->notifyServer |= notifyServer;
+@@ -2956,1 +2961,1 @@
+-	if (closeChat(false, deleteHistory, &retryable)) {
++	if (closeChat(notifyServer, deleteHistory, &retryable)) {
+@@ -2959,1 +2964,1 @@
+-		_pendingDiscard = deleteHistory;
++		_pendingDiscard = PendingDiscard{ deleteHistory, notifyServer };
+@@ -3016,0 +3022,2 @@
++	WipeAndClear(_state.keyHash);
++	WipeAndClear(_state.dhPrime);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp
+@@ -135,3 +135,25 @@
+-void Chat::ensureExpiredMediaFile(int index) {
+-	auto &record = _history[index];
+-	if (!record.hasMedia || record.payloadLoaded || record.file.valid()) {
++void Chat::ensureExpiredMediaFiles(const std::vector<int> &indexes) {
++	auto requests = std::vector<std::pair<
++		int64,
++		Storage::details::SecretChatLogLocation>>();
++	auto wanted = std::vector<int>();
++	requests.reserve(indexes.size());
++	wanted.reserve(indexes.size());
++	for (const auto index : indexes) {
++		if (index < 0 || index >= int(_history.size())) {
++			continue;
++		}
++		const auto &record = _history[index];
++		if (!record.hasMedia
++			|| record.payloadLoaded
++			|| record.file.valid()
++			|| record.expiredMediaAttempted) {
++			continue;
++		}
++		requests.push_back({
++			record.msgId,
++			HistoryPayloadLocation(record),
++		});
++		wanted.push_back(index);
++	}
++	if (requests.empty()) {
+@@ -140,3 +162,1 @@
+-	auto payloads = _owner->loadHistoryPayloads(
+-		id(),
+-		{{ record.msgId, HistoryPayloadLocation(record) }});
++	auto payloads = _owner->loadHistoryPayloads(id(), requests);
+@@ -148,7 +168,11 @@
+-	auto cleanup = HistoryRecord();
+-	cleanup.msgId = record.msgId;
+-	ApplyHistoryPayload(
+-		cleanup,
+-		payloads->empty() ? QByteArray() : payloads->front());
+-	record.file = cleanup.file;
+-	WipeRecordPayload(cleanup);
++	for (auto j = 0; j != int(wanted.size()); ++j) {
++		auto &record = _history[wanted[j]];
++		auto cleanup = HistoryRecord();
++		cleanup.msgId = record.msgId;
++		ApplyHistoryPayload(
++			cleanup,
++			(j < int(payloads->size())) ? payloads->at(j) : QByteArray());
++		record.file = cleanup.file;
++		record.expiredMediaAttempted = true;
++		WipeRecordPayload(cleanup);
++	}
+@@ -159,0 +184,4 @@
++void Chat::ensureExpiredMediaFile(int index) {
++	ensureExpiredMediaFiles({ index });
++}
++
+@@ -289,0 +318,1 @@
++		record.expiredMediaAttempted = false;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_file_access.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_file_access.cpp
+@@ -20,0 +21,1 @@
++constexpr auto kMaxRegisteredFiles = 1024;
+@@ -28,0 +30,12 @@
++void ApplySecretExpiration(
++		Data::Session &data,
++		uint64 fileId,
++		TimeId destroyAt) {
++	if (const auto document = data.secretDocumentIfExists(fileId)) {
++		document->setSecretExpiration(destroyAt);
++	}
++	if (const auto photo = data.secretPhotoIfExists(fileId)) {
++		photo->setSecretExpiration(destroyAt);
++	}
++}
++
+@@ -103,0 +117,2 @@
++		std::erase(_registeredFileOrder, localId);
++		_registeredFileOrder.push_back(localId);
+@@ -108,0 +124,1 @@
++		_registeredFileOrder.push_back(localId);
+@@ -112,0 +129,2 @@
++		std::erase(_fileSecretOrder, localId);
++		_fileSecretOrder.push_back(localId);
+@@ -120,2 +138,33 @@
+-	_session->data().secretDocument(localId)->setSecretExpiration(destroyAt);
+-	_session->data().secretPhoto(localId)->setSecretExpiration(destroyAt);
++	ApplySecretExpiration(_session->data(), localId, destroyAt);
++	if (_registeredFiles.size() > kMaxRegisteredFiles) {
++		const auto now = base::unixtime::now();
++		auto dead = std::vector<uint64>();
++		for (const auto &[id, file] : _registeredFiles) {
++			if (id == localId) {
++				continue;
++			}
++			const auto owner = chatByRawId(
++				rawIdFromSecretChatId(file.chatId));
++			if (!owner
++				|| ExpiredAt(file.destroyAt, now)
++				|| !owner->recordAccessible(MsgId(file.target.msgId))
++				|| !owner->recordMatches(
++					file.target.msgId,
++					file.target.randomId)) {
++				dead.push_back(id);
++			}
++		}
++		for (const auto id : dead) {
++			releaseFileSecret(id);
++		}
++		while (_registeredFiles.size() > kMaxRegisteredFiles
++			&& !_registeredFileOrder.empty()) {
++			const auto oldest = _registeredFileOrder.front();
++			if (oldest == localId) {
++				std::erase(_registeredFileOrder, localId);
++				_registeredFileOrder.push_back(localId);
++				continue;
++			}
++			releaseFileSecret(oldest);
++		}
++	}
+@@ -127,2 +176,4 @@
+-	if (i != end(_registeredFiles)
+-		&& destroyAt > 0
++	if (i == end(_registeredFiles)) {
++		return;
++	}
++	if (destroyAt > 0
+@@ -130,1 +181,1 @@
+-			|| destroyAt < i->second.destroyAt)) {
++			|| i->second.destroyAt > destroyAt)) {
+@@ -133,2 +184,1 @@
+-	_session->data().secretDocument(fileId)->setSecretExpiration(destroyAt);
+-	_session->data().secretPhoto(fileId)->setSecretExpiration(destroyAt);
++	ApplySecretExpiration(_session->data(), fileId, destroyAt);
+@@ -139,4 +189,16 @@
+-	return i != end(_registeredFiles)
+-		&& !ExpiredAt(i->second.destroyAt, base::unixtime::now())
+-		&& _session->data().secretDocument(fileId)->mediaAccessible()
+-		&& _session->data().secretPhoto(fileId)->mediaAccessible();
++	if (i == end(_registeredFiles)
++		|| ExpiredAt(i->second.destroyAt, base::unixtime::now())) {
++		return false;
++	}
++	if (const auto document
++		= _session->data().secretDocumentIfExists(fileId)) {
++		if (!document->mediaAccessible()) {
++			return false;
++		}
++	}
++	if (const auto photo = _session->data().secretPhotoIfExists(fileId)) {
++		if (!photo->mediaAccessible()) {
++			return false;
++		}
++	}
++	return true;
+@@ -150,1 +212,4 @@
+-		return i->second;
++		const auto result = i->second;
++		std::erase(_fileSecretOrder, fileId);
++		_fileSecretOrder.push_back(fileId);
++		return result;
+@@ -161,0 +227,8 @@
++	if (result) {
++		while (_fileSecrets.size() >= kMaxResidentFileSecrets
++			&& !_fileSecretOrder.empty()) {
++			evictFileSecret(_fileSecretOrder.front());
++		}
++		_fileSecrets.emplace(fileId, *result);
++		_fileSecretOrder.push_back(fileId);
++	}
+@@ -176,0 +250,1 @@
++	std::erase(_registeredFileOrder, fileId);
+@@ -177,0 +252,2 @@
++	_session->data().removeSecretDocument(fileId);
++	_session->data().removeSecretPhoto(fileId);
+@@ -180,1 +256,1 @@
+-void Instance::evictFileSecret(uint64 fileId) {
++void Instance::evictFileSecret(uint64 fileId) const {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_protocol_transaction.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_protocol_transaction.cpp
+@@ -63,1 +63,3 @@
+-	if (discard && !applyDiscarded(*discard) && _pendingDiscard) {
++	if (discard
++		&& !applyDiscarded(discard->deleteHistory, discard->notifyServer)
++		&& _pendingDiscard) {
+@@ -82,1 +84,15 @@
+-	closeChat(true, deleteHistory);
++	if (_pendingDiscard) {
++		_pendingDiscard->deleteHistory |= deleteHistory;
++		_pendingDiscard->notifyServer = true;
++		return;
++	}
++	auto retryable = false;
++	if (closeChat(true, deleteHistory, &retryable)) {
++		return;
++	} else if (retryable) {
++		_pendingDiscard = PendingDiscard{ deleteHistory, true };
++		_owner->scheduleChatStorageRetry(id());
++	} else {
++		LOG(("SecretChats Error: could not persist discard for chat %1."
++			).arg(rawId()));
++	}
+@@ -90,3 +106,19 @@
+-		return !deleteHistory || clearHistory([&](Fn<bool()> clear) {
+-			return session().local().secretChatTransaction(clear, retryable);
+-		});
++		return commitProtocolState(
++			[&] {
++			const auto cleared = !deleteHistory
++				|| clearHistory([&](Fn<bool()> clear) { return clear(); });
++			if (!cleared) {
++				return false;
++			}
++			_state.discardPending |= notifyServer;
++			_state.discardWithHistory |= deleteHistory;
++			wipeKeys();
++			clearHandshake();
++			afterProtocolCommit([=] {
++				if (notifyServer) {
++					sendDiscard();
++				}
++			});
++			return true;
++		},
++			retryable);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp
+@@ -1087,2 +1087,7 @@
+-auto SecretChatDatabase::expiredMessageIds(quint64 chat, qint32 now) const
+--> std::optional<std::vector<qint64>> {
++auto SecretChatDatabase::expiredMessageIds(
++		quint64 chat,
++		qint32 now,
++		int limit,
++		qint32 afterDeadline,
++		qint64 afterId) const
++-> std::optional<std::vector<std::pair<qint64, qint32>>> {
+@@ -1091,1 +1096,2 @@
+-		"SELECT id FROM records INDEXED BY history_deadlines"
++		"SELECT id,secret_chat_deadline(value) FROM records INDEXED BY "
++			"history_deadlines"
+@@ -1094,1 +1100,4 @@
+-		" AND secret_chat_deadline(value)<=?2");
++		" AND secret_chat_deadline(value)<=?2"
++		" AND (secret_chat_deadline(value)>?3"
++		" OR (secret_chat_deadline(value)=?3 AND id>?4))"
++		" ORDER BY secret_chat_deadline(value),id LIMIT ?5");
+@@ -1099,0 +1109,1 @@
++		|| tdesktop_sqlite3_bind_int(statement.get(), 2, now) != SQLITE_OK
+@@ -1102,2 +1112,10 @@
+-			2,
+-			now) != SQLITE_OK) {
++			3,
++			afterDeadline) != SQLITE_OK
++		|| tdesktop_sqlite3_bind_int64(
++			statement.get(),
++			4,
++			afterId) != SQLITE_OK
++		|| tdesktop_sqlite3_bind_int(
++			statement.get(),
++			5,
++			limit) != SQLITE_OK) {
+@@ -1106,1 +1124,1 @@
+-	auto result = std::vector<qint64>();
++	auto result = std::vector<std::pair<qint64, qint32>>();
+@@ -1114,1 +1132,3 @@
+-		result.push_back(tdesktop_sqlite3_column_int64(statement.get(), 0));
++		result.push_back({
++			tdesktop_sqlite3_column_int64(statement.get(), 0),
++			tdesktop_sqlite3_column_int(statement.get(), 1) });
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -109,2 +109,7 @@
+-auto Account::expiredSecretChatMessageIds(SecretChatId id, TimeId now)
+--> std::optional<std::vector<int64>> {
++auto Account::expiredSecretChatMessageIds(
++		SecretChatId id,
++		TimeId now,
++		int limit,
++		TimeId afterDeadline,
++		int64 afterId)
++-> std::optional<std::vector<std::pair<int64, TimeId>>> {
+@@ -112,1 +117,6 @@
+-	return db ? db->expiredMessageIds(id.bare, now) : std::nullopt;
++	return db ? db->expiredMessageIds(
++		id.bare,
++		now,
++		limit,
++		afterDeadline,
++		afterId) : std::nullopt;
+

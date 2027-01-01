@@ -1,0 +1,66 @@
+diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
+@@ -5263,0 +5264,1 @@
++    update_dialog_mention_notification_count(d);
+@@ -10116,1 +10117,1 @@
+-      total_count -= static_cast<int32>(d->notification_info->pending_new_message_notifications_.size());
++      total_count -= get_pending_new_notification_count(d, false);
+@@ -10136,0 +10138,4 @@
++  if (message_id == MessageId::min() && d->server_unread_count + d->local_unread_count < old_unread_count) {
++    // some unread messages were deleted
++    update_dialog_message_notification_count(d);
++  }
+@@ -12502,0 +12508,1 @@
++    update_dialog_mention_notification_count(d);
+@@ -26214,3 +26220,2 @@
+-  auto pending_notification_count = from_mentions ? d->notification_info->pending_new_mention_notifications_.size()
+-                                                  : d->notification_info->pending_new_message_notifications_.size();
+-  result.total_count -= static_cast<int32>(pending_notification_count);
++  auto pending_notification_count = get_pending_new_notification_count(d, from_mentions);
++  result.total_count -= pending_notification_count;
+@@ -26853,1 +26858,1 @@
+-      return narrow_cast<int32>(notification_info->pending_new_message_notifications_.size());  // usually 0
++      return get_pending_new_notification_count(d, false);  // usually 0
+@@ -26859,0 +26865,30 @@
++int32 MessagesManager::get_pending_new_notification_count(const Dialog *d, bool from_mentions) const {
++  CHECK(d != nullptr);
++  CHECK(d->notification_info != nullptr);
++  const auto &pending_notifications = from_mentions ? d->notification_info->pending_new_mention_notifications_
++                                                    : d->notification_info->pending_new_message_notifications_;
++  int32 result = 0;
++  for (const auto &notification : pending_notifications) {
++    const Message *m = get_message(d, notification.second);
++    if (m != nullptr && m->message_id != d->being_deleted_message_id &&
++        (from_mentions ? m->contains_unread_mention : m->message_id > d->last_read_inbox_message_id)) {
++      // the message is counted as unread, but its notification isn't added yet
++      result++;
++    }
++  }
++  return result;
++}
++
++void MessagesManager::update_dialog_message_notification_count(const Dialog *d) {
++  CHECK(d != nullptr);
++  if (td_->auth_manager_->is_bot() || d->notification_info == nullptr ||
++      !d->notification_info->message_notification_group_.is_valid()) {
++    return;
++  }
++  // unread mentions and messages received while the chat was muted are also counted as unread, but they may be
++  // not counted in the notification group, so this is only the maximum possible number of notifications
++  auto max_total_count = get_dialog_pending_notification_count(d, false) - get_pending_new_notification_count(d, false);
++  send_closure_later(G()->notification_manager(), &NotificationManager::limit_notification_total_count,
++                     d->notification_info->message_notification_group_.get_group_id(), max_total_count);
++}
++
+@@ -26866,2 +26901,1 @@
+-  auto total_count = get_dialog_pending_notification_count(d, true) -
+-                     static_cast<int32>(d->notification_info->pending_new_mention_notifications_.size());
++  auto total_count = get_dialog_pending_notification_count(d, true) - get_pending_new_notification_count(d, true);
+@@ -33777,0 +33812,1 @@
++      dialog_type != DialogType::SecretChat &&
+@@ -33778,0 +33814,5 @@
++    // the numbers from the result must be used even if messages from the chat are received before it
++    d->need_repair_unread_mention_count = true;
++    d->need_repair_unread_reaction_count = true;
++    d->need_repair_unread_poll_vote_count = true;
++
+

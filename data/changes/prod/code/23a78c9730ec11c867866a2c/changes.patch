@@ -1,0 +1,86 @@
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_key_box.cpp b/Telegram/SourceFiles/boxes/secret_chat_key_box.cpp
+@@ -101,0 +102,1 @@
++		image->resize(image->width(), keyHash.isEmpty() ? 0 : size);
+@@ -120,1 +121,3 @@
+-			return HexText(keyHash);
++			return keyHash.isEmpty()
++				? tr::lng_secret_chat_key_not_ready(tr::now)
++				: HexText(keyHash);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -57,0 +58,2 @@
++#include <QtCore/QTemporaryDir>
++
+@@ -3731,0 +3734,2 @@
++	SecretChats::WipeAndClear(_secretChatKeysWritten[id]);
++	SecretChats::WipeAndClear(_secretChatKeysSnapshot[id]);
+@@ -3792,0 +3797,2 @@
++	SecretChats::WipeAndClear(_secretChatKeysWritten[id]);
++	SecretChats::WipeAndClear(_secretChatKeysSnapshot[id]);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -15,0 +16,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -16,0 +18,1 @@
++#include "storage/details/storage_secret_chat_file.h"
+@@ -419,0 +422,1 @@
++	SecretChats::WipeAndClear(pass);
+@@ -505,1 +508,1 @@
+-		_secretChatsPasscodeSecret.clear();
++		setSecretChatsPasscodeSecret({});
+@@ -512,2 +515,2 @@
+-		_secretChatsPasscodeSecret = SecretChatsSecretFromPasscodeKey(
+-			wrapKey);
++		setSecretChatsPasscodeSecret(
++			SecretChatsSecretFromPasscodeKey(wrapKey));
+@@ -640,1 +643,1 @@
+-		_secretChatsPasscodeSecret.clear();
++		setSecretChatsPasscodeSecret({});
+@@ -642,2 +645,2 @@
+-		_secretChatsPasscodeSecret = SecretChatsSecretFromPasscodeKey(
+-			wrapKey);
++		setSecretChatsPasscodeSecret(
++			SecretChatsSecretFromPasscodeKey(wrapKey));
+@@ -862,0 +866,3 @@
++	if (!details::SyncDirectoryToDisk(base + 's')) {
++		result = false;
++	}
+@@ -873,1 +879,1 @@
+-	_secretChatsPasscodeSecret.clear();
++	setSecretChatsPasscodeSecret({});
+@@ -947,1 +953,1 @@
+-	_secretChatsPasscodeSecret = SecretChatsSecretFromPasscodeKey(key);
++	setSecretChatsPasscodeSecret(SecretChatsSecretFromPasscodeKey(key));
+@@ -1040,1 +1046,1 @@
+-	_secretChatsPasscodeSecret.clear();
++	setSecretChatsPasscodeSecret({});
+@@ -1057,2 +1063,4 @@
+-	const auto secretChatsSecret = SecretChatsSecretFromPasscodeKey(
+-		wrapKey);
++	auto secretChatsSecret = SecretChatsSecretFromPasscodeKey(wrapKey);
++	const auto wipeSecretChatsSecret = gsl::finally([&] {
++		SecretChats::WipeAndClear(secretChatsSecret);
++	});
+@@ -1089,2 +1097,2 @@
+-	_secretChatsPasscodeSecret = secretChatsSecret;
+-	if (!secretChatsRefreshWrappers(secretChatsSecret)) {
++	setSecretChatsPasscodeSecret(std::move(secretChatsSecret));
++	if (!secretChatsRefreshWrappers(_secretChatsPasscodeSecret)) {
+@@ -1204,1 +1212,1 @@
+-	_secretChatsPasscodeSecret.clear();
++	setSecretChatsPasscodeSecret({});
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.h b/Telegram/SourceFiles/storage/storage_domain.h
+@@ -230,0 +231,1 @@
++	void setSecretChatsPasscodeSecret(QByteArray secret);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp
+@@ -11,0 +12,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -97,0 +99,5 @@
++void Domain::setSecretChatsPasscodeSecret(QByteArray secret) {
++	SecretChats::WipeAndClear(_secretChatsPasscodeSecret);
++	_secretChatsPasscodeSecret = std::move(secret);
++}
++
+

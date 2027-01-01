@@ -1,0 +1,230 @@
+diff --git a/Telegram/SourceFiles/boxes/choose_filter_box.cpp b/Telegram/SourceFiles/boxes/choose_filter_box.cpp
+@@ -420,0 +421,16 @@
++[[nodiscard]] not_null<History*> FilterTarget(not_null<History*> history) {
++	if (const auto user = history->peer->secretChatUser()) {
++		return history->owner().history(user);
++	}
++	return history;
++}
++
++[[nodiscard]] auto FilterTargets(
++		const base::flat_set<not_null<History*>> &histories) {
++	auto result = base::flat_set<not_null<History*>>();
++	for (const auto history : histories) {
++		result.insert(FilterTarget(history));
++	}
++	return result;
++}
++
+@@ -424,1 +440,1 @@
+-: _history(history) {
++: _history(FilterTarget(history)) {
+@@ -567,1 +583,5 @@
+-	AddCreateFilterAction(controller, menu, { history }, nullptr);
++	AddCreateFilterAction(
++		controller,
++		menu,
++		{ FilterTarget(history) },
++		nullptr);
+@@ -586,1 +606,1 @@
+-		std::move(histories));
++		FilterTargets(histories));
+@@ -760,1 +780,1 @@
+-	drag->histories = std::move(histories);
++	drag->histories = FilterTargets(histories);
+
+diff --git a/Telegram/SourceFiles/boxes/filters/edit_filter_box.cpp b/Telegram/SourceFiles/boxes/filters/edit_filter_box.cpp
+@@ -163,1 +163,5 @@
+-		box->addButton(tr::lng_settings_save(), crl::guard(context, [=] {
++		box->addButton(
++			tr::lng_settings_save(),
++			crl::guard(
++			context,
++			[=] {
+@@ -180,1 +184,1 @@
+-			pinned.erase(ranges::remove_if(pinned, [&](
++			const auto removePinned = [&](
+@@ -182,1 +186,5 @@
+-				const auto contains = changed.contains(history);
++				if (history->peer->isSecretChat()) {
++					return false;
++				}
++				const auto contains
++					= changed.contains(history);
+@@ -184,1 +192,11 @@
+-			}), end(pinned));
++			};
++			pinned.erase(
++				ranges::remove_if(pinned, removePinned),
++				end(pinned));
++			if (include) {
++				for (const auto &history : pinned) {
++					if (history->peer->isSecretChat()) {
++						changed.emplace(history);
++					}
++				}
++			}
+
+diff --git a/Telegram/SourceFiles/boxes/filters/edit_filter_chats_list.cpp b/Telegram/SourceFiles/boxes/filters/edit_filter_chats_list.cpp
+@@ -557,0 +558,3 @@
++	if (history->peer->isSecretChat()) {
++		return nullptr;
++	}
+
+diff --git a/Telegram/SourceFiles/data/data_chat_filters.cpp b/Telegram/SourceFiles/data/data_chat_filters.cpp
+@@ -205,0 +206,12 @@
++ChatFilter ChatFilter::withSecretPinnedFrom(const ChatFilter &local) const {
++	auto result = *this;
++	for (const auto &history : local.pinned()) {
++		if (history->peer->isSecretChat()
++			&& !ranges::contains(result._pinned, history)) {
++			result._pinned.push_back(history);
++			result._always.emplace(history);
++		}
++	}
++	return result;
++}
++
+@@ -352,0 +365,4 @@
++	const auto secretUser = history->peer->secretChatUser();
++	const auto listed = secretUser
++		? history->owner().historyLoaded(secretUser)
++		: history.get();
+@@ -377,1 +393,1 @@
+-	if (_never.contains(history)) {
++	if (listed && _never.contains(listed)) {
+@@ -402,1 +418,1 @@
+-		|| _always.contains(history);
++		|| (listed && _always.contains(listed));
+@@ -511,1 +527,2 @@
+-		auto parsed = ChatFilter::FromTL(filter, _owner);
++		auto parsed = withLocalSecretPinned(
++			ChatFilter::FromTL(filter, _owner));
+@@ -513,1 +530,2 @@
+-		if (pending && **pending == parsed) {
++		if (pending
++			&& **pending == parsed.withSecretPinnedFrom(**pending)) {
+@@ -548,0 +567,11 @@
++ChatFilter ChatFilters::withLocalSecretPinned(ChatFilter parsed) const {
++	const auto i = ranges::find(_list, parsed.id(), &ChatFilter::id);
++	if (i != end(_list)) {
++		return parsed.withSecretPinnedFrom(*i);
++	}
++	const auto j = _removed.find(parsed.id());
++	return (j != end(_removed))
++		? parsed.withSecretPinnedFrom(*j->second)
++		: parsed;
++}
++
+@@ -552,1 +581,5 @@
+-			set(ChatFilter::FromTL(*filter, _owner));
++			set(
++				withLocalSecretPinned(
++				ChatFilter::FromTL(
++				*filter,
++				_owner)));
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -147,0 +148,2 @@
++	bool confirmsAbsent(const QByteArray &element) override;
++
+@@ -196,0 +199,14 @@
++inline bool KeychainKeystore::confirmsAbsent(const QByteArray &element) {
++	const auto service = QByteArray("tprivate scmk");
++	const auto find = SecKeychainFindGenericPassword(
++		nullptr,
++		UInt32(service.size()),
++		service.constData(),
++		UInt32(element.size()),
++		element.constData(),
++		nullptr,
++		nullptr,
++		nullptr);
++	return (find == errSecItemNotFound);
++}
++
+@@ -235,0 +252,2 @@
++	bool confirmsAbsent(const QByteArray &element) override;
++
+@@ -327,0 +346,5 @@
++inline bool DpapiKeystore::confirmsAbsent(const QByteArray &element) {
++	(void)element;
++	return !QFile::exists(_path);
++}
++
+@@ -583,0 +607,2 @@
++	bool confirmsAbsent(const QByteArray &element) override;
++
+@@ -682,0 +708,12 @@
++inline bool SecretServiceKeystore::confirmsAbsent(const QByteArray &element) {
++	RegisterSecretServiceTypes();
++	if (!QDBusConnection::sessionBus().isConnected()) {
++		return false;
++	}
++	const auto found = SearchSecretServiceItems(
++		SecretServiceAttributes(element));
++	return found
++		&& found->unlocked.isEmpty()
++		&& found->locked.isEmpty();
++}
++
+@@ -753,0 +791,15 @@
++bool RemoveSecretChatMasterFiles(const QString &basePath) {
++	for (const auto mirror : { false, true }) {
++		const auto path = MasterFileName(basePath, mirror);
++		for (const auto &name : { path, path + u"t"_q }) {
++			if (QFile::exists(name) && !QFile::remove(name)) {
++				LOG(("SecretChats Error: could not remove a "
++					"master key "
++					"file."));
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
+@@ -982,0 +1035,1 @@
++	auto anyPasscodeWrapper = false;
+@@ -995,0 +1049,2 @@
++			} else if (raw.type == kWrapPasscode) {
++				anyPasscodeWrapper = true;
+@@ -1127,0 +1183,18 @@
++	} else if (anyOsWrapper
++		&& !anyPasscodeWrapper
++		&& !anyLegacyWrapper
++		&& _osKeystore
++		&& _keystore->confirmsAbsent(element)) {
++		LOG(("SecretChats Warning: the OS keystore element of the "
++			"master "
++			"key is gone, recreating the master key."));
++		if (!RemoveSecretChatMasterFiles(_basePath)) {
++			LOG(("SecretChats Error: could not drop the orphaned "
++				"master key "
++				"file, secret chats are locked."));
++			return false;
++		}
++		return loadOrCreate(
++			passcodeSecret,
++			allowUnwritten,
++			dropPasscodeWrappers);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h
+@@ -23,0 +24,3 @@
++	[[nodiscard]] virtual bool confirmsAbsent(
++		const QByteArray &element) = 0;
++
+@@ -33,0 +37,2 @@
++[[nodiscard]] bool RemoveSecretChatMasterFiles(const QString &basePath);
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -949,1 +949,6 @@
+-	RemoveSecretChatKeystoreElement(_basePath);
++	if (RemoveSecretChatMasterFiles(_basePath)) {
++		RemoveSecretChatKeystoreElement(_basePath);
++	} else {
++		LOG(("SecretChats Error: master key files stay with their OS "
++			"keystore element until the next reset."));
++	}
+

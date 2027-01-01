@@ -1,0 +1,85 @@
+diff --git a/Telegram/SourceFiles/history/view/history_view_secret_section.cpp b/Telegram/SourceFiles/history/view/history_view_secret_section.cpp
+@@ -67,0 +68,1 @@
++	auto &secretChats = history->owner().session().secretChats();
+@@ -69,2 +70,1 @@
+-	if (aroundId == Data::MaxMessagePosition
+-		|| aroundId == Data::UnreadMessagePosition) {
++	if (aroundId == Data::MaxMessagePosition) {
+@@ -71,0 +72,5 @@
++	} else if (aroundId == Data::UnreadMessagePosition) {
++		aroundMsg = secretChats.firstUnreadMsgId(secret);
++		if (!aroundMsg) {
++			aroundMsg = MsgId(0x7FFFFFFFFFFFFFFF);
++		}
+@@ -75,1 +79,0 @@
+-	auto &secretChats = history->owner().session().secretChats();
+@@ -94,16 +98,9 @@
+-	const auto resolveAroundIndex = [&] {
+-		if (aroundId == Data::MinMessagePosition) {
+-			return 0;
+-		} else if (aroundId == Data::MaxMessagePosition
+-			|| aroundId == Data::UnreadMessagePosition) {
+-			return count - 1;
+-		}
+-		const auto msg = aroundId.fullId.msg;
+-		const auto first = ranges::lower_bound(
+-			ids,
+-			msg,
+-			ranges::less(),
+-			&FullMsgId::msg);
+-		return std::clamp(int(first - begin(ids)), 0, count - 1);
+-	};
+-	const auto aroundIndex = resolveAroundIndex();
++	const auto first = ranges::lower_bound(
++		ids,
++		aroundMsg,
++		ranges::less(),
++		&FullMsgId::msg);
++	const auto aroundIndex = std::clamp(
++		int(first - begin(ids)),
++		0,
++		count - 1);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -541,1 +541,1 @@
+-		const auto photo = _session->data().processPhoto(
++		_session->data().processPhoto(
+@@ -545,3 +544,0 @@
+-		_session->secretChats().registerMediaChat(
+-			photo->id,
+-			chat->id());
+@@ -887,0 +885,7 @@
++MsgId Instance::firstUnreadMsgId(not_null<SecretChatData*> peer) const {
++	if (const auto chat = chatByRawId(peer->rawId())) {
++		return chat->firstUnreadMsgId();
++	}
++	return MsgId(0);
++}
++
+@@ -1169,4 +1172,0 @@
+-void Instance::registerMediaChat(uint64 fileId, SecretChatId chatId) {
+-	_mediaChats[fileId] = chatId;
+-}
+-
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -121,0 +122,2 @@
++	[[nodiscard]] MsgId firstUnreadMsgId(
++		not_null<SecretChatData*> peer) const;
+@@ -235,1 +236,0 @@
+-	void registerMediaChat(uint64 fileId, SecretChatId chatId);
+
+diff --git a/Telegram/SourceFiles/storage/file_upload.cpp b/Telegram/SourceFiles/storage/file_upload.cpp
+@@ -345,5 +344,0 @@
+-		if (secret) {
+-			session().secretChats().registerMediaChat(
+-				photo->id,
+-				secretChatId);
+-		}
+@@ -368,5 +362,0 @@
+-		if (secret) {
+-			session().secretChats().registerMediaChat(
+-				document->id,
+-				secretChatId);
+-		}
+

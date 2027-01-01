@@ -1,0 +1,253 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -2260,8 +2260,12 @@
+-	const auto unread = session().local().countSecretChatHeads(
+-		id(),
+-		{
+-			.filter = HeadFilter::Inbox,
+-			.first = _state.inboxReadTillId + 1,
+-		});
+-	if (unread) {
+-		history->setUnreadCount(*unread);
++	if (_state.inboxReadTillId == INT64_MAX) {
++		history->setUnreadCount(0);
++	} else {
++		const auto unread = session().local().countSecretChatHeads(
++			id(),
++			{
++				.filter = HeadFilter::Inbox,
++				.first = _state.inboxReadTillId + 1,
++			});
++		if (unread) {
++			history->setUnreadCount(*unread);
++		}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_deletion.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_deletion.cpp
+@@ -140,0 +141,2 @@
++	beginReplayPass();
++	const auto replayPassGuard = gsl::finally([&] { endReplayPass(); });
+@@ -201,0 +204,2 @@
++	beginReplayPass();
++	const auto replayPassGuard = gsl::finally([&] { endReplayPass(); });
+@@ -204,0 +209,1 @@
++	auto dropped = false;
+@@ -206,0 +212,1 @@
++		dropped = true;
+@@ -229,0 +236,3 @@
++	if (advanced && !flushSecretChatsQts()) {
++		_inboundStorageRefused = true;
++	}
+@@ -236,0 +246,6 @@
++	if (!dropped
++		&& !_inboundStorageRefused
++		&& _pendingInitialDifferenceQts >= 0) {
++		finishInitialDifference(_pendingInitialDifferenceQts);
++		advanced = advanced || _pendingInitialDifferenceQts < 0;
++	}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp
+@@ -16,0 +17,1 @@
++constexpr auto kReplayPassBudget = 256;
+@@ -48,0 +50,2 @@
++	beginReplayPass();
++	const auto replayPassGuard = gsl::finally([&] { endReplayPass(); });
+@@ -85,4 +88,6 @@
+-	while (!_pendingMessages.empty()
+-		&& int64(_pendingMessages.begin()->first) == int64(_qts) + 1) {
+-		const auto next = _pendingMessages.begin();
+-		if (!admitLiveMessage(next->second, next->first)) {
++	beginReplayPass();
++	const auto replayPassGuard = gsl::finally([&] { endReplayPass(); });
++	auto consumed = _pendingMessages.begin();
++	while (consumed != _pendingMessages.end()
++		&& int64(consumed->first) == int64(_qts) + 1) {
++		if (!admitLiveMessage(consumed->second, consumed->first)) {
+@@ -93,1 +98,6 @@
+-		_pendingMessages.erase(_pendingMessages.begin());
++		++consumed;
++	}
++	_pendingMessages.erase(_pendingMessages.begin(), consumed);
++	if (!flushSecretChatsQts() && !_inboundStorageRefused) {
++		_inboundStorageRefused = true;
++		scheduleDeletionRetry();
+@@ -108,0 +119,6 @@
++	if (_inboundStorageRefused) {
++		_pendingInitialDifferenceQts = std::max(
++			_pendingInitialDifferenceQts,
++			serverQts);
++		return;
++	}
+@@ -110,1 +126,1 @@
+-		|| _inboundStorageRefused || !updatesAllowed()
++		|| !updatesAllowed()
+@@ -113,0 +130,1 @@
++	_pendingInitialDifferenceQts = -1;
+@@ -119,0 +137,5 @@
++		if (_inboundStorageRefused) {
++			_pendingInitialDifferenceQts = std::max(
++				_pendingInitialDifferenceQts,
++				serverQts);
++		}
+@@ -135,0 +158,2 @@
++	beginReplayPass();
++	const auto replayPassGuard = gsl::finally([&] { endReplayPass(); });
+@@ -201,3 +225,4 @@
+-	while (!_pendingMessages.empty()
+-		&& _pendingMessages.begin()->first <= _qts) {
+-		_pendingMessages.erase(_pendingMessages.begin());
++	auto purged = _pendingMessages.begin();
++	while (purged != _pendingMessages.end()
++		&& purged->first <= _qts) {
++		++purged;
+@@ -204,0 +230,1 @@
++	_pendingMessages.erase(_pendingMessages.begin(), purged);
+@@ -290,2 +316,4 @@
+-		const base::flat_set<SecretChatId> &deferredChats) {
+-	const auto saved = deferred.empty()
++		const base::flat_set<SecretChatId> &deferredChats,
++		bool persistQts) {
++	const auto saved = !persistQts
++		|| (deferred.empty()
+@@ -293,1 +321,1 @@
+-		: saveDeferredInbound(deferred, qts, deferredChats);
++		: saveDeferredInbound(deferred, qts, deferredChats));
+@@ -303,0 +332,5 @@
++bool Instance::flushSecretChatsQts() {
++	return _qts <= _session->local().secretChatsQts()
++		|| _session->local().writeSecretChatsQts(_qts);
++}
++
+@@ -308,1 +341,1 @@
+-	case InboundAdmission::Accepted: return advanceQts(qts);
++	case InboundAdmission::Accepted: return advanceQts(qts, {}, {}, false);
+@@ -373,0 +407,13 @@
++void Instance::beginReplayPass() {
++	if (_replayPassDepth == 0) {
++		_replayPassBudget = kReplayPassBudget;
++	}
++	++_replayPassDepth;
++}
++
++void Instance::endReplayPass() {
++	if (_replayPassDepth > 0) {
++		--_replayPassDepth;
++	}
++}
++
+@@ -375,2 +421,17 @@
+-	auto budget = kDeferredReplayBatch;
+-	replayDeferredInbound(id, budget);
++	if (_replayPassDepth > 0) {
++		auto &budget = _replayPassBudget;
++		auto advanced = false;
++		if (budget <= 0) {
++			scheduleDeferredInboundReplay(id);
++			return;
++		}
++		const auto before = budget;
++		replayDeferredInbound(id, budget, advanced);
++		if (budget == before) {
++			--budget;
++		}
++		return;
++	}
++	auto budget = kReplayPassBudget;
++	auto advanced = false;
++	replayDeferredInbound(id, budget, advanced);
+@@ -379,1 +440,4 @@
+-void Instance::replayDeferredInbound(SecretChatId id, int &budget) {
++void Instance::replayDeferredInbound(
++		SecretChatId id,
++		int &budget,
++		bool &advanced) {
+@@ -380,0 +445,1 @@
++		scheduleDeferredInboundReplay(id);
+@@ -390,1 +455,1 @@
+-			replayDeferredInbound(id, budget);
++			replayDeferredInbound(id, budget, advanced);
+@@ -418,0 +484,1 @@
++			advanced = true;
+@@ -428,0 +495,5 @@
++	auto delivered = std::vector<std::pair<int64, uint64>>();
++	const auto flushDelivered = [&] {
++		return delivered.empty()
++			|| local.removeDeferredSecretMessages(id, delivered);
++	};
+@@ -436,0 +508,1 @@
++			flushDelivered();
+@@ -453,0 +526,1 @@
++			flushDelivered();
+@@ -467,5 +540,2 @@
+-		if (admission != InboundAdmission::Accepted
+-			|| !local.removeDeferredSecretMessage(
+-				id,
+-				row.id,
+-				random)) {
++		if (admission != InboundAdmission::Accepted) {
++			flushDelivered();
+@@ -473,0 +544,5 @@
++		delivered.push_back({ row.id, random });
++		advanced = true;
++	}
++	if (!flushDelivered()) {
++		return;
+@@ -489,2 +564,3 @@
+-	constexpr auto kReplayPassBudget = 256;
+-	auto budget = kReplayPassBudget;
++	beginReplayPass();
++	const auto replayPassGuard = gsl::finally([&] { endReplayPass(); });
++	auto &budget = _replayPassBudget;
+@@ -497,1 +573,1 @@
+-		replayDeferredInbound(id, budget);
++		replayDeferredInbound(id, budget, advanced);
+@@ -501,1 +576,0 @@
+-		advanced = true;
+@@ -521,0 +597,4 @@
++	if (!flushSecretChatsQts()) {
++		_receivedQueueTimer.callOnce(kReceivedQueueDelay);
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -250,1 +250,5 @@
+-		const base::flat_set<SecretChatId> &deferredChats = {});
++		const base::flat_set<SecretChatId> &deferredChats = {},
++		bool persistQts = true);
++	[[nodiscard]] bool flushSecretChatsQts();
++	void beginReplayPass();
++	void endReplayPass();
+@@ -252,1 +256,1 @@
+-	void replayDeferredInbound(SecretChatId id, int &budget);
++	void replayDeferredInbound(SecretChatId id, int &budget, bool &advanced);
+@@ -303,0 +308,2 @@
++	int _replayPassDepth = 0;
++	int _replayPassBudget = 0;
+@@ -323,0 +330,1 @@
++	int32 _pendingInitialDifferenceQts = -1;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -295,2 +295,3 @@
+-	[[nodiscard]] bool removeDeferredSecretMessage(
+-		SecretChatId id, int64 row, uint64 randomId);
++	[[nodiscard]] bool removeDeferredSecretMessages(
++		SecretChatId id,
++		const std::vector<std::pair<int64, uint64>> &rows);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp
+@@ -222,2 +222,3 @@
+-bool Account::removeDeferredSecretMessage(
+-		SecretChatId id, int64 row, uint64 randomId) {
++bool Account::removeDeferredSecretMessages(
++		SecretChatId id,
++		const std::vector<std::pair<int64, uint64>> &rows) {
+@@ -225,1 +226,9 @@
+-	return db && db->removeDeferredInbound(id.bare, row, randomId);
++	return db
++		&& db->transaction([&] {
++		for (const auto &row : rows) {
++			if (!db->removeDeferredInbound(id.bare, row.first, row.second)) {
++				return false;
++			}
++		}
++		return true;
++	});
+

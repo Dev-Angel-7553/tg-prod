@@ -1,0 +1,146 @@
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -555,1 +555,3 @@
+-	if (wasQts >= 0 && wasQts < d.vqts().v) {
++	if (wasQts >= 0
++		&& wasQts < d.vqts().v
++		&& session().secretChats().updatesAllowed()) {
+@@ -603,0 +606,1 @@
++		const auto wasPts = _ptsWaiter.current();
+@@ -618,0 +622,7 @@
++		if (s.vpts().v <= wasPts
++			&& !session().secretChats().updatesAllowed()) {
++			_lastUpdateTime = crl::now();
++			_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
++			break;
++		}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -267,1 +267,8 @@
+-	return !_locked;
++	if (_locked) {
++		return false;
++	}
++	if (base::take(_lostUpdatesWhileLocked)) {
++		abortOnLostUpdates();
++	}
++	_session->updates().getDifference();
++	return true;
+@@ -717,2 +724,3 @@
+-	if (_session->local().secretChatsProtection()
+-		!= Storage::Account::SecretChatsProtection::Locked) {
++	if (!_locked
++		&& _session->local().secretChatsProtection()
++			!= Storage::Account::SecretChatsProtection::Locked) {
+@@ -837,1 +845,3 @@
+-	if (_qts < 0 && qts > 0) {
++	if (!updatesAllowed()) {
++		return;
++	} else if (_qts < 0 && qts > 0) {
+@@ -845,0 +856,3 @@
++	if (!updatesAllowed()) {
++		return;
++	}
+@@ -867,0 +881,4 @@
++	if (!updatesAllowed()) {
++		_lostUpdatesWhileLocked = true;
++		return;
++	}
+@@ -966,0 +984,4 @@
++bool Instance::historyUnavailable(SecretChatId id) {
++	return _session->local().secretChatHistoryUnavailable(id);
++}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -127,0 +128,1 @@
++	[[nodiscard]] bool updatesAllowed();
+@@ -169,0 +171,1 @@
++	[[nodiscard]] bool historyUnavailable(SecretChatId id);
+@@ -245,1 +246,0 @@
+-	[[nodiscard]] bool updatesAllowed();
+@@ -281,0 +283,1 @@
++	bool _lostUpdatesWhileLocked = false;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_store.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_store.cpp
+@@ -11,0 +12,1 @@
++#include "secret_chats/secret_chats_media.h"
+@@ -44,1 +44,0 @@
+-	FileValid = (1 << 4),
+@@ -46,0 +47,1 @@
++	FileMissing = (1 << 7),
+@@ -259,0 +261,6 @@
++void RefreshMediaFlags(HistoryRecord &record) {
++	record.hasMedia = !record.mediaTl.isEmpty();
++	record.fileMissing = !record.file.valid()
++		&& MediaNeedsFile(record.mediaTl);
++}
++
+@@ -272,1 +279,2 @@
+-			| (record.fileValid ? qint32(HeadFlag::FileValid) : 0)
++			| (record.fileMissing ? qint32(
++				HeadFlag::FileMissing) : 0)
+@@ -328,1 +336,1 @@
+-	result.fileValid = (flags & qint32(HeadFlag::FileValid)) != 0;
++	result.fileMissing = (flags & qint32(HeadFlag::FileMissing)) != 0;
+@@ -394,2 +402,1 @@
+-	record.hasMedia = !record.mediaTl.isEmpty();
+-	record.fileValid = record.file.valid();
++	RefreshMediaFlags(record);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -286,0 +287,6 @@
++	if (_secretChatsIndexUnreadable) {
++		LOG(("SecretChats Error: skipping the legacy files cleanup: "
++			"the "
++			"index of secret chats could not be read."));
++		return;
++	}
+@@ -689,0 +696,1 @@
++	_secretChatsIndexUnreadable = !indexReadable;
+@@ -970,0 +978,1 @@
++	_secretChatsIndexUnreadable = false;
+@@ -3788,1 +3796,1 @@
+-	if (!ensureSecretChatMaster()) {
++	if (_secretChatsIndexUnreadable || !ensureSecretChatMaster()) {
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -344,0 +345,1 @@
++	[[nodiscard]] bool secretChatHistoryUnavailable(SecretChatId id);
+@@ -637,0 +639,1 @@
++	bool _secretChatsIndexUnreadable = false;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_file_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_file_history.cpp
+@@ -575,0 +576,22 @@
++bool Account::secretChatHistoryUnavailable(SecretChatId id) {
++	auto i = _secretChatsMap.find(id);
++	if (i == _secretChatsMap.cend() || !i->second.historyLog) {
++		return false;
++	}
++	const auto path = _basePath
++		+ details::ToFilePart(
++		i->second.historyLog);
++	if (!QFile::exists(path)) {
++		return false;
++	}
++	const auto log = secretChatLog(id, i->second);
++	if (!log || log->detached()) {
++		return true;
++	}
++	if (!QFile::exists(path + 'k')) {
++		return false;
++	}
++	const auto keyLog = secretChatRecordKeysLog(id, i->second);
++	return !keyLog || keyLog->detached();
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_legacy.cpp
+@@ -171,0 +172,6 @@
++	if (_secretChatsIndexUnreadable) {
++		LOG(("SecretChats Error: not writing the index of secret "
++			"chats: "
++			"the stored index could not be read."));
++		return;
++	}
+

@@ -1,0 +1,2718 @@
+diff --git a/Telegram/SourceFiles/boxes/secret_chat_ttl_box.cpp b/Telegram/SourceFiles/boxes/secret_chat_ttl_box.cpp
+@@ -11,0 +12,1 @@
++#include "secret_chats/secret_chats_lifetime.h"
+@@ -21,2 +21,0 @@
+-constexpr auto kMaxTtlDays = 365;
+-
+@@ -100,2 +99,2 @@
+-		kMaxTtlDays + 1,
+-		std::min(parts.days, kMaxTtlDays),
++		SecretChats::kMaxTtlDays + 1,
++		std::min(parts.days, SecretChats::kMaxTtlDays),
+@@ -107,1 +106,24 @@
+-	content->sizeValue(
++	const auto selectedTtl = [=] {
++		return SecretChatTtlSeconds({
++			.days = days->index(),
++			.hours = hours->index(),
++			.minutes = minutes->index(),
++			.seconds = seconds->index(),
++		});
++	};
++	auto showSubday
++		= rpl::combine(
++		days->value(),
++		hours->value(),
++		minutes->value(),
++		seconds->value()
++	) | rpl::map(
++		[=] {
++		return (days->index() < SecretChats::kMaxTtlDays)
++			|| (current > SecretChats::kMaxTtl
++				&& selectedTtl() == current);
++	}) | rpl::distinct_until_changed();
++
++	rpl::combine(
++		content->sizeValue(),
++		std::move(showSubday)
+@@ -109,1 +131,4 @@
+-		[=](const QSize &s) {
++		[=](const QSize &s, bool subday) {
++		hours->setVisible(subday);
++		minutes->setVisible(subday);
++		seconds->setVisible(subday);
+@@ -111,1 +136,5 @@
+-		days->setGeometry(0, 0, quarter, s.height());
++		days->setGeometry(
++			0,
++			0,
++			subday ? quarter : s.width(),
++			s.height());
+@@ -148,1 +177,1 @@
+-		return (x < hours->x())
++		return (hours->isHidden() || x < hours->x())
+@@ -189,1 +218,3 @@
+-			target->handleKeyEvent(
++			const auto picker
++				= target->isHidden() ? days.get() : target;
++			picker->handleKeyEvent(
+@@ -199,6 +230,4 @@
+-		const auto ttl = SecretChatTtlSeconds({
+-			.days = days->index(),
+-			.hours = hours->index(),
+-			.minutes = minutes->index(),
+-			.seconds = seconds->index(),
+-		});
++		const auto ttl = selectedTtl();
++		const auto effective = (ttl == current)
++			? ttl
++			: std::min(ttl, SecretChats::kMaxTtl);
+@@ -207,1 +236,1 @@
+-		onstack(ttl);
++		onstack(effective);
+
+diff --git a/Telegram/SourceFiles/core/core_settings.cpp b/Telegram/SourceFiles/core/core_settings.cpp
+@@ -410,0 +411,1 @@
++		+ sizeof(qint32) // _secretChatsLinkPreviews
+@@ -599,0 +601,1 @@
++		stream << qint32(_secretChatsLinkPreviews ? 1 : 0);
+@@ -716,0 +719,2 @@
++	auto secretChatsLinkPreviews
++		= qint32(_secretChatsLinkPreviews ? 1 : 0);
+@@ -1156,0 +1161,3 @@
++	if (!stream.atEnd()) {
++		stream >> secretChatsLinkPreviews;
++	}
+@@ -1406,0 +1414,1 @@
++	_secretChatsLinkPreviews = (secretChatsLinkPreviews == 1);
+@@ -1954,0 +1963,1 @@
++	_secretChatsLinkPreviews = true;
+
+diff --git a/Telegram/SourceFiles/core/core_settings.h b/Telegram/SourceFiles/core/core_settings.h
+@@ -466,0 +467,6 @@
++	[[nodiscard]] bool secretChatsLinkPreviews() const {
++		return _secretChatsLinkPreviews;
++	}
++	void setSecretChatsLinkPreviews(bool enabled) {
++		_secretChatsLinkPreviews = enabled;
++	}
+@@ -1131,0 +1138,1 @@
++	bool _secretChatsLinkPreviews = true;
+
+diff --git a/Telegram/SourceFiles/data/data_histories.cpp b/Telegram/SourceFiles/data/data_histories.cpp
+@@ -36,0 +37,1 @@
++#include "lang/lang_keys.h"
+@@ -38,0 +40,1 @@
++#include "ui/toast/toast.h"
+@@ -1070,1 +1072,3 @@
+-			remove.push_back(item);
++			if (!history->peer->isSecretChat()) {
++				remove.push_back(item);
++			}
+@@ -1086,1 +1090,9 @@
+-		peer->session().secretChats().deleteMessages(peer, msgIds);
++		const auto result
++			= peer->session().secretChats().deleteMessages(
++			peer,
++			msgIds);
++		if (!result.accepted()) {
++			Ui::Toast::Show(
++				tr::lng_secret_deletion_not_saved(
++				tr::now));
++		}
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_webpage_processor.cpp b/Telegram/SourceFiles/history/view/controls/history_view_webpage_processor.cpp
+@@ -10,0 +11,2 @@
++#include "core/application.h"
++#include "core/core_settings.h"
+@@ -445,0 +448,3 @@
++	const auto previewsEnabled = [] {
++		return Core::App().settings().secretChatsLinkPreviews();
++	};
+@@ -447,1 +452,3 @@
+-		&& _history->peer->amRestricted(ChatRestriction::EmbedLinks);
++		&& (_history->peer->amRestricted(ChatRestriction::EmbedLinks)
++			|| (_history->peer->isSecretChat()
++				&& !previewsEnabled()));
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_secret_section.cpp b/Telegram/SourceFiles/history/view/history_view_secret_section.cpp
+@@ -68,0 +69,1 @@
++	const auto endMsg = MsgId(0x7FFFFFFFFFFFFFFF);
+@@ -71,1 +72,1 @@
+-		aroundMsg = MsgId(0x7FFFFFFFFFFFFFFF);
++		aroundMsg = endMsg;
+@@ -75,1 +76,1 @@
+-			aroundMsg = MsgId(0x7FFFFFFFFFFFFFFF);
++			aroundMsg = endMsg;
+@@ -95,1 +96,5 @@
+-		result.skippedBefore = result.skippedAfter = window.fullCount;
++		const auto before = (aroundMsg == endMsg)
++			? window.fullCount
++			: secretChats.recordIndexByMsgId(secret, aroundMsg);
++		result.skippedBefore = before;
++		result.skippedAfter = window.fullCount - before;
+@@ -110,7 +115,15 @@
+-	result.skippedBefore = secretChats.recordIndexByMsgId(
+-		secret,
+-		ids[from].msg);
+-	result.skippedAfter = window.fullCount
+-		- secretChats.recordIndexByMsgId(secret, ids[till - 1].msg)
+-		- 1;
+-	result.ids.assign(begin(ids) + from, begin(ids) + till);
++	const auto hiddenBefore = [&](int i) {
++		return secretChats.recordIndexByMsgId(secret, ids[i].msg) - i;
++	};
++	const auto hidden = hiddenBefore(aroundIndex);
++	const auto indices = ranges::views::ints(from, till);
++	const auto run = ranges::equal_range(
++		indices,
++		hidden,
++		ranges::less(),
++		hiddenBefore);
++	const auto start = *run.begin();
++	const auto stop = start + int(run.end() - run.begin());
++	result.skippedBefore = start + hidden;
++	result.skippedAfter = window.fullCount - (stop + hidden);
++	result.ids.assign(begin(ids) + start, begin(ids) + stop);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -42,0 +43,1 @@
++#include "storage/storage_account.h"
+@@ -53,2 +53,0 @@
+-using ChatHelpers::kMaxInboundTtl;
+-
+@@ -233,1 +232,2 @@
+-	loadHistoryRecords();
++	const auto relocations = _owner->restoreDeletionLocations(id());
++	loadHistoryRecords(relocations);
+@@ -801,0 +802,4 @@
++	ttl = std::min(ttl, kMaxTtl);
++	if (_state.ttl == ttl) {
++		return;
++	}
+@@ -809,1 +813,1 @@
+-	ttl = std::clamp(ttl, 0, kMaxInboundTtl);
++	ttl = std::clamp(ttl, 0, kMaxTtl);
+@@ -1205,1 +1209,1 @@
+-void Chat::handleEncrypted(
++InboundAdmission Chat::handleEncrypted(
+@@ -1209,1 +1213,1 @@
+-	processEnvelope({ data, date, file }, true);
++	return processEnvelope({ data, date, file }, true);
+@@ -1212,1 +1216,3 @@
+-void Chat::processEnvelope(ParkedEnvelope &&envelope, bool allowPark) {
++InboundAdmission Chat::processEnvelope(
++	ParkedEnvelope &&envelope,
++	bool allowPark) {
+@@ -1216,1 +1222,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1218,11 +1224,1 @@
+-		if (_parkedEnvelopes.size() >= kMaxParkedEnvelopes) {
+-			LOG(
+-				("SecretChats Error: early queue overflow in "
+-					"chat %1."
+-				).arg(_state.rawId));
+-			return;
+-		}
+-		LOG(("SecretChats Info: parked an early message in chat %1."
+-			).arg(_state.rawId));
+-		_parkedEnvelopes.push_back(std::move(envelope));
+-		return;
++		return InboundAdmission::RetryStorage;
+@@ -1232,1 +1228,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1233,0 +1230,1 @@
++	auto admission = InboundAdmission::Accepted;
+@@ -1239,1 +1236,1 @@
+-			handleDecrypted(
++			admission = handleDecrypted(
+@@ -1246,1 +1243,2 @@
+-			if (_state.keyFingerprint == fingerprint) {
++			if (admission == InboundAdmission::Accepted
++				&& _state.keyFingerprint == fingerprint) {
+@@ -1255,1 +1253,1 @@
+-			handleDecrypted(
++			admission = handleDecrypted(
+@@ -1274,1 +1272,1 @@
+-			handleDecrypted(
++			admission = handleDecrypted(
+@@ -1281,1 +1279,2 @@
+-			if (_state.keyFingerprint == fingerprint) {
++			if (admission == InboundAdmission::Accepted
++				&& _state.keyFingerprint == fingerprint) {
+@@ -1299,0 +1299,1 @@
++	return admission;
+@@ -1353,1 +1353,1 @@
+-void Chat::handleDecrypted(
++InboundAdmission Chat::handleDecrypted(
+@@ -1396,1 +1396,1 @@
+-			return;
++			return InboundAdmission::Accepted;
+@@ -1408,1 +1408,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1418,1 +1418,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1424,1 +1424,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1431,1 +1431,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1434,1 +1434,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1443,1 +1443,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1446,1 +1446,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1449,1 +1449,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1457,1 +1457,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1492,1 +1492,2 @@
+-		if (_state.pendingInbound.size() >= 32) {
++		if (_state.pendingInbound.size() >= 32
++			&& !_state.pendingInbound.contains(outRaw)) {
+@@ -1494,1 +1495,1 @@
+-			return;
++			return InboundAdmission::Accepted;
+@@ -1514,2 +1515,10 @@
+-		persist();
+-		return;
++		const auto saved = persist();
++		if (!saved) {
++			LOG(("SecretChats Error: gap envelope persistence "
++				"refused."));
++		}
++		return InboundAdmission::RetryStorage;
++	}
++	const auto admission = processInbound(std::move(message));
++	if (admission == InboundAdmission::Accepted) {
++		drainPendingInbound();
+@@ -1517,2 +1526,1 @@
+-	processInbound(std::move(message));
+-	drainPendingInbound();
++	return admission;
+@@ -1521,0 +1530,5 @@
++	while (!_state.pendingInbound.empty()
++		&& _state.pendingInbound.begin()->first < _state.inSeqNo) {
++		WipeAndClear(_state.pendingInbound.begin()->second.object);
++		_state.pendingInbound.erase(_state.pendingInbound.begin());
++	}
+@@ -1534,1 +1547,5 @@
+-		auto next = std::move(i->second);
++		auto next = i->second;
++		if (processInbound(std::move(next))
++			== InboundAdmission::RetryStorage) {
++			return;
++		}
+@@ -1536,1 +1553,1 @@
+-		processInbound(std::move(next));
++		persist();
+@@ -1581,1 +1598,1 @@
+-void Chat::processInbound(PendingInbound &&message) {
++InboundAdmission Chat::processInbound(PendingInbound &&message) {
+@@ -1590,1 +1607,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1597,1 +1614,1 @@
+-			return;
++			return InboundAdmission::Accepted;
+@@ -1606,1 +1623,1 @@
+-		return;
++		return InboundAdmission::RetryStorage;
+@@ -1616,0 +1634,1 @@
++	return InboundAdmission::Accepted;
+@@ -1708,1 +1726,1 @@
+-		applyInboundAction(
++		applied = applyInboundAction(
+@@ -1713,1 +1731,1 @@
+-		applyInboundAction(
++		applied = applyInboundAction(
+@@ -1786,1 +1804,1 @@
+-			std::clamp(ttl, 0, kMaxInboundTtl),
++			std::clamp(ttl, 0, kMaxTtl),
+@@ -2226,0 +2245,5 @@
++bool Chat::hasSeenRandomId(uint64 randomId) const {
++	return _seenRandomIds.contains(randomId)
++		|| _olderSeenRandomIds.contains(randomId);
++}
++
+@@ -2228,2 +2251,1 @@
+-	if (_seenRandomIds.contains(randomId)
+-		|| _olderSeenRandomIds.contains(randomId)) {
++	if (hasSeenRandomId(randomId)) {
+@@ -2240,1 +2262,1 @@
+-void Chat::applyInboundAction(
++bool Chat::applyInboundAction(
+@@ -2243,0 +2266,16 @@
++	if (action.type()
++		== SecretApi::mtpc_decryptedMessageActionDeleteMessages) {
++		if (hasSeenRandomId(randomId)) {
++			return true;
++		}
++		const auto result = applyDeleteMessages(
++			action.c_decryptedMessageActionDeleteMessages()
++				.vrandom_ids().v,
++			Storage::details::InboundDeletionWitness{randomId,
++				std::max(message.seq, 0)});
++		if (!result.accepted()) {
++			return false;
++		}
++		rememberRandomId(randomId);
++		return true;
++	}
+@@ -2247,1 +2285,1 @@
+-		return;
++		return true;
+@@ -2300,0 +2339,1 @@
++	return true;
+@@ -2404,0 +2444,10 @@
++	for (const auto document : { liveDocument, envelopeDocument }) {
++		if (document) {
++			document->setSecretExpiration(1);
++		}
++	}
++	for (const auto photo : { livePhoto, envelopePhoto }) {
++		if (photo) {
++			photo->setSecretExpiration(1);
++		}
++	}
+@@ -2850,1 +2899,1 @@
+-	history->updateChatListExistence();
++	history->updateChatListSortPosition();
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -11,0 +12,1 @@
++#include "base/weak_ptr.h"
+@@ -15,0 +17,1 @@
++#include "secret_chats/secret_chats_deletion.h"
+@@ -46,1 +48,1 @@
+-class Chat final {
++class Chat final : public base::has_weak_ptr {
+@@ -104,1 +106,6 @@
+-	void deleteMessages(const std::vector<int64> &msgIds);
++	Storage::DeletionResult deleteMessages(
++		const std::vector<int64> &msgIds);
++	void applyDeletionRelocations(
++		const Storage::DeletionHistoryRelocations &relocations);
++	[[nodiscard]] bool sendDeletionAction(
++		const QVector<MTPlong> &randomIds);
+@@ -110,1 +117,1 @@
+-	void handleEncrypted(
++	InboundAdmission handleEncrypted(
+@@ -300,1 +307,3 @@
+-	void processEnvelope(ParkedEnvelope &&envelope, bool allowPark);
++	InboundAdmission processEnvelope(
++		ParkedEnvelope &&envelope,
++		bool allowPark);
+@@ -307,1 +316,1 @@
+-	void handleDecrypted(
++	InboundAdmission handleDecrypted(
+@@ -315,1 +324,1 @@
+-	void processInbound(PendingInbound &&message);
++	InboundAdmission processInbound(PendingInbound &&message);
+@@ -346,1 +355,1 @@
+-	void applyInboundAction(
++	bool applyInboundAction(
+@@ -349,0 +359,1 @@
++	[[nodiscard]] bool hasSeenRandomId(uint64 randomId) const;
+@@ -351,1 +361,12 @@
+-	void applyDeleteMessages(const QVector<MTPlong> &randomIds);
++	Storage::DeletionResult applyDeleteMessages(
++		const QVector<MTPlong> &randomIds,
++		std::optional<
++			Storage::details::InboundDeletionWitness> witness =
++			std::nullopt);
++	Storage::DeletionResult deleteRecords(
++		std::vector<Storage::details::DeletionTarget> targets,
++		Storage::details::DeletionOrigin origin,
++		std::optional<
++			Storage::details::InboundDeletionWitness> witness);
++	void scrubDeletedRecords(
++		const std::vector<Storage::details::DeletionTarget> &targets);
+@@ -417,1 +438,2 @@
+-	void loadHistoryRecords();
++	void loadHistoryRecords(
++		const Storage::DeletionHistoryRelocations &relocations);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp
+@@ -289,1 +289,2 @@
+-void Chat::loadHistoryRecords() {
++void Chat::loadHistoryRecords(
++		const Storage::DeletionHistoryRelocations &relocations) {
+@@ -353,1 +354,4 @@
+-	compactPayloadLog();
++	applyDeletionRelocations(relocations);
++	if (session().local().secretChatDeletions(id()).empty()) {
++		compactPayloadLog();
++	}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_media.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_media.cpp
+@@ -21,0 +22,1 @@
++#include "secret_chats/secret_chats_lifetime.h"
+@@ -27,2 +27,0 @@
+-using ChatHelpers::kMaxInboundTtl;
+-
+@@ -206,1 +205,3 @@
+-	if (i != end(_history)) {
++	if (i != end(_history)
++		&& i->randomId == randomId
++		&& recordAccessible(MsgId(i->msgId))) {
+@@ -216,1 +217,2 @@
+-				id());
++				id(),
++				{ i->msgId, i->randomId });
+@@ -275,1 +277,1 @@
+-			std::clamp(ttl, 0, kMaxInboundTtl),
++			std::clamp(ttl, 0, kMaxTtl),
+@@ -341,1 +343,2 @@
+-			record.destroyAt)
++			record.destroyAt,
++			{ record.msgId, record.randomId })
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp
+@@ -8,0 +9,3 @@
++#include "storage/storage_account.h"
++
++#include <unordered_map>
+@@ -18,3 +21,3 @@
+-void Chat::deleteMessages(const std::vector<int64> &msgIds) {
+-	auto randomIds = QVector<MTPlong>();
+-	auto removedIds = std::vector<int64>();
++Storage::DeletionResult Chat::deleteMessages(
++	const std::vector<int64> &msgIds) {
++	auto targets = std::vector<Storage::details::DeletionTarget>();
+@@ -22,1 +24,0 @@
+-		forgetPendingUpload(msgId);
+@@ -24,2 +26,2 @@
+-		if (i == end(_history)) {
+-			continue;
++		if (i != end(_history)) {
++			targets.push_back({ i->msgId, i->randomId });
+@@ -27,8 +28,0 @@
+-		ensurePayloadAt(int(i - begin(_history)));
+-		randomIds.push_back(MTP_long(i->randomId));
+-		_randomIdToMsgId.remove(i->randomId);
+-		scrubRecordMedia(*i);
+-		WipeRecord(*i);
+-		eraseRecordAt(int(i - begin(_history)));
+-		dropSearchSlot(msgId);
+-		removedIds.push_back(msgId);
+@@ -36,2 +30,7 @@
+-	if (randomIds.isEmpty()) {
+-		return;
++	for (const auto &pending : session().local().secretChatDeletions(
++		id())) {
++		for (const auto &target : pending.targets) {
++			if (ranges::contains(msgIds, target.msgId)) {
++				targets.push_back(target);
++			}
++		}
+@@ -39,4 +38,22 @@
+-	invalidateSearchCache();
+-	if (!_owner->removeHistoryRecords(id(), removedIds)) {
+-		LOG(("SecretChats Error: could not remove selected records "
+-			"of chat %1.").arg(_state.rawId));
++	return deleteRecords(
++		std::move(targets),
++		Storage::details::DeletionOrigin::User,
++		{});
++}
++
++Storage::DeletionResult Chat::applyDeleteMessages(
++		const QVector<MTPlong> &randomIds,
++		std::optional<
++			Storage::details::InboundDeletionWitness> witness) {
++	auto targets = std::vector<Storage::details::DeletionTarget>();
++	const auto matches = [&](uint64 randomId) {
++		return ranges::any_of(
++			randomIds,
++			[&](const auto &id) {
++			return uint64(id.v) == randomId;
++		});
++	};
++	for (const auto &record : _history) {
++		if (matches(record.randomId)) {
++			targets.push_back({ record.msgId, record.randomId });
++		}
+@@ -44,4 +61,29 @@
+-	if (_state.state == State::Ready) {
+-		sendServiceAction(
+-			SecretApi::MTP_decryptedMessageActionDeleteMessages(
+-			MTP_vector<MTPlong>(randomIds)));
++	for (const auto &pending : session().local().secretChatDeletions(
++		id())) {
++		for (const auto &target : pending.targets) {
++			if (matches(target.randomId)) {
++				targets.push_back(target);
++			}
++		}
++	}
++	if (!witness) {
++		const auto &storage = session().local();
++		const auto deletions = storage.secretChatDeletions(id());
++		for (const auto &pending : deletions) {
++			if (pending.origin
++				== Storage::details::DeletionOrigin::Peer
++				&& ranges::all_of(
++					pending.targets,
++					[&](const auto &target) {
++					return matches(target.randomId);
++				})) {
++				witness = pending.inbound;
++				break;
++			}
++		}
++		if (!witness) {
++			witness = Storage::details::InboundDeletionWitness{
++				allocateRandomId(),
++				0
++			};
++		}
+@@ -48,0 +91,4 @@
++	return deleteRecords(
++		std::move(targets),
++		Storage::details::DeletionOrigin::Peer,
++		witness);
+@@ -51,3 +97,10 @@
+-void Chat::applyDeleteMessages(const QVector<MTPlong> &randomIds) {
+-	auto removedIds = std::vector<int64>();
+-	for (const auto &randomId : randomIds) {
++Storage::DeletionResult Chat::deleteRecords(
++		std::vector<Storage::details::DeletionTarget> targets,
++		Storage::details::DeletionOrigin origin,
++		std::optional<
++			Storage::details::InboundDeletionWitness> witness) {
++	ranges::sort(targets);
++	targets.erase(
++		std::unique(targets.begin(), targets.end()),
++		targets.end());
++	for (const auto &target : targets) {
+@@ -56,6 +109,52 @@
+-			uint64(randomId.v),
+-			&HistoryRecord::randomId);
+-		if (i == end(_history)) {
+-			if (const auto item = itemByRandomId(randomId.v)) {
+-				item->destroy();
+-			}
++			target.msgId,
++			&HistoryRecord::msgId);
++		if (i != end(_history)) {
++			ensurePayloadAt(int(i - begin(_history)));
++		}
++	}
++	const auto before = session().local().secretChatDeletions(id());
++	const auto result = session().local().beginSecretChatDeletion({
++		.chatId = id().bare,
++		.origin = origin,
++		.inbound = witness,
++		.targets = targets,
++	});
++	if (result.token == Storage::details::DeletionToken()
++		&& !result.accepted()) {
++		return result;
++	}
++	scrubDeletedRecords(targets);
++	auto randomIds = QVector<MTPlong>();
++	const auto duplicate = ranges::any_of(
++		before,
++		[&](const auto &op) { return op.token == result.token; });
++	if (!duplicate
++		&& origin == Storage::details::DeletionOrigin::User
++		&& _state.state == State::Ready) {
++		for (const auto &target : targets) {
++			randomIds.push_back(MTP_long(target.randomId));
++		}
++	}
++	_owner->finishDeletion(result, this, std::move(randomIds));
++	return result.token == Storage::details::DeletionToken()
++		? result
++		: session().local().secretChatDeletionProgress(result.token);
++}
++
++void Chat::scrubDeletedRecords(
++		const std::vector<
++			Storage::details::DeletionTarget> &targets) {
++	const auto wasDematerializing = _dematerializing;
++	const auto wasMaterializing = _materializing;
++	_dematerializing = _materializing = true;
++	const auto guard = gsl::finally([&] {
++		_dematerializing = wasDematerializing;
++		_materializing = wasMaterializing;
++	});
++	for (const auto &target : targets) {
++		forgetPendingUpload(target.msgId);
++		auto i = ranges::find(
++			_history,
++			target.msgId,
++			&HistoryRecord::msgId);
++		if (i == end(_history) || i->randomId != target.randomId) {
+@@ -64,3 +162,0 @@
+-		const auto msgId = i->msgId;
+-		forgetPendingUpload(msgId);
+-		ensurePayloadAt(int(i - begin(_history)));
+@@ -68,1 +164,3 @@
+-		if (const auto item = itemByRandomId(randomId.v)) {
++		if (const auto item = session().data().message(
++			_peer->id,
++			MsgId(target.msgId))) {
+@@ -71,7 +169,8 @@
+-		const auto j = FindDeletionRecord(_history, msgId);
+-		if (j != end(_history)) {
+-			_randomIdToMsgId.remove(j->randomId);
+-			WipeRecord(*j);
+-			eraseRecordAt(int(j - begin(_history)));
+-			dropSearchSlot(msgId);
+-			removedIds.push_back(msgId);
++		i = ranges::find(
++			_history,
++			target.msgId,
++			&HistoryRecord::msgId);
++		if (i != end(_history)) {
++			_randomIdToMsgId.remove(i->randomId);
++			WipeRecord(*i);
++			eraseRecordAt(int(i - begin(_history)));
+@@ -78,0 +178,1 @@
++		dropSearchSlot(target.msgId);
+@@ -80,7 +180,39 @@
+-	if (!removedIds.empty()) {
+-		invalidateSearchCache();
+-		if (!_owner->removeHistoryRecords(id(), removedIds)) {
+-			LOG(
+-				("SecretChats Error: could not remove "
+-					"peer-deleted records "
+-				"of chat %1.").arg(_state.rawId));
++	invalidateSearchCache();
++	_dematerializing = wasDematerializing;
++	_materializing = wasMaterializing;
++	ensurePreviewMaterialized();
++	applyHistoryCounts();
++}
++
++void Chat::applyDeletionRelocations(
++		const Storage::DeletionHistoryRelocations &relocations) {
++	if (relocations.chatId != id().bare) {
++		return;
++	}
++	auto indexes = std::unordered_map<int64, int>();
++	indexes.reserve(_history.size());
++	for (auto index = 0; index != int(_history.size()); ++index) {
++		indexes.emplace(_history[index].msgId, index);
++	}
++	auto changed = false;
++	for (const auto &entry : relocations.records) {
++		const auto index = indexes.find(entry.msgId);
++		if (index == indexes.end()) {
++			continue;
++		}
++		const auto i = _history.begin() + index->second;
++		if (i->randomId != entry.randomId) {
++			continue;
++		}
++		if (i->payloadOffset == entry.location.offset
++			&& i->payloadSeq == entry.location.seq
++			&& i->payloadMac == entry.location.mac
++			&& !i->payloadUnreadable) {
++			continue;
++		}
++		i->payloadOffset = entry.location.offset;
++		i->payloadSeq = entry.location.seq;
++		i->payloadMac = entry.location.mac;
++		if (i->payloadUnreadable) {
++			unloadPayloadAt(int(i - _history.begin()));
++			i->payloadUnreadable = false;
+@@ -88,2 +220,1 @@
+-		ensurePreviewMaterialized();
+-		applyHistoryCounts();
++		changed = true;
+@@ -90,0 +222,10 @@
++	if (changed) {
++		invalidateSearchCache();
++	}
++}
++
++bool Chat::sendDeletionAction(const QVector<MTPlong> &randomIds) {
++	return _state.state == State::Ready
++		&& sendServiceAction(
++			SecretApi::MTP_decryptedMessageActionDeleteMessages(
++			MTP_vector<MTPlong>(randomIds)));
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_deletion.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_deletion.cpp
+@@ -0,0 +1,173 @@
++#include "api/api_updates.h"
++#include "core/application.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "storage/storage_account.h"
++
++namespace SecretChats {
++
++void Instance::finishDeletion(
++		Storage::DeletionResult result,
++		Chat *chat,
++		QVector<MTPlong> randomIds) {
++	if (chat
++		&& !randomIds.empty()
++		&& result.token != Storage::details::DeletionToken()) {
++		const auto exists = ranges::any_of(
++			_deletionHandoffs,
++			[&](const auto &item) {
++			return item.token == result.token;
++		});
++		if (!exists) {
++			_deletionHandoffs.push_back(
++				{
++					result.token, base::make_weak(
++					chat), chat->rawId(),
++					std::move(randomIds) });
++		}
++	}
++	deliverDeletionActions();
++	if (result.accepted()
++		&& result.advanced
++		&& result.token != Storage::details::DeletionToken()) {
++		const auto retried
++			= _session->local().retrySecretChatDeletion();
++		if (chat && chat->id().bare == retried.relocations.chatId) {
++			chat->applyDeletionRelocations(retried.relocations);
++		} else {
++			applyDeletionRelocations(retried.relocations);
++		}
++		if (retried.advanced) {
++			_deletionRetryDelay = 1000;
++		}
++	}
++	scheduleDeletionRetry();
++}
++
++void Instance::deliverDeletionActions() {
++	for (auto index = size_t(0); index < _deletionHandoffs.size();) {
++		const auto progress
++			= _session->local().secretChatDeletionProgress(
++			_deletionHandoffs[index].token);
++		if (!progress.accepted()) {
++			++index;
++			continue;
++		}
++		auto item = std::move(_deletionHandoffs[index]);
++		_deletionHandoffs.erase(_deletionHandoffs.begin() + index);
++		if (item.chat && chatByRawId(item.rawId) == item.chat.get()) {
++			const auto sent = item.chat->sendDeletionAction(
++				item.randomIds);
++			if (!sent) {
++				LOG(
++					("SecretChats Error: deletion "
++						"accepted locally but "
++					"service "
++					"enqueue failed for chat %1.").arg(
++					item.rawId));
++			}
++		}
++	}
++}
++
++Storage::DeletionHistoryRelocations Instance::restoreDeletionLocations(
++		SecretChatId id) {
++	return _session->local().restoreSecretChatDeletionLocations(id);
++}
++
++void Instance::applyDeletionRelocations(
++		const Storage::DeletionHistoryRelocations &relocations) {
++	if (relocations.records.empty()) {
++		return;
++	}
++	if (const auto chat = chatByRawId(rawIdFromSecretChatId(
++			SecretChatId{ relocations.chatId }))) {
++		chat->applyDeletionRelocations(relocations);
++	}
++}
++
++void Instance::scheduleDeletionRetry() {
++	if (!_locked
++		&& !Core::App().passcodeLocked()
++		&& !_deletionTimer.isActive()
++		&& (_session->local().secretChatDeletionPending()
++			|| _inboundStorageRefused)) {
++		_deletionTimer.callOnce(_deletionRetryDelay);
++	}
++}
++
++void Instance::retryDeletions() {
++	if (_locked || Core::App().passcodeLocked()) {
++		return;
++	}
++	const auto result = _session->local().retrySecretChatDeletion();
++	applyDeletionRelocations(result.relocations);
++	deliverDeletionActions();
++	retryRefusedInbound();
++	_deletionRetryDelay = result.advanced
++		? 1000
++		: std::min(_deletionRetryDelay * 2, 30000);
++	scheduleDeletionRetry();
++}
++
++bool Instance::recordAccessible(SecretChatId id, MsgId msgId) const {
++	const auto chat = chatByRawId(rawIdFromSecretChatId(id));
++	return chat && chat->recordAccessible(msgId);
++}
++
++void Instance::retainRefusedDifference(
++		const QVector<MTPEncryptedMessage> &messages,
++		int32 stateQts) {
++	const auto identity = [](const MTPEncryptedMessage &message) {
++		return message.match(
++			[](const auto &data) {
++			return std::pair(
++				data.vchat_id().v,
++				data.vrandom_id().v);
++		});
++	};
++	for (const auto &message : messages) {
++		if (!ranges::any_of(
++			_refusedDifference,
++			[&](const auto &existing) {
++				return identity(
++					existing) == identity(
++					message);
++			})) {
++			_refusedDifference.push_back(message);
++		}
++	}
++	_refusedDifferenceQts = std::max(_refusedDifferenceQts, stateQts);
++}
++
++void Instance::retryRefusedInbound() {
++	if (!_inboundStorageRefused) {
++		return;
++	}
++	_inboundStorageRefused = false;
++	if (_refusedDifferenceQts >= 0) {
++		auto messages = base::take(_refusedDifference);
++		const auto qts = std::exchange(_refusedDifferenceQts, -1);
++		applyDifference(messages, qts);
++	}
++	while (!_inboundStorageRefused
++		&& !_pendingMessages.empty()
++		&& (_qts < 0
++			|| _pendingMessages.begin()->first == _qts
++			+ 1)) {
++		const auto i = _pendingMessages.begin();
++		if (processMessage(
++			i->second) == InboundAdmission::RetryStorage) {
++			_inboundStorageRefused = true;
++			break;
++		}
++		advanceQts(i->first);
++		_pendingMessages.erase(i);
++	}
++	if (_inboundStorageRefused || !_pendingMessages.empty()) {
++		_session->updates().getDifference();
++	}
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_deletion.h b/Telegram/SourceFiles/secret_chats/secret_chats_deletion.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++#include "storage/storage_account_secret_chat_delete.h"
++
++namespace SecretChats {
++
++enum class InboundAdmission {
++	Accepted,
++	RetryStorage,
++};
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_file_access.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_file_access.cpp
+@@ -5,0 +6,1 @@
++#include "data/data_secret_chat.h"
+@@ -9,0 +11,1 @@
++#include "secret_chats/secret_chats_chat.h"
+@@ -28,1 +30,7 @@
+-		return item && !ExpiredItem(item);
++		const auto peer = item ? item->history()->peer->asSecretChat()
++			: nullptr;
++		return peer
++			&& !ExpiredItem(item)
++			&& session->secretChats().recordAccessible(
++			secretChatIdFromRawId(peer->rawId()),
++				id.msg);
+@@ -32,1 +40,1 @@
+-void Instance::registerFileSecret(
++bool Instance::registerFileSecret(
+@@ -35,0 +44,1 @@
++		Storage::details::DeletionTarget target,
+@@ -37,0 +47,14 @@
++	const auto chat = chatByRawId(rawIdFromSecretChatId(chatId));
++	const auto allowed = chat
++		&& chat->recordAccessible(MsgId(target.msgId))
++		&& ranges::any_of(
++			chat->records(),
++			[&](const auto &record) {
++			return record.msgId == target.msgId
++				&& record.randomId == target.randomId;
++		});
++	if (!allowed) {
++		WipeAndClear(secret.key);
++		WipeAndClear(secret.iv);
++		return false;
++	}
+@@ -54,0 +78,1 @@
++	return true;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -91,1 +91,2 @@
+-, _receivedQueueTimer([=] { sendReceivedQueue(); }) {
++, _receivedQueueTimer([=] { sendReceivedQueue(); })
++, _deletionTimer([=] { retryDeletions(); }) {
+@@ -98,0 +100,1 @@
++			_deletionTimer.cancel();
+@@ -99,0 +102,3 @@
++		} else {
++			_deletionRetryDelay = 1000;
++			scheduleDeletionRetry();
+@@ -124,0 +130,7 @@
++	if (!local.loadSecretChatDeletions()) {
++		_locked = true;
++		LOG(
++			("SecretChats Error: deletion intent storage "
++				"unavailable."));
++		return;
++	}
+@@ -125,0 +138,1 @@
++	scheduleDeletionRetry();
+@@ -423,1 +436,1 @@
+-void Instance::deleteMessages(
++Storage::DeletionResult Instance::deleteMessages(
+@@ -427,1 +440,1 @@
+-		chat->deleteMessages(msgIds);
++		return chat->deleteMessages(msgIds);
+@@ -428,0 +442,1 @@
++	return {};
+@@ -804,1 +818,7 @@
+-	} else if (_qts >= 0 && qts != _qts + 1) {
++	}
++	if (_inboundStorageRefused) {
++		_pendingMessages.emplace(qts, data.vmessage());
++		scheduleDeletionRetry();
++		return;
++	}
++	if (_qts >= 0 && qts != _qts + 1) {
+@@ -811,1 +831,7 @@
+-	processMessage(data.vmessage());
++	if (processMessage(
++		data.vmessage()) == InboundAdmission::RetryStorage) {
++		_pendingMessages.emplace(qts, data.vmessage());
++		_inboundStorageRefused = true;
++		scheduleDeletionRetry();
++		return;
++	}
+@@ -815,1 +841,6 @@
+-		processMessage(_pendingMessages.begin()->second);
++		if (processMessage(_pendingMessages.begin()->second)
++			== InboundAdmission::RetryStorage) {
++			_inboundStorageRefused = true;
++			scheduleDeletionRetry();
++			break;
++		}
+@@ -902,1 +933,1 @@
+-	if (!updatesAllowed()) {
++	if (!updatesAllowed() || _inboundStorageRefused) {
+@@ -915,0 +947,1 @@
++	auto refused = QVector<MTPEncryptedMessage>();
+@@ -917,1 +949,15 @@
+-		processMessage(message);
++		if (processMessage(
++			message) == InboundAdmission::RetryStorage) {
++			refused.push_back(message);
++		}
++	}
++	if (!refused.empty()) {
++		retainRefusedDifference(refused, stateQts);
++		_inboundStorageRefused = true;
++		scheduleDeletionRetry();
++		return;
++	}
++	if (_inboundStorageRefused) {
++		retainRefusedDifference({}, stateQts);
++		scheduleDeletionRetry();
++		return;
+@@ -1052,1 +1098,2 @@
+-	return _session->local().secretChatHistoryUnavailable(id);
++	return !_session->local().secretChatDeletions(id).empty()
++		|| _session->local().secretChatHistoryUnavailable(id);
+@@ -1341,1 +1388,2 @@
+-void Instance::processMessage(const MTPEncryptedMessage &message) {
++InboundAdmission Instance::processMessage(
++	const MTPEncryptedMessage &message) {
+@@ -1349,1 +1397,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1356,1 +1404,1 @@
+-		return;
++		return InboundAdmission::Accepted;
+@@ -1358,1 +1406,2 @@
+-	message.match([&](const MTPDencryptedMessage &data) {
++	return message.match(
++		[&](const MTPDencryptedMessage &data) {
+@@ -1371,1 +1420,7 @@
+-		chat->handleEncrypted(
++		return chat->handleEncrypted(
++			qba(data.vbytes()),
++			data.vdate().v,
++			file);
++	},
++		[&](const MTPDencryptedMessageService &data) {
++		return chat->handleEncrypted(
+@@ -1375,3 +1430,1 @@
+-			file);
+-	}, [&](const MTPDencryptedMessageService &data) {
+-		chat->handleEncrypted(qba(data.vbytes()), data.vdate().v, {});
++			{});
+@@ -1390,0 +1444,4 @@
++	if (_inboundStorageRefused) {
++		_session->updates().getDifference();
++		return;
++	}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -11,0 +12,2 @@
++#include "base/weak_ptr.h"
++#include "secret_chats/secret_chats_deletion.h"
+@@ -103,1 +105,1 @@
+-	void deleteMessages(
++	Storage::DeletionResult deleteMessages(
+@@ -105,0 +108,12 @@
++	void finishDeletion(
++		Storage::DeletionResult result,
++		Chat *chat,
++		QVector<MTPlong> randomIds);
++	[[nodiscard]] auto restoreDeletionLocations(SecretChatId id)
++		-> Storage::DeletionHistoryRelocations;
++	void applyDeletionRelocations(
++		const Storage::DeletionHistoryRelocations &relocations);
++	void scheduleDeletionRetry();
++	[[nodiscard]] bool recordAccessible(
++		SecretChatId id,
++		MsgId msgId) const;
+@@ -135,1 +149,1 @@
+-		return _qts;
++		return (_qts < 0 && _inboundStorageRefused) ? 0 : _qts;
+@@ -231,1 +245,1 @@
+-	void registerFileSecret(
++	bool registerFileSecret(
+@@ -234,0 +249,1 @@
++		Storage::details::DeletionTarget target,
+@@ -265,1 +280,1 @@
+-	void processMessage(const MTPEncryptedMessage &message);
++	InboundAdmission processMessage(const MTPEncryptedMessage &message);
+@@ -303,0 +319,18 @@
++	base::Timer _deletionTimer;
++	int _deletionRetryDelay = 1000;
++	void retryDeletions();
++	void deliverDeletionActions();
++	void retryRefusedInbound();
++	void retainRefusedDifference(
++		const QVector<MTPEncryptedMessage> &messages,
++		int32 stateQts);
++	struct DeletionHandoff {
++		Storage::details::DeletionToken token;
++		base::weak_ptr<Chat> chat;
++		int32 rawId = 0;
++		QVector<MTPlong> randomIds;
++	};
++	std::vector<DeletionHandoff> _deletionHandoffs;
++	bool _inboundStorageRefused = false;
++	QVector<MTPEncryptedMessage> _refusedDifference;
++	int32 _refusedDifferenceQts = -1;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_media.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_media.cpp
+@@ -107,1 +107,2 @@
+-		TimeId destroyAt) {
++		TimeId destroyAt,
++		Storage::details::DeletionTarget target) {
+@@ -128,5 +129,8 @@
+-	session->secretChats().registerFileSecret(
+-		file.id,
+-		std::move(secret),
+-		chatId,
+-		destroyAt);
++	if (!session->secretChats().registerFileSecret(
++			file.id,
++			std::move(secret),
++			chatId,
++			target,
++			destroyAt)) {
++		return std::nullopt;
++	}
+@@ -250,1 +254,2 @@
+-		TimeId destroyAt) {
++		TimeId destroyAt,
++		Storage::details::DeletionTarget target) {
+@@ -269,1 +274,2 @@
+-		destroyAt);
++		destroyAt,
++		target);
+@@ -723,1 +729,2 @@
+-		SecretChatId chatId) {
++		SecretChatId chatId,
++		Storage::details::DeletionTarget target) {
+@@ -736,1 +743,1 @@
+-	session->secretChats().registerFileSecret(
++	return session->secretChats().registerFileSecret(
+@@ -739,2 +746,2 @@
+-		chatId);
+-	return true;
++		chatId,
++		target);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_media.h b/Telegram/SourceFiles/secret_chats/secret_chats_media.h
+@@ -13,0 +14,1 @@
++#include "storage/details/storage_secret_chat_deletion_file.h"
+@@ -40,1 +41,2 @@
+-	TimeId destroyAt = 0);
++	TimeId destroyAt = 0,
++	Storage::details::DeletionTarget target = {});
+@@ -77,1 +79,2 @@
+-	SecretChatId chatId);
++	SecretChatId chatId,
++	Storage::details::DeletionTarget target);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_ttl.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_ttl.cpp
+@@ -10,0 +11,1 @@
++#include "storage/storage_account.h"
+@@ -26,1 +27,4 @@
+-		&& RecordAlive(*i);
++		&& RecordAlive(*i)
++		&& !session().local().secretChatRecordDenied(
++			id(),
++			msgId.bare);
+@@ -77,3 +81,13 @@
+-	if (!_owner->removeHistoryRecords(id(), expired)) {
+-		LOG(("SecretChats Error: could not remove expired records "
+-			"of chat %1, retrying.").arg(_state.rawId));
++	auto targets = std::vector<Storage::details::DeletionTarget>();
++	for (const auto &record : _history) {
++		if (ExpiredAt(record.destroyAt, now)) {
++			targets.push_back({ record.msgId, record.randomId });
++		}
++	}
++	const auto result = session().local().beginSecretChatDeletion({
++		.chatId = id().bare,
++		.origin = Storage::details::DeletionOrigin::Expired,
++		.targets = std::move(targets),
++	});
++	_owner->finishDeletion(result, nullptr, {});
++	if (!result.accepted()) {
+@@ -82,0 +97,1 @@
++
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_privacy_security.cpp b/Telegram/SourceFiles/settings/sections/settings_privacy_security.cpp
+@@ -40,1 +39,0 @@
+-#include "secret_chats/secret_chats_instance.h"
+@@ -50,0 +50,1 @@
++#include "settings/sections/settings_secret_chats.h"
+@@ -518,59 +517,0 @@
+-void BuildSecretChatsProtectionBanner(SectionBuilder &builder) {
+-	const auto session = builder.session();
+-	const auto local = &session->domain().local();
+-	auto protection = rpl::single(
+-		rpl::empty
+-	) | rpl::then(
+-		rpl::merge(
+-			local->localPasscodeChanged(),
+-			session->secretChats().lockStateChanges()
+-		)) | rpl::map([=] {
+-		return session->local().secretChatsProtection();
+-	}) | rpl::distinct_until_changed();
+-	auto text = std::move(protection) | rpl::map(
+-		[](Storage::Account::SecretChatsProtection protection) {
+-		auto status = QString();
+-		auto about = QString();
+-		switch (protection) {
+-		case Storage::Account::SecretChatsProtection::OsKeystore:
+-			status = tr::lng_secret_chats_protection_keystore(
+-				tr::now);
+-			about = tr::
+-				lng_secret_chats_protection_keystore_about(
+-				tr::now);
+-			break;
+-		case Storage::Account::SecretChatsProtection::Passcode:
+-			status = tr::lng_secret_chats_protection_passcode(
+-				tr::now);
+-			about = tr::
+-				lng_secret_chats_protection_passcode_about(
+-				tr::now);
+-			break;
+-		case Storage::Account::SecretChatsProtection::Locked:
+-		case Storage::Account::SecretChatsProtection::NotReady:
+-			status = tr::lng_secret_chats_protection_locked(
+-				tr::now);
+-			about = tr::lng_secret_chats_protection_locked_about(
+-				tr::now);
+-			break;
+-		}
+-		auto result = tr::marked();
+-		const auto title
+-			= tr::lng_secret_chats_protection_title(tr::now);
+-		result.append(Ui::Text::Bold(title));
+-		result.append(u"\n"_q);
+-		result.append(Ui::Text::Bold(std::move(status)));
+-		result.append(u"\n"_q);
+-		result.append(std::move(about));
+-		return result;
+-	});
+-	builder.add([=, text = std::move(text)](
+-			const WidgetContext &ctx) mutable {
+-		auto layout = object_ptr<Ui::VerticalLayout>(ctx.container);
+-		Ui::AddDividerText(layout.data(), std::move(text));
+-		return SectionBuilder::WidgetToAdd{
+-			.widget = std::move(layout)
+-		};
+-	});
+-}
+-
+@@ -591,2 +531,0 @@
+-	BuildSecretChatsProtectionBanner(builder);
+-
+@@ -862,23 +800,0 @@
+-
+-	builder.addSkip();
+-	const auto authorizations = &session->api().authorizations();
+-	const auto acceptSecretChats = builder.addButton({
+-		.id = u"security/accept_secret_chats"_q,
+-		.title = tr::lng_settings_accept_secret_chats(),
+-		.st = &st::settingsButtonNoIcon,
+-		.toggled = authorizations->secretChatsDisabledHereValue()
+-			| rpl::map(!rpl::mappers::_1),
+-		.keywords = { u"secret"_q, u"accept"_q, u"encrypted"_q },
+-		.highlight = { .rippleShape = true },
+-	});
+-	if (acceptSecretChats) {
+-		acceptSecretChats->toggledChanges(
+-		) | rpl::filter([=](bool value) {
+-			return (value
+-				== authorizations->secretChatsDisabledHere());
+-		}) | rpl::on_next([=](bool value) {
+-			authorizations->toggleSecretChatsDisabledHere(!value);
+-		}, acceptSecretChats->lifetime());
+-	}
+-	builder.addSkip();
+-	builder.addDividerText(tr::lng_settings_accept_secret_chats_about());
+@@ -1242,0 +1159,1 @@
++	BuildSecretChatsSection(builder);
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chats.cpp
+@@ -0,0 +1,156 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#include "settings/sections/settings_secret_chats.h"
++
++#include "api/api_authorizations.h"
++#include "apiwrap.h"
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "lang/lang_keys.h"
++#include "main/main_domain.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "settings/settings_builder.h"
++#include "storage/storage_account.h"
++#include "storage/storage_domain.h"
++#include "ui/widgets/buttons.h"
++#include "ui/wrap/vertical_layout.h"
++#include "ui/vertical_list.h"
++
++#include "styles/style_settings.h"
++
++namespace Settings {
++namespace {
++
++using namespace Builder;
++
++void BuildSecretChatsProtectionBanner(SectionBuilder &builder) {
++	const auto session = builder.session();
++	const auto local = &session->domain().local();
++	auto protection = rpl::single(
++		rpl::empty
++	) | rpl::then(
++		rpl::merge(
++			local->localPasscodeChanged(),
++			session->secretChats().lockStateChanges()
++		)) | rpl::map([=] {
++		return session->local().secretChatsProtection();
++	}) | rpl::distinct_until_changed();
++	auto text = std::move(protection) | rpl::map(
++		[](Storage::Account::SecretChatsProtection protection) {
++		auto status = QString();
++		auto about = QString();
++		switch (protection) {
++		case Storage::Account::SecretChatsProtection::OsKeystore:
++			status = tr::lng_secret_chats_protection_keystore(
++				tr::now);
++			about = tr::
++				lng_secret_chats_protection_keystore_about(
++				tr::now);
++			break;
++		case Storage::Account::SecretChatsProtection::Passcode:
++			status = tr::lng_secret_chats_protection_passcode(
++				tr::now);
++			about = tr::
++				lng_secret_chats_protection_passcode_about(
++				tr::now);
++			break;
++		case Storage::Account::SecretChatsProtection::Locked:
++		case Storage::Account::SecretChatsProtection::NotReady:
++			status = tr::lng_secret_chats_protection_locked(
++				tr::now);
++			about = tr::lng_secret_chats_protection_locked_about(
++				tr::now);
++			break;
++		}
++		auto result = tr::marked();
++		const auto title
++			= tr::lng_secret_chats_protection_title(tr::now);
++		result.append(Ui::Text::Bold(title));
++		result.append(u"\n"_q);
++		result.append(Ui::Text::Bold(std::move(status)));
++		result.append(u"\n"_q);
++		result.append(std::move(about));
++		return result;
++	});
++	builder.add([=, text = std::move(text)](
++			const WidgetContext &ctx) mutable {
++		auto layout = object_ptr<Ui::VerticalLayout>(ctx.container);
++		Ui::AddDividerText(layout.data(), std::move(text));
++		return SectionBuilder::WidgetToAdd{
++			.widget = std::move(layout)
++		};
++	});
++}
++
++} // namespace
++
++void BuildSecretChatsSection(Builder::SectionBuilder &builder) {
++	const auto session = builder.session();
++	builder.addDivider();
++
++	builder.addSkip(st::settingsPrivacySkip);
++	builder.addSubsectionTitle({
++		.id = u"secret_chats/section"_q,
++		.title = tr::lng_settings_secret_chats(),
++		.keywords = { u"secret"_q, u"chats"_q, u"encrypted"_q },
++	});
++
++	const auto authorizations = &session->api().authorizations();
++	const auto acceptSecretChats = builder.addButton({
++		.id = u"secret_chats/accept"_q,
++		.title = tr::lng_settings_accept_secret_chats(),
++		.st = &st::settingsButtonNoIcon,
++		.toggled = authorizations->secretChatsDisabledHereValue()
++			| rpl::map(!rpl::mappers::_1),
++		.keywords = { u"secret"_q, u"accept"_q, u"encrypted"_q },
++		.highlight = { .rippleShape = true },
++	});
++	if (acceptSecretChats) {
++		acceptSecretChats->toggledChanges(
++		) | rpl::filter(
++			[=](bool value) {
++			return (value
++				== authorizations->secretChatsDisabledHere());
++		}) | rpl::on_next([=](bool value) {
++			authorizations->toggleSecretChatsDisabledHere(!value);
++		}, acceptSecretChats->lifetime());
++	}
++	builder.addSkip();
++	const auto linkPreviews = builder.addButton(
++		{
++			.id = u"secret_chats/link_previews"_q,
++			.title = tr::lng_settings_secret_link_previews(),
++			.st = &st::settingsButtonNoIcon,
++			.toggled = rpl::single(
++			Core::App().settings().secretChatsLinkPreviews()),
++			.keywords = {
++				u"secret"_q,
++				u"link"_q,
++				u"preview"_q,
++				u"webpage"_q
++			},
++			.highlight = { .rippleShape = true },
++		});
++	if (linkPreviews) {
++		linkPreviews->toggledChanges(
++		) | rpl::filter(
++			[=](bool value) {
++			const auto &settings = Core::App().settings();
++			return value != settings.secretChatsLinkPreviews();
++		}) | rpl::on_next([=](bool value) {
++			Core::App().settings().setSecretChatsLinkPreviews(
++				value);
++			Core::App().saveSettingsDelayed();
++		}, linkPreviews->lifetime());
++	}
++	builder.addSkip();
++	BuildSecretChatsProtectionBanner(builder);
++}
++
++} // namespace Settings
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chats.h b/Telegram/SourceFiles/settings/sections/settings_secret_chats.h
+@@ -0,0 +1,18 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
++#pragma once
++
++namespace Settings::Builder {
++class SectionBuilder;
++} // namespace Settings::Builder
++
++namespace Settings {
++
++void BuildSecretChatsSection(Builder::SectionBuilder &builder);
++
++} // namespace Settings
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_deletion_file.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_deletion_file.cpp
+@@ -0,0 +1,285 @@
++#include "storage/details/storage_secret_chat_deletion_file.h"
++
++#include "base/openssl_help.h"
++#include "secret_chats/secret_chats_encryption.h"
++#include "storage/details/storage_secret_chat_master.h"
++#include "storage/storage_encryption.h"
++
++#include <QtCore/QDataStream>
++#include <QtCore/QFileInfo>
++#include <QtCore/QtEndian>
++#include <algorithm>
++#include <openssl/crypto.h>
++#include <type_traits>
++
++namespace Storage::details {
++namespace {
++
++static_assert(std::is_trivially_destructible_v<CtrState>);
++
++constexpr auto kMaximumSize = 8 * 1024 * 1024;
++constexpr auto kMaximumOperations = 4096U;
++constexpr auto kMaximumTargets = 262144U;
++constexpr auto kHeaderSize = 24;
++constexpr auto kMacSize = 32;
++
++bytes::const_span Span(const QByteArray &data) {
++	return bytes::make_span(data);
++}
++
++QByteArray DerivedKey(
++		const SecretChatMasterKey &master,
++		const QByteArray &role) {
++	auto derived = master.subkey(role);
++	auto result = derived.first(32);
++	SecretChats::WipeAndClear(derived);
++	return result;
++}
++
++QByteArray Mac(const QByteArray &key, const QByteArray &data) {
++	const auto value = openssl::HmacSha256(Span(key), Span(data));
++	return QByteArray(
++		reinterpret_cast<const char*>(value.data()),
++		value.size());
++}
++
++bool ValidOperation(const PendingDeletion &op) {
++	if (!op.chatId
++		|| !op.historyFileKey
++		|| op.targets.empty()
++		|| op.targets.size() > kMaximumTargets
++		|| op.origin > DeletionOrigin::Expired
++		|| (op.origin
++			== DeletionOrigin::Peer)
++			!= op.inbound.has_value()
++		|| (op.inbound
++			&& (!op.inbound->actionRandomId
++				|| op.inbound->sequence < 0))) {
++		return false;
++	}
++	if (!std::is_sorted(op.targets.begin(), op.targets.end())
++		|| std::adjacent_find(
++			op.targets.begin(),
++			op.targets.end(),
++			[](const auto &a, const auto &b) {
++				return a.msgId == b.msgId;
++			}) != op.targets.end()) {
++		return false;
++	}
++	return op.targets.front().msgId > 0;
++}
++
++} // namespace
++
++QByteArray SerializeDeletionSnapshot(const DeletionSnapshot &snapshot) {
++	if (snapshot.operations.size() > kMaximumOperations) {
++		return {};
++	}
++	auto result = QByteArray();
++	auto stream = QDataStream(&result, QIODevice::WriteOnly);
++	stream.setVersion(QDataStream::Qt_5_1);
++	stream.setByteOrder(QDataStream::BigEndian);
++	stream << snapshot.generation << quint32(snapshot.operations.size());
++	auto count = quint32(0);
++	auto previous = std::optional<DeletionToken>();
++	for (const auto &op : snapshot.operations) {
++		if (!ValidOperation(op)
++			|| (previous && op.token <= *previous)
++			|| op.targets.size() > kMaximumTargets - count) {
++			SecretChats::WipeAndClear(result);
++			return {};
++		}
++		previous = op.token;
++		count += op.targets.size();
++		stream.writeRawData(
++			reinterpret_cast<const char*>(op.token.data()),
++			16);
++		stream << op.chatId << op.historyFileKey << quint8(op.origin);
++		if (op.inbound) {
++			stream
++				<< op.inbound->actionRandomId
++				<< op.inbound->sequence;
++		}
++		stream << quint32(op.targets.size());
++		for (const auto &target : op.targets) {
++			stream << target.msgId << target.randomId;
++		}
++	}
++	return result;
++}
++
++std::optional<DeletionSnapshot> ParseDeletionSnapshot(
++		const QByteArray &payload) {
++	if (payload.size() < 12 || payload.size() > kMaximumSize) {
++		return std::nullopt;
++	}
++	auto stream = QDataStream(payload);
++	stream.setVersion(QDataStream::Qt_5_1);
++	stream.setByteOrder(QDataStream::BigEndian);
++	auto result = DeletionSnapshot();
++	auto count = quint32(0);
++	stream >> result.generation >> count;
++	if (count > kMaximumOperations
++		|| count > quint32(
++		payload.size() / 37)) {
++		return std::nullopt;
++	}
++	auto remaining = kMaximumTargets;
++	for (auto index = quint32(0); index != count; ++index) {
++		auto op = PendingDeletion();
++		if (stream.readRawData(
++			reinterpret_cast<char*>(op.token.data()),
++			16) != 16) {
++			return std::nullopt;
++		}
++		auto origin = quint8(0);
++		stream >> op.chatId >> op.historyFileKey >> origin;
++		if (origin > quint8(DeletionOrigin::Expired)) {
++			return std::nullopt;
++		}
++		op.origin = DeletionOrigin(origin);
++		if (op.origin == DeletionOrigin::Peer) {
++			op.inbound.emplace();
++			stream
++				>> op.inbound->actionRandomId
++				>> op.inbound->sequence;
++		}
++		auto targets = quint32(0);
++		stream >> targets;
++		if (!targets
++			|| targets > remaining
++			|| targets > quint64(
++				stream.device()->bytesAvailable()) / 16) {
++			return std::nullopt;
++		}
++		remaining -= targets;
++		op.targets.resize(targets);
++		for (auto &target : op.targets) {
++			stream >> target.msgId >> target.randomId;
++		}
++		if (stream.status() != QDataStream::Ok
++			|| !ValidOperation(op)
++			|| (!result.operations.empty()
++				&& op.token
++					<= result.operations.back().token)) {
++			return std::nullopt;
++		}
++		result.operations.push_back(std::move(op));
++	}
++	if (stream.status() != QDataStream::Ok || !stream.atEnd()) {
++		return std::nullopt;
++	}
++	return result;
++}
++
++SecretChatDeletionFile::SecretChatDeletionFile(
++	QString path,
++	const SecretChatMasterKey &master)
++: _path(std::move(path))
++, _master(master) {
++}
++
++DeletionReadResult SecretChatDeletionFile::read() const {
++	auto file = QFile(_path);
++	if (!file.exists()) {
++		return { .status = FileReadStatus::Missing };
++	}
++	if (!file.open(QIODevice::ReadOnly)) {
++		return { .status = FileReadStatus::Unreadable };
++	}
++	const auto size = file.size();
++	if (size < kHeaderSize + 16 + kMacSize || size > kMaximumSize) {
++		return { .status = FileReadStatus::Damaged };
++	}
++	const auto data = file.read(size);
++	if (data.size() != size || file.error() != QFileDevice::NoError) {
++		return { .status = FileReadStatus::Unreadable };
++	}
++	if (!data.startsWith("TSCD")
++		|| qFromBigEndian<quint32>(data.constData() + 4) != 1) {
++		return { .status = FileReadStatus::Damaged };
++	}
++	auto macKey = DerivedKey(_master, "deletion intent v1 mac");
++	const auto seal = Mac(macKey, data.first(data.size() - kMacSize));
++	SecretChats::WipeAndClear(macKey);
++	if (!EqualBytes(seal, data.last(kMacSize))) {
++		return { .status = FileReadStatus::Damaged };
++	}
++	auto plain = data.mid(kHeaderSize, size - kHeaderSize - kMacSize);
++	const auto wipe = gsl::finally(
++		[&] { SecretChats::WipeAndClear(
++		plain); });
++	if (plain.size() % CtrState::kBlockSize) {
++		return { .status = FileReadStatus::Damaged };
++	}
++	auto key = DerivedKey(_master, "deletion intent v1 encryption");
++	auto state = CtrState(Span(key), Span(data.mid(8, 16)));
++	const auto wipeState = gsl::finally([&] { OPENSSL_cleanse(
++		&state,
++		sizeof(state)); });
++	SecretChats::WipeAndClear(key);
++	state.decrypt(bytes::make_detached_span(plain), 0);
++	const auto length = qFromBigEndian<quint32>(plain.constData());
++	if (length > quint32(plain.size() - 4)
++		|| plain.size() - 4 - length >= CtrState::kBlockSize) {
++		return { .status = FileReadStatus::Damaged };
++	}
++	auto payload = plain.mid(4, length);
++	auto parsed = ParseDeletionSnapshot(payload);
++	SecretChats::WipeAndClear(payload);
++	if (!parsed) {
++		return { .status = FileReadStatus::Damaged };
++	}
++	return { FileReadStatus::Ok, std::move(*parsed) };
++}
++
++DeletionPublishResult SecretChatDeletionFile::write(
++		const DeletionSnapshot &snapshot) const {
++	auto payload = SerializeDeletionSnapshot(snapshot);
++	if (payload.isEmpty()) {
++		return DeletionPublishResult::Refused;
++	}
++	auto plain = QByteArray(4, '\0');
++	qToBigEndian(quint32(payload.size()), plain.data());
++	plain.append(payload);
++	SecretChats::WipeAndClear(payload);
++	const auto block = CtrState::kBlockSize;
++	plain.append((block - (plain.size() % block)) % block, '\0');
++	const auto wipe = gsl::finally(
++		[&] { SecretChats::WipeAndClear(
++		plain); });
++	if (plain.size() + kHeaderSize + kMacSize > kMaximumSize) {
++		return DeletionPublishResult::Refused;
++	}
++	auto output = QByteArray("TSCD\0\0\0\1", 8);
++	auto iv = QByteArray(16, '\0');
++	bytes::set_random(bytes::make_detached_span(iv));
++	auto key = DerivedKey(_master, "deletion intent v1 encryption");
++	auto state = CtrState(Span(key), Span(iv));
++	const auto wipeState = gsl::finally([&] { OPENSSL_cleanse(
++		&state,
++		sizeof(state)); });
++	SecretChats::WipeAndClear(key);
++	state.encrypt(bytes::make_detached_span(plain), 0);
++	output.append(iv).append(plain);
++	auto macKey = DerivedKey(_master, "deletion intent v1 mac");
++	output.append(Mac(macKey, output));
++	SecretChats::WipeAndClear(macKey);
++	auto file = QFile(_path + 't');
++	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++		return DeletionPublishResult::Refused;
++	}
++	const auto written = file.write(output) == output.size()
++		&& SyncOpenFileToDisk(file);
++	file.close();
++	if (!written
++		|| file.error() != QFileDevice::NoError
++		|| !ReplaceFileAtomic(_path + 't', _path)) {
++		return DeletionPublishResult::Refused;
++	}
++	return SyncDirectoryToDisk(_path)
++		? DeletionPublishResult::Committed
++		: DeletionPublishResult::Indeterminate;
++}
++
++} // namespace Storage::details
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_deletion_file.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_deletion_file.h
+@@ -0,0 +1,80 @@
++#pragma once
++
++#include "storage/details/storage_secret_chat_file.h"
++
++#include <array>
++#include <optional>
++#include <vector>
++
++namespace Storage::details {
++
++class SecretChatMasterKey;
++
++using DeletionToken = std::array<unsigned char, 16>;
++
++enum class DeletionOrigin : unsigned char {
++	User,
++	Peer,
++	Expired,
++};
++
++struct DeletionTarget {
++	qint64 msgId = 0;
++	quint64 randomId = 0;
++	auto operator<=>(const DeletionTarget &) const = default;
++};
++
++struct InboundDeletionWitness {
++	quint64 actionRandomId = 0;
++	qint32 sequence = 0;
++	auto operator<=>(const InboundDeletionWitness &) const = default;
++};
++
++struct PendingDeletion {
++	DeletionToken token = {};
++	quint64 chatId = 0;
++	quint64 historyFileKey = 0;
++	DeletionOrigin origin = DeletionOrigin::User;
++	std::optional<InboundDeletionWitness> inbound;
++	std::vector<DeletionTarget> targets;
++	bool operator==(const PendingDeletion &) const = default;
++};
++
++struct DeletionSnapshot {
++	quint64 generation = 0;
++	std::vector<PendingDeletion> operations;
++	bool operator==(const DeletionSnapshot &) const = default;
++};
++
++enum class DeletionPublishResult {
++	Committed,
++	Refused,
++	Indeterminate,
++};
++
++struct DeletionReadResult {
++	FileReadStatus status = FileReadStatus::Missing;
++	DeletionSnapshot snapshot;
++};
++
++[[nodiscard]] QByteArray SerializeDeletionSnapshot(
++	const DeletionSnapshot &snapshot);
++[[nodiscard]] std::optional<DeletionSnapshot> ParseDeletionSnapshot(
++	const QByteArray &payload);
++
++class SecretChatDeletionFile final {
++public:
++	SecretChatDeletionFile(
++		QString path,
++		const SecretChatMasterKey &master);
++	[[nodiscard]] DeletionReadResult read() const;
++	[[nodiscard]] DeletionPublishResult write(
++		const DeletionSnapshot &snapshot) const;
++
++private:
++	QString _path;
++	const SecretChatMasterKey &_master;
++
++};
++
++} // namespace Storage::details
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -20,1 +19,0 @@
+-#include <unordered_set>
+@@ -102,1 +101,2 @@
+-void WipePayloads(std::vector<SecretChatLogEntry> &entries) {
++template <typename Entry>
++void WipePayloads(std::vector<Entry> &entries) {
+@@ -257,1 +257,8 @@
+-std::vector<SecretChatLogEntry> SecretChatLog::readAllEntries() {
++std::vector<SecretChatLogEntry> SecretChatLog::readAllEntries(
++	bool *complete) {
++	if (complete) {
++		*complete = false;
++		if (!_file.isOpen() && !QFile::exists(CorruptPath(_path))) {
++			_detached = false;
++		}
++	}
+@@ -261,0 +269,6 @@
++	if (complete) {
++		*complete = !_freshGeneration
++			&& !QFile::exists(
++			CorruptPath(
++			_path));
++	}
+@@ -281,0 +295,4 @@
++bool SecretChatLog::contains(qint64 key) {
++	return ensureOpenedForWrite() && _liveSequences.contains(key);
++}
++
+@@ -284,1 +301,1 @@
+-		qint64 expectedKey) {
++		std::optional<qint64> expectedKey) {
+@@ -295,1 +311,0 @@
+-	auto after = SecretChatLogLocation();
+@@ -302,1 +318,1 @@
+-		&after,
++		nullptr,
+@@ -308,2 +324,23 @@
+-	if ((op != qint32(Type::Append))
+-		&& (op != qint32(Type::Update))) {
++	if (op == qint32(Type::AppendBatch)) {
++		auto records = std::vector<SecretChatLogBatchEntry>();
++		const auto wipe = gsl::finally([&] {
++			SecretChats::WipeAndClear(payload);
++			WipePayloads(records);
++		});
++		if (!expectedKey) {
++			return std::nullopt;
++		}
++		const auto i = _liveSequences.find(*expectedKey);
++		if (i == end(_liveSequences)
++			|| i->second != location.seq
++			|| !DecodeBatch(payload, &records)) {
++			return std::nullopt;
++		}
++		for (auto j = records.rbegin(); j != records.rend(); ++j) {
++			if (j->key == *expectedKey) {
++				if (j->payload.isEmpty()) {
++					return std::nullopt;
++				}
++				return std::move(j->payload);
++			}
++		}
+@@ -312,1 +349,2 @@
+-	if (expectedKey && (key != expectedKey)) {
++	if ((op != qint32(Type::Append) && op != qint32(Type::Update))
++		|| (expectedKey.value_or(0) && key != *expectedKey)) {
+@@ -751,1 +789,6 @@
+-		if (!File::Move(CompactPath(_path), _path)) {
++#ifdef TDESKTOP_TEST_SECRET_LOG_RESTORE
++		const auto move = std::exchange(_nextRestoreMove, File::Move);
++#else
++		const auto move = File::Move;
++#endif
++		if (!move(CompactPath(_path), _path)) {
+@@ -799,1 +842,1 @@
+-		_liveKeys.clear();
++		_liveSequences.clear();
+@@ -1058,2 +1101,2 @@
+-	_liveKeys.clear();
+-	_liveKeys.reserve(index.size());
++	_liveSequences.clear();
++	_liveSequences.reserve(index.size());
+@@ -1062,1 +1105,1 @@
+-			_liveKeys.emplace(entry.key);
++			_liveSequences.emplace(entry.key, entry.location.seq);
+@@ -1192,1 +1235,1 @@
+-		auto liveKeys = std::unordered_set<qint64>();
++		auto liveSequences = std::unordered_map<qint64, int64>();
+@@ -1198,1 +1241,2 @@
+-				liveKeys,
++				location.seq,
++				liveSequences,
+@@ -1231,1 +1275,2 @@
+-					liveKeys,
++					before.seq,
++					liveSequences,
+@@ -1245,1 +1290,1 @@
+-		_liveKeys = std::move(liveKeys);
++		_liveSequences = std::move(liveSequences);
+@@ -1263,1 +1308,1 @@
+-	_liveKeys.clear();
++	_liveSequences.clear();
+@@ -1392,1 +1437,2 @@
+-		_liveKeys,
++		_chain.seq,
++		_liveSequences,
+@@ -1404,0 +1451,1 @@
++	++_compactionAttempts;
+@@ -1537,0 +1585,1 @@
++		++_compactionSwaps;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h
+@@ -13,1 +13,1 @@
+-#include <unordered_set>
++#include <unordered_map>
+@@ -72,1 +72,2 @@
+-	[[nodiscard]] std::vector<SecretChatLogEntry> readAllEntries();
++	[[nodiscard]] std::vector<SecretChatLogEntry> readAllEntries(
++		bool *complete = nullptr);
+@@ -76,1 +77,1 @@
+-		qint64 expectedKey = 0);
++		std::optional<qint64> expectedKey = std::nullopt);
+@@ -84,0 +86,2 @@
++	[[nodiscard]] bool contains(qint64 key);
++
+@@ -105,0 +109,3 @@
++	[[nodiscard]] int64 locationGeneration() const {
++		return _swapCount;
++	}
+@@ -109,0 +116,9 @@
++#ifdef TDESKTOP_TEST_SECRET_LOG_RESTORE
++	void setNextRestoreMove(
++		Fn<bool(
++		const QString &,
++		const QString &)> move) {
++		_nextRestoreMove = std::move(move);
++	}
++#endif
++
+@@ -181,0 +197,5 @@
++#ifdef TDESKTOP_TEST_SECRET_LOG_RESTORE
++	Fn<bool(
++		const QString &,
++		const QString &)> _nextRestoreMove = File::Move;
++#endif
+@@ -203,1 +223,1 @@
+-	std::unordered_set<qint64> _liveKeys;
++	std::unordered_map<qint64, int64> _liveSequences;
+@@ -215,0 +236,2 @@
++	int64 _compactionAttempts = 0;
++	int64 _compactionSwaps = 0;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -17,0 +18,1 @@
++#include "storage/storage_account_secret_chat_delete.h"
+@@ -345,0 +347,16 @@
++	[[nodiscard]] bool loadSecretChatDeletions();
++	[[nodiscard]] DeletionResult beginSecretChatDeletion(
++		details::PendingDeletion request);
++	[[nodiscard]] DeletionResult retrySecretChatDeletion();
++	[[nodiscard]] DeletionHistoryRelocations
++		restoreSecretChatDeletionLocations(
++		SecretChatId id);
++	[[nodiscard]] DeletionResult secretChatDeletionProgress(
++		const details::DeletionToken &token) const;
++	[[nodiscard]] bool secretChatDeletionPending() const;
++	[[nodiscard]] bool secretChatRecordDenied(
++		SecretChatId id,
++		int64 msgId);
++	[[nodiscard]] std::vector<
++		details::PendingDeletion> secretChatDeletions(
++		SecretChatId id) const;
+@@ -572,0 +590,7 @@
++	SecretChatDeletionState _secretChatDeletions;
++	[[nodiscard]] bool publishSecretChatDeletions(
++		std::optional<details::DeletionToken> retire = std::nullopt);
++	[[nodiscard]] bool removeSecretChatDeletionSlice(
++		const details::PendingDeletion &request,
++		size_t from,
++		size_t till);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_delete.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_delete.cpp
+@@ -0,0 +1,520 @@
++#include "secret_chats/secret_chats_encryption.h"
++#include "secret_chats/secret_chats_store.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/details/storage_secret_chat_master.h"
++#include "storage/storage_account.h"
++
++#include <algorithm>
++#include <unordered_map>
++
++namespace Storage {
++
++bool Account::loadSecretChatDeletions() {
++	auto &state = _secretChatDeletions;
++	if (state.load == SecretChatDeletionState::Load::Ready) {
++		return true;
++	}
++	if (!QFile::exists(_basePath + u"scdel"_q)) {
++		state.load = SecretChatDeletionState::Load::Ready;
++		return true;
++	}
++	if (!ensureSecretChatMaster()) {
++		return false;
++	}
++	auto loaded = details::SecretChatDeletionFile(
++		_basePath + u"scdel"_q,
++		*_secretChatMaster).read();
++	if (loaded.status != details::FileReadStatus::Ok
++		&& loaded.status != details::FileReadStatus::Missing) {
++		state.load = SecretChatDeletionState::Load::Unavailable;
++		return false;
++	}
++	state.generation = loaded.snapshot.generation;
++	for (auto &request : loaded.snapshot.operations) {
++		state.operations.push_back({
++			.request = std::move(request),
++			.durable = true
++		});
++	}
++	state.load = SecretChatDeletionState::Load::Ready;
++	return true;
++}
++
++bool Account::publishSecretChatDeletions(
++		std::optional<details::DeletionToken> retire) {
++	auto &state = _secretChatDeletions;
++	if (state.publishing
++		|| !loadSecretChatDeletions()
++		|| !ensureSecretChatMaster()) {
++		return false;
++	}
++	state.publishing = true;
++	const auto done = gsl::finally([&] { state.publishing = false; });
++	const auto file = details::SecretChatDeletionFile(
++		_basePath + u"scdel"_q,
++		*_secretChatMaster);
++	if (state.uncertain) {
++		auto read = file.read();
++		if (read.status != details::FileReadStatus::Ok) {
++			return false;
++		}
++		state.generation = std::max(
++			state.generation,
++			read.snapshot.generation);
++		for (auto &request : read.snapshot.operations) {
++			const auto existing = ranges::find(
++				state.operations,
++				request.token,
++				[](const auto &op) {
++					return op.request.token;
++				});
++			if (existing == state.operations.end()) {
++				state.operations.push_back(
++					{ .request = std::move(
++					request) });
++			} else if (existing->request != request) {
++				return false;
++			}
++		}
++		retire = std::nullopt;
++	}
++	if (state.generation == std::numeric_limits<quint64>::max()) {
++		return false;
++	}
++	auto snapshot = details::DeletionSnapshot{
++		.generation = state.generation + 1 };
++	auto targetCount = size_t(0);
++	for (const auto &op : state.operations) {
++		if (op.durable && (!retire || op.request.token != *retire)) {
++			snapshot.operations.push_back(op.request);
++			targetCount += op.request.targets.size();
++		}
++	}
++	for (const auto &op : state.operations) {
++		if (!op.durable
++			&& op.request.historyFileKey
++			&& snapshot.operations.size() < 4096
++			&& op.request.targets.size() <= 262144
++				- targetCount) {
++			snapshot.operations.push_back(op.request);
++			targetCount += op.request.targets.size();
++		}
++	}
++
++	ranges::sort(
++		snapshot.operations,
++		{},
++		&details::PendingDeletion::token);
++	const auto result = file.write(snapshot);
++	if (result == details::DeletionPublishResult::Indeterminate) {
++		state.uncertain = true;
++		return false;
++	} else if (result != details::DeletionPublishResult::Committed) {
++		return false;
++	}
++	state.generation = snapshot.generation;
++	state.uncertain = false;
++	for (auto &op : state.operations) {
++		op.durable = ranges::any_of(
++			snapshot.operations,
++			[&](const auto &request) {
++			return request.token == op.request.token;
++		});
++	}
++	if (retire) {
++		std::erase_if(
++			state.operations,
++			[&](const auto &op) {
++			return op.request.token == *retire;
++		});
++	}
++	return true;
++}
++
++DeletionResult Account::beginSecretChatDeletion(
++	details::PendingDeletion request) {
++	if (!loadSecretChatDeletions()) {
++		return {};
++	}
++	auto &state = _secretChatDeletions;
++	for (const auto &op : state.operations) {
++		if (op.request.chatId != request.chatId) {
++			continue;
++		}
++		if (request.inbound
++			&& op.request.inbound == request.inbound) {
++			if (!request.targets.empty()
++				&& request.targets != op.request.targets) {
++				return {};
++			}
++			return secretChatDeletionProgress(op.request.token);
++		}
++		if (!request.inbound
++			&& op.request.origin == request.origin
++			&& op.request.targets == request.targets) {
++			return secretChatDeletionProgress(op.request.token);
++		}
++	}
++	if (request.targets.empty()) {
++		return { .progress = DeletionProgress::Complete };
++	}
++	const auto id = SecretChatId{ request.chatId };
++	const auto map = _secretChatsMap.find(id);
++	request.historyFileKey = (map != _secretChatsMap.end())
++		? map->second.historyLog
++		: 0;
++	bytes::set_random(bytes::make_span(request.token));
++	const auto token = request.token;
++	state.operations.push_back({ .request = std::move(request) });
++	const auto published = publishSecretChatDeletions();
++	auto result = secretChatDeletionProgress(token);
++	result.advanced = published && result.accepted();
++	return result;
++}
++
++DeletionResult Account::secretChatDeletionProgress(
++		const details::DeletionToken &token) const {
++	for (const auto &op : _secretChatDeletions.operations) {
++		if (op.request.token == token) {
++			return { token, op.durable
++				? DeletionProgress::DurablePending
++				: DeletionProgress::VolatilePending };
++		}
++	}
++	return { token, DeletionProgress::Complete };
++}
++
++bool Account::secretChatDeletionPending() const {
++	return !_secretChatDeletions.operations.empty();
++}
++
++bool Account::secretChatRecordDenied(SecretChatId id, int64 msgId) {
++	if (!loadSecretChatDeletions()) {
++		return true;
++	}
++	for (const auto &op : _secretChatDeletions.operations) {
++		if (op.request.chatId == id.bare
++			&& ranges::find(
++				op.request.targets,
++				msgId,
++				&details::DeletionTarget::msgId)
++					!= op.request.targets.end()) {
++			return true;
++		}
++	}
++	return false;
++}
++
++std::vector<details::PendingDeletion> Account::secretChatDeletions(
++		SecretChatId id) const {
++	auto result = std::vector<details::PendingDeletion>();
++	for (const auto &op : _secretChatDeletions.operations) {
++		if (op.request.chatId == id.bare) {
++			result.push_back(op.request);
++		}
++	}
++	return result;
++}
++
++bool Account::removeSecretChatDeletionSlice(
++		const details::PendingDeletion &request,
++		size_t from,
++		size_t till) {
++	const auto id = SecretChatId{ request.chatId };
++	const auto map = _secretChatsMap.find(id);
++	if (map == _secretChatsMap.end()
++		|| map->second.historyLog != request.historyFileKey
++		|| !ensureSecretChatMaster()) {
++		return false;
++	}
++	const auto path = _basePath
++		+ details::ToFilePart(
++		request.historyFileKey);
++	const auto keysMissing = !QFile::exists(path + 'k');
++	if ((!keysMissing && secretChatHistoryUnavailable(id))
++		|| (keysMissing
++			&& (!QFile::exists(path)
++				|| !QFile::exists(path + 'h')))) {
++		return false;
++	}
++	const auto payloadLog = keysMissing
++		? secretChatLog(id, map->second)
++		: nullptr;
++	if (keysMissing && !payloadLog) {
++		return false;
++	}
++	auto payloadVerified = false;
++	const auto verifyPayload = [&] {
++		if (payloadVerified) {
++			return true;
++		}
++		auto replayed = false;
++		auto entries = payloadLog->readAllEntries(&replayed);
++		for (auto &entry : entries) {
++			SecretChats::WipeAndClear(entry.payload);
++		}
++		payloadVerified = replayed && !payloadLog->detached();
++		return payloadVerified;
++	};
++	if (QFile::exists(path + 'h')) {
++		const auto heads = secretChatHeadsLog(id, map->second);
++		if (!heads) {
++			return false;
++		}
++		auto replayed = false;
++		auto entries = heads->readAllEntries(&replayed);
++		const auto wipe = gsl::finally([&] {
++			for (auto &entry : entries) {
++				SecretChats::WipeAndClear(entry.payload);
++			}
++		});
++		if (!replayed || heads->detached()) {
++			return false;
++		}
++		auto missingHead = false;
++		for (auto index = from; index != till; ++index) {
++			const auto &target = request.targets[index];
++			const auto found = ranges::find(
++				entries,
++				target.msgId,
++				&details::SecretChatLogEntry::key);
++			if (found != entries.end()) {
++				const auto head
++					= SecretChats::DeserializeHead(
++					found->payload);
++				if (!head
++					|| head->msgId != target.msgId
++					|| head->randomId
++						!= target.randomId) {
++					return false;
++				}
++				if (keysMissing) {
++					if (payloadLog->detached()
++						&& !verifyPayload()) {
++						return false;
++					}
++					auto raw = payloadLog->readAt(
++						{
++							head->payloadOffset,
++							head->payloadSeq,
++							head->payloadMac
++						},
++						target.msgId);
++					if (!raw) {
++						return false;
++					}
++					const auto sealed
++						= SecretChats::
++							IsSealedRecordPayload(
++						*raw);
++					SecretChats::WipeAndClear(*raw);
++					if (sealed) {
++						return false;
++					}
++				}
++			} else {
++				missingHead = true;
++			}
++		}
++		if (keysMissing && missingHead && !verifyPayload()) {
++			return false;
++		}
++	}
++	auto ids = std::vector<int64>();
++	for (auto index = from; index != till; ++index) {
++		ids.push_back(request.targets[index].msgId);
++	}
++	return removeSecretChatHistoryRecords(id, ids);
++}
++
++DeletionHistoryRelocations Account::restoreSecretChatDeletionLocations(
++		SecretChatId id) {
++	auto result = DeletionHistoryRelocations{ .chatId = id.bare };
++	const auto map = _secretChatsMap.find(id);
++	const auto matches
++		= [&](const auto &op) {
++		return op.durable
++			&& op.request.chatId == id.bare
++			&& map != _secretChatsMap.end()
++			&& op.request.historyFileKey
++				== map->second.historyLog;
++	};
++	auto &operations = _secretChatDeletions.operations;
++	if (!ranges::any_of(operations, matches)) {
++		return result;
++	}
++	result.durable = false;
++	const auto path = _basePath
++		+ details::ToFilePart(
++		map->second.historyLog);
++	if (!QFile::exists(path) || !QFile::exists(path + 'h')) {
++		return result;
++	}
++	const auto payloads = secretChatLog(id, map->second);
++	const auto heads = secretChatHeadsLog(id, map->second);
++	if (!payloads || !heads) {
++		return result;
++	}
++	const auto generation = payloads->locationGeneration();
++	if (ranges::all_of(
++		operations,
++		[&](const auto &op) {
++		return !matches(
++			op)
++			|| op.verifiedLocationGeneration == generation;
++	})) {
++		result.durable = true;
++		return result;
++	}
++	auto payloadsComplete = false;
++	auto headsComplete = false;
++	auto entries = payloads->readAllEntries(&payloadsComplete);
++	auto headEntries = heads->readAllEntries(&headsComplete);
++	auto updates = std::vector<details::SecretChatLogOp>();
++	const auto wipe = gsl::finally([&] {
++		for (auto &entry : entries) {
++			SecretChats::WipeAndClear(entry.payload);
++		}
++		for (auto &entry : headEntries) {
++			SecretChats::WipeAndClear(entry.payload);
++		}
++		for (auto &update : updates) {
++			SecretChats::WipeAndClear(update.payload);
++		}
++	});
++	if (!payloadsComplete
++		|| !headsComplete
++		|| payloads->detached()
++		|| heads->detached()) {
++		return result;
++	}
++	auto locations = std::unordered_map<int64,
++		details::SecretChatLogLocation>();
++	locations.reserve(entries.size());
++	for (const auto &entry : entries) {
++		locations.emplace(entry.key, entry.location);
++	}
++	for (const auto &entry : headEntries) {
++		if (secretChatRecordDenied(id, entry.key)) {
++			continue;
++		}
++		auto head = SecretChats::DeserializeHead(entry.payload);
++		const auto location = locations.find(entry.key);
++		if (!head
++			|| head->msgId != entry.key
++			|| location == locations.end()) {
++			result.records.clear();
++			return result;
++		}
++		result.records.push_back({
++			entry.key,
++			head->randomId,
++			location->second
++		});
++		if (head->payloadOffset == location->second.offset
++			&& head->payloadSeq == location->second.seq
++			&& head->payloadMac == location->second.mac) {
++			continue;
++		}
++		head->payloadOffset = location->second.offset;
++		head->payloadSeq = location->second.seq;
++		head->payloadMac = location->second.mac;
++		updates.push_back({ details::SecretChatLogOp::Type::Update,
++			entry.key, SecretChats::SerializeHead(*head) });
++	}
++	auto written = true;
++	if (!updates.empty()) {
++		heads->setDurable(true);
++		(void)heads->write(updates, &written);
++	}
++	result.durable = written
++		&& details::SyncPathToDisk(path + 'h')
++		&& details::SyncDirectoryToDisk(path + 'h');
++	if (result.durable) {
++		for (auto &op : operations) {
++			if (matches(op)) {
++				op.verifiedLocationGeneration
++					= payloads->locationGeneration();
++			}
++		}
++	}
++	return result;
++}
++
++DeletionResult Account::retrySecretChatDeletion() {
++	auto &state = _secretChatDeletions;
++	if (!loadSecretChatDeletions()) {
++		return {};
++	}
++	if (state.operations.empty()) {
++		return { .progress = DeletionProgress::Complete };
++	}
++	const auto needsPublish = state.uncertain
++		|| ranges::any_of(
++		state.operations,
++		[](const auto &op) { return !op.durable; });
++	if (needsPublish) {
++		const auto published = publishSecretChatDeletions();
++		if (state.uncertain) {
++			return {
++				.progress = DeletionProgress::VolatilePending
++			};
++		}
++		if (published
++			&& ranges::all_of(
++			state.operations,
++				[](const auto &op) { return op.durable; })) {
++			return {
++				.progress = DeletionProgress::DurablePending,
++				.advanced = true
++			};
++		}
++	}
++	state.nextOperation %= state.operations.size();
++	auto chosen = size_t(0);
++	while (chosen < state.operations.size()
++		&& !state.operations[state.nextOperation].durable) {
++		state.nextOperation = (
++			state.nextOperation + 1) % state.operations.size();
++		++chosen;
++	}
++	if (chosen == state.operations.size()) {
++		return { .progress = DeletionProgress::VolatilePending };
++	}
++	auto &op = state.operations[state.nextOperation++];
++	const auto token = op.request.token;
++	const auto till = std::min(
++		op.nextTarget + 4096,
++		op.request.targets.size());
++	const auto removed = (op.nextTarget == till)
++		|| removeSecretChatDeletionSlice(
++			op.request,
++			op.nextTarget,
++			till);
++	auto relocations = restoreSecretChatDeletionLocations(
++		SecretChatId{ op.request.chatId });
++	if (!removed || !relocations.durable) {
++		return {
++			token,
++			DeletionProgress::DurablePending,
++			false,
++			std::move(relocations)
++		};
++	}
++	op.nextTarget = till;
++	if (till < op.request.targets.size()) {
++		return {
++			token,
++			DeletionProgress::DurablePending,
++			true,
++			std::move(relocations)
++		};
++	}
++	const auto retired = publishSecretChatDeletions(token);
++	return { token, retired
++		? DeletionProgress::Complete
++		: DeletionProgress::DurablePending, retired, std::move(
++			relocations) };
++}
++
++} // namespace Storage
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_delete.h b/Telegram/SourceFiles/storage/storage_account_secret_chat_delete.h
+@@ -0,0 +1,58 @@
++#pragma once
++
++#include "storage/details/storage_secret_chat_deletion_file.h"
++#include "storage/details/storage_secret_chat_log.h"
++
++namespace Storage {
++
++enum class DeletionProgress {
++	VolatilePending,
++	DurablePending,
++	Complete,
++	StorageUnavailable,
++};
++
++struct DeletionRecordLocation {
++	int64 msgId = 0;
++	uint64 randomId = 0;
++	details::SecretChatLogLocation location;
++};
++
++struct DeletionHistoryRelocations {
++	uint64 chatId = 0;
++	std::vector<DeletionRecordLocation> records;
++	bool durable = true;
++};
++
++struct DeletionResult {
++	details::DeletionToken token = {};
++	DeletionProgress progress = DeletionProgress::StorageUnavailable;
++	bool advanced = false;
++	DeletionHistoryRelocations relocations;
++	[[nodiscard]] bool accepted() const {
++		return progress == DeletionProgress::DurablePending
++			|| progress == DeletionProgress::Complete;
++	}
++};
++
++struct SecretChatDeletionState {
++	struct Operation {
++		details::PendingDeletion request;
++		size_t nextTarget = 0;
++		bool durable = false;
++		std::optional<int64> verifiedLocationGeneration;
++	};
++	enum class Load {
++		Unloaded,
++		Ready,
++		Unavailable,
++	};
++	std::vector<Operation> operations;
++	quint64 generation = 0;
++	size_t nextOperation = 0;
++	Load load = Load::Unloaded;
++	bool uncertain = false;
++	bool publishing = false;
++};
++
++} // namespace Storage
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_file_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_file_history.cpp
+@@ -174,1 +174,11 @@
+-	return log ? log->readAll() : std::vector<QByteArray>{};
++	auto result = std::vector<QByteArray>();
++	if (log) {
++		for (auto &entry : log->readAllEntries()) {
++			if (secretChatRecordDenied(id, entry.key)) {
++				SecretChats::WipeAndClear(entry.payload);
++			} else {
++				result.push_back(std::move(entry.payload));
++			}
++		}
++	}
++	return result;
+@@ -182,1 +192,3 @@
+-	if (i == _secretChatsMap.cend() || head.isEmpty()) {
++	if (i == _secretChatsMap.cend()
++		|| head.isEmpty()
++		|| secretChatRecordDenied(id, msgId)) {
+@@ -226,1 +238,3 @@
+-		if (stream.status() != QDataStream::Ok || !msgId) {
++		if (stream.status() != QDataStream::Ok
++			|| !msgId
++			|| secretChatRecordDenied(id, msgId)) {
+@@ -243,0 +258,3 @@
++	if (secretChatRecordDenied(id, msgId)) {
++		return std::nullopt;
++	}
+@@ -325,0 +343,8 @@
++		if (secretChatRecordDenied(
++			id,
++			msgId)
++			|| !log->contains(
++			msgId)) {
++			result.push_back({});
++			continue;
++		}
+@@ -372,0 +398,4 @@
++		if (secretChatRecordDenied(id, entry.key)) {
++			SecretChats::WipeAndClear(entry.payload);
++			continue;
++		}
+@@ -541,1 +570,1 @@
+-		return false;
++		return true;
+@@ -554,2 +583,12 @@
+-	return log ? log->compactNow(
+-	) : std::vector<details::SecretChatLogEntry>{};
++	auto result = log ? log->compactNow()
++		: std::vector<details::SecretChatLogEntry>();
++	std::erase_if(
++		result,
++		[&](auto &entry) {
++		if (!secretChatRecordDenied(id, entry.key)) {
++			return false;
++		}
++		SecretChats::WipeAndClear(entry.payload);
++		return true;
++	});
++	return result;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_file_search.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_file_search.cpp
+@@ -92,1 +92,4 @@
+-		if (slot.slot.isEmpty()) {
++		if (slot.slot.isEmpty()
++			|| secretChatRecordDenied(
++			id,
++			slot.msgId)) {
+@@ -199,0 +203,3 @@
++		if (secretChatRecordDenied(id, entry.key)) {
++			continue;
++		}
+
+diff --git a/Telegram/SourceFiles/window/window_logout_box.cpp b/Telegram/SourceFiles/window/window_logout_box.cpp
+@@ -8,0 +9,1 @@
++#include "secret_chats/secret_chats_instance.h"
+@@ -72,1 +73,2 @@
+-	window->show(Box([=](not_null<Ui::GenericBox*> box) {
++	window->show(
++		Box([=](not_null<Ui::GenericBox*> box) {
+@@ -144,0 +147,5 @@
++		const auto warning = SecretChats::LogoutWarningText(session);
++		auto warningText = warning.isEmpty()
++			? tr::lng_logout_secret_chats_about()
++			: rpl::producer<QString>(rpl::single(warning));
++		Ui::AddDividerText(content, std::move(warningText));
+@@ -152,1 +159,2 @@
+-	}), Ui::LayerOption::CloseOther);
++	}),
++		Ui::LayerOption::CloseOther);
+

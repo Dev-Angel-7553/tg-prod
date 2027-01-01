@@ -1,0 +1,750 @@
+diff --git a/Telegram/SourceFiles/platform/linux/secret_chat_keystore_linux.cpp b/Telegram/SourceFiles/platform/linux/secret_chat_keystore_linux.cpp
+@@ -9,0 +10,1 @@
++#include "platform/linux/secret_chat_unlock_linux.h"
+@@ -446,0 +448,43 @@
++bool PromptSecretChatUnlock(
++		const QString &basePath,
++		bool creating,
++		Fn<void(bool)> done) {
++	RegisterSecretServiceTypes();
++	auto targets = QList<QDBusObjectPath>();
++	for (const auto &element : ReadSecretChatKeystoreElements(basePath)) {
++		const auto found = SearchSecretServiceItems(
++			SecretServiceAttributes(element));
++		if (found && found->unlocked.isEmpty()) {
++			targets += found->locked;
++		}
++	}
++	if (targets.isEmpty() && creating) {
++		const auto collection = CollectionPath(ReadDefaultCollection());
++		if (!collection.isEmpty() && collection != u"/"_q) {
++			targets.push_back(QDBusObjectPath(collection));
++		}
++	}
++	if (targets.isEmpty()) {
++		return false;
++	}
++	const auto reply = SecretServiceCall(
++		QString::fromLatin1(kSecretServicePath),
++		QString::fromLatin1(kServiceInterface),
++		u"Unlock"_q,
++		{ QVariant::fromValue(targets) });
++	if (reply.type() != QDBusMessage::ReplyMessage
++		|| reply.signature() != u"aoo"_q) {
++		return false;
++	}
++	const auto path = qdbus_cast<QDBusObjectPath>(
++		reply.arguments()[1]).path();
++	if (path.isEmpty() || path == u"/"_q) {
++		return false;
++	}
++	ShowSecretChatPrompt(
++		QString::fromLatin1(kSecretService),
++		path,
++		std::move(done));
++	return true;
++}
++
+
+diff --git a/Telegram/SourceFiles/platform/linux/secret_chat_unlock_linux.cpp b/Telegram/SourceFiles/platform/linux/secret_chat_unlock_linux.cpp
+@@ -0,0 +1,119 @@
++#include "platform/linux/secret_chat_unlock_linux.h"
++
++#include "base/algorithm.h"
++
++#include <QtCore/QCoreApplication>
++#include <QtCore/QTimer>
++#include <QtDBus/QDBusConnection>
++#include <QtDBus/QDBusMessage>
++#include <QtDBus/QDBusPendingCallWatcher>
++#include <QtDBus/QDBusVariant>
++
++namespace Storage::details {
++namespace {
++
++constexpr auto kPromptTimeout = 90000;
++
++class UnlockPrompt final : public QObject {
++	Q_OBJECT
++
++public:
++	UnlockPrompt(
++		const QString &service,
++		const QString &path,
++		Fn<void(bool)> done);
++	void start();
++
++private Q_SLOTS:
++	void completed(bool dismissed, const QDBusVariant &);
++
++private:
++	[[nodiscard]] QDBusMessage call(const QString &method) const;
++	void finish(bool unlocked);
++	const QString _service;
++	const QString _path;
++	const QString _interface = u"org.freedesktop.Secret.Prompt"_q;
++	Fn<void(bool)> _done;
++};
++
++UnlockPrompt::UnlockPrompt(
++	const QString &service,
++	const QString &path,
++	Fn<void(bool)> done)
++: QObject(QCoreApplication::instance())
++, _service(service)
++, _path(path)
++, _done(std::move(done)) {
++}
++
++void UnlockPrompt::start() {
++	auto bus = QDBusConnection::sessionBus();
++	if (!bus.connect(
++			_service,
++			_path,
++			_interface,
++			u"Completed"_q,
++			this,
++			SLOT(completed(bool,QDBusVariant)))) {
++		finish(false);
++		return;
++	}
++	auto request = call(u"Prompt"_q);
++	request << QString();
++	const auto watcher = std::make_unique<QDBusPendingCallWatcher>(
++		bus.asyncCall(request, 3000),
++		this).release();
++	connect(
++		watcher,
++		&QDBusPendingCallWatcher::finished,
++		this,
++		[this, watcher] {
++		if (watcher->isError()) {
++			finish(false);
++		}
++	});
++	QTimer::singleShot(
++		kPromptTimeout,
++		this,
++		[this] {
++		if (_done) {
++			QDBusConnection::sessionBus().send(call(u"Dismiss"_q));
++			finish(false);
++		}
++	});
++}
++
++void UnlockPrompt::completed(bool dismissed, const QDBusVariant &) {
++	finish(!dismissed);
++}
++
++QDBusMessage UnlockPrompt::call(const QString &method) const {
++	return QDBusMessage::createMethodCall(
++		_service,
++		_path,
++		_interface,
++		method);
++}
++
++void UnlockPrompt::finish(bool unlocked) {
++	if (auto done = base::take(_done)) {
++		deleteLater();
++		done(unlocked);
++	}
++}
++
++} // namespace
++
++void ShowSecretChatPrompt(
++		const QString &service,
++		const QString &path,
++		Fn<void(bool)> done) {
++	std::make_unique<UnlockPrompt>(
++		service,
++		path,
++		std::move(done)).release()->start();
++}
++
++} // namespace Storage::details
++
++#include "secret_chat_unlock_linux.moc"
+diff --git a/Telegram/SourceFiles/platform/linux/secret_chat_unlock_linux.h b/Telegram/SourceFiles/platform/linux/secret_chat_unlock_linux.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++#include "base/basic_types.h"
++
++namespace Storage::details {
++
++[[nodiscard]] bool PromptSecretChatUnlock(
++	const QString &basePath,
++	bool creating,
++	Fn<void(bool)> done);
++
++void ShowSecretChatPrompt(
++	const QString &service,
++	const QString &path,
++	Fn<void(bool)> done);
++
++} // namespace Storage::details
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_box.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_box.cpp
+@@ -18,0 +19,4 @@
++#if defined Q_OS_LINUX && defined QT_DBUS_LIB
++#include "platform/linux/secret_chat_unlock_linux.h"
++#endif
++
+@@ -50,1 +54,3 @@
+-void Retry(not_null<Window::SessionController*> controller) {
++void FinishRetry(
++		not_null<Window::SessionController*> controller,
++		bool retry) {
+@@ -53,2 +59,4 @@
+-	local.retrySecretChatMaster();
+-	const auto unlocked = session.secretChats().retryLocked();
++	if (retry && !session.secretChats().updatesAllowed()) {
++		local.retrySecretChatMaster();
++	}
++	const auto unlocked = retry && session.secretChats().retryLocked();
+@@ -68,0 +77,20 @@
++void Retry(not_null<Window::SessionController*> controller) {
++#if defined Q_OS_LINUX && defined QT_DBUS_LIB
++	auto &session = controller->session();
++	auto &local = session.local();
++	const auto weak = base::make_weak(controller);
++	if (!session.secretChats().updatesAllowed()
++		&& Storage::details::PromptSecretChatUnlock(
++			local.basePath(),
++			!local.hasSecretChatDatabase(),
++			[=](bool unlocked) {
++				if (const auto strong = weak.get()) {
++					FinishRetry(strong, unlocked);
++				}
++			})) {
++		return;
++	}
++#endif
++	FinishRetry(controller, true);
++}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp
+@@ -275,1 +275,2 @@
+-		return !local.hasStoredSecretChat(id);
++		return !local.hasStoredSecretChat(id)
++			|| !local.retryableSecretChatReadError();
+@@ -289,1 +290,3 @@
+-		while (chat->state().state == State::Ready) {
++		auto budget = kReplayPassBudget;
++		while (chat->state().state == State::Ready && budget > 0) {
++			const auto limit = std::min(budget, kDeferredReplayBatch);
+@@ -292,1 +295,1 @@
+-				kDeferredReplayBatch,
++				limit,
+@@ -297,0 +301,4 @@
++				if (budget <= 0) {
++					break;
++				}
++				--budget;
+@@ -319,1 +326,1 @@
+-			if (rows->size() == kDeferredReplayBatch) {
++			if (rows->size() == limit && budget > 0) {
+@@ -324,0 +332,1 @@
++				|| budget <= 0
+@@ -343,0 +352,1 @@
++	_deferredReplayCursor.remove(id);
+@@ -576,12 +585,1 @@
+-		return;
+-	}
+-	const auto limit = budget < kDeferredReplayBatch
+-		? budget
+-		: kDeferredReplayBatch;
+-	const auto rows = local.deferredSecretMessages(id, limit);
+-	if (!rows) {
+-		scheduleDeferredInboundReplay(id);
+-		return;
+-	} else if (rows->empty()) {
+-		_deferredInboundRetry.remove(id);
+-		_unknownKeyRetry.remove(id);
++		_deferredReplayCursor.remove(id);
+@@ -597,0 +596,1 @@
++			_deferredReplayCursor.remove(id);
+@@ -605,0 +605,1 @@
++		_deferredReplayCursor.remove(id);
+@@ -608,11 +608,4 @@
+-	scheduleDeferredInboundReplay(id);
+-	auto delivered = std::vector<std::pair<int64, uint64>>();
+-	const auto flushDelivered = [&] {
+-		if (delivered.empty()) {
+-			return true;
+-		} else if (!local.removeDeferredSecretMessages(id, delivered)) {
+-			return false;
+-		}
+-		advanced = true;
+-		return true;
+-	};
++	const auto cursorIt = _deferredReplayCursor.find(id);
++	auto afterId = (cursorIt != end(_deferredReplayCursor))
++		? cursorIt->second
++		: int64(0);
+@@ -621,6 +614,17 @@
+-	for (const auto &row : *rows) {
+-		const auto parsed = ParseDeferredMessage(id, row.value);
+-		if (!parsed) {
+-			LOG(("SecretChats Error: invalid deferred message in chat %1."
+-				).arg(id.bare));
+-			flushDelivered();
++	auto reachedEnd = false;
++	auto anyDelivered = false;
++	while (budget > 0 && chat->state().state == State::Ready) {
++		const auto limit = std::min(budget, kDeferredReplayBatch);
++		const auto rows = local.deferredSecretMessages(id, limit, afterId);
++		if (!rows) {
++			scheduleDeferredInboundReplay(id);
++			return;
++		} else if (rows->empty()) {
++			if (afterId > 0) {
++				_deferredReplayCursor.remove(id);
++				afterId = 0;
++				continue;
++			}
++			_deferredInboundRetry.remove(id);
++			_unknownKeyRetry.remove(id);
++			_deferredReplayCursor.remove(id);
+@@ -629,3 +633,40 @@
+-		const auto &message = *parsed;
+-		if (budget <= 0) {
+-			break;
++		scheduleDeferredInboundReplay(id);
++		auto delivered = std::vector<std::pair<int64, uint64>>();
++		const auto flushDelivered = [&] {
++			if (delivered.empty()) {
++				return true;
++			} else if (!local.removeDeferredSecretMessages(id, delivered)) {
++				return false;
++			}
++			advanced = true;
++			anyDelivered = true;
++			return true;
++		};
++		for (const auto &row : *rows) {
++			const auto parsed = ParseDeferredMessage(id, row.value);
++			if (!parsed) {
++				LOG(("SecretChats Error: invalid deferred message in "
++					"chat %1.")
++					.arg(id.bare));
++				flushDelivered();
++				return;
++			}
++			const auto &message = *parsed;
++			if (budget <= 0) {
++				break;
++			}
++			--budget;
++			const auto random = message.match([](const auto &data) {
++				return data.vrandom_id().v; });
++			const auto admission = DeliverEncrypted(chat, message);
++			if (admission == InboundAdmission::Defer) {
++				keptDeferred = true;
++				continue;
++			} else if (admission == InboundAdmission::UnknownKey) {
++				keptUnknownKey = true;
++				continue;
++			} else if (admission != InboundAdmission::Accepted) {
++				flushDelivered();
++				return;
++			}
++			delivered.push_back({ row.id, random });
+@@ -633,12 +674,1 @@
+-		--budget;
+-		const auto random = message.match([](const auto &data) {
+-			return data.vrandom_id().v; });
+-		const auto admission = DeliverEncrypted(chat, message);
+-		if (admission == InboundAdmission::Defer) {
+-			keptDeferred = true;
+-			continue;
+-		} else if (admission == InboundAdmission::UnknownKey) {
+-			keptUnknownKey = true;
+-			continue;
+-		} else if (admission != InboundAdmission::Accepted) {
+-			flushDelivered();
++		if (!flushDelivered()) {
+@@ -647,4 +677,16 @@
+-		delivered.push_back({ row.id, random });
+-	}
+-	if (!flushDelivered()) {
+-		return;
++		if (!delivered.empty()) {
++			_deferredReplayCursor.remove(id);
++			afterId = 0;
++			if (rows->size() < limit) {
++				reachedEnd = !keptDeferred && !keptUnknownKey;
++				break;
++			}
++			continue;
++		}
++		if (rows->size() < limit) {
++			_deferredReplayCursor.remove(id);
++			reachedEnd = true;
++			break;
++		}
++		afterId = rows->back().id;
++		_deferredReplayCursor[id] = afterId;
+@@ -657,1 +699,1 @@
+-	} else if (rows->size() < limit) {
++	} else if (reachedEnd && !anyDelivered) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -224,0 +225,1 @@
++	void unregisterFileSecret(uint64 fileId);
+@@ -313,0 +315,1 @@
++	base::flat_map<SecretChatId, int64> _deferredReplayCursor;
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp
+@@ -12,1 +12,11 @@
+-#include <QtCore/QLockFile>
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++
++#ifdef Q_OS_WIN
++#include <windows.h>
++#else
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/file.h>
++#include <unistd.h>
++#endif
+@@ -16,5 +26,40 @@
+-std::unique_ptr<QLockFile> LockSecretChatStore(const QString &basePath) {
+-	auto lock = std::make_unique<QLockFile>(
+-		basePath + u"secret-chats.db.lock"_q);
+-	lock->setStaleLockTime(0);
+-	if (!lock->tryLock()) {
++SecretChatStoreLock::~SecretChatStoreLock() {
++#ifdef Q_OS_WIN
++	if (_handle) {
++		auto overlapped = OVERLAPPED();
++		UnlockFileEx(_handle, 0, MAXDWORD, MAXDWORD, &overlapped);
++		CloseHandle(_handle);
++	}
++#else
++	if (_fd >= 0) {
++		flock(_fd, LOCK_UN);
++		close(_fd);
++	}
++#endif
++}
++
++std::unique_ptr<SecretChatStoreLock> SecretChatStoreLock::Acquire(
++		const QString &basePath) {
++	const auto path = basePath + u"secret-chats.db.lock"_q;
++#ifdef Q_OS_WIN
++	const auto native = QDir::toNativeSeparators(path);
++	const auto handle = CreateFileW(
++		reinterpret_cast<const wchar_t*>(native.utf16()),
++		GENERIC_READ | GENERIC_WRITE,
++		FILE_SHARE_READ | FILE_SHARE_WRITE,
++		nullptr,
++		OPEN_ALWAYS,
++		FILE_ATTRIBUTE_NORMAL,
++		nullptr);
++	if (handle == INVALID_HANDLE_VALUE) {
++		return nullptr;
++	}
++	auto overlapped = OVERLAPPED();
++	if (!LockFileEx(
++			handle,
++			LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
++			0,
++			MAXDWORD,
++			MAXDWORD,
++			&overlapped)) {
++		CloseHandle(handle);
+@@ -23,1 +68,32 @@
+-	return lock;
++	auto result = std::make_unique<SecretChatStoreLock>();
++	result->_handle = handle;
++	return result;
++#else
++	const auto encoded = QFile::encodeName(path);
++	auto fd = -1;
++	do {
++		fd = open(
++			encoded.constData(),
++			O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
++			0600);
++	} while (fd < 0 && errno == EINTR);
++	if (fd < 0) {
++		return nullptr;
++	}
++	auto locked = 0;
++	do {
++		locked = flock(fd, LOCK_EX | LOCK_NB);
++	} while (locked < 0 && errno == EINTR);
++	if (locked < 0) {
++		close(fd);
++		return nullptr;
++	}
++	auto result = std::make_unique<SecretChatStoreLock>();
++	result->_fd = fd;
++	return result;
++#endif
++}
++
++std::unique_ptr<SecretChatStoreLock> LockSecretChatStore(
++		const QString &basePath) {
++	return SecretChatStoreLock::Acquire(basePath);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.h
+@@ -14,2 +13,0 @@
+-class QLockFile;
+-
+@@ -20,1 +18,19 @@
+-[[nodiscard]] std::unique_ptr<QLockFile> LockSecretChatStore(
++class SecretChatStoreLock final {
++public:
++	SecretChatStoreLock() = default;
++	SecretChatStoreLock(const SecretChatStoreLock &) = delete;
++	SecretChatStoreLock &operator=(const SecretChatStoreLock &) = delete;
++	~SecretChatStoreLock();
++
++	[[nodiscard]] static std::unique_ptr<SecretChatStoreLock> Acquire(
++		const QString &basePath);
++
++private:
++#ifdef Q_OS_WIN
++	void *_handle = nullptr;
++#else
++	int _fd = -1;
++#endif
++};
++
++[[nodiscard]] std::unique_ptr<SecretChatStoreLock> LockSecretChatStore(
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -268,0 +269,4 @@
++bool SecretChatMasterKey::permanentFailure() const {
++	return _permanentFailure;
++}
++
+@@ -378,0 +383,1 @@
++	_permanentFailure = false;
+@@ -385,0 +391,1 @@
++			_permanentFailure = true;
+@@ -391,1 +397,4 @@
+-	const auto anchor = ReadMasterBytes(MasterAnchorName(_basePath));
++	auto anchorError = false;
++	const auto anchor = ReadMasterBytes(
++		MasterAnchorName(_basePath),
++		&anchorError);
+@@ -392,0 +402,1 @@
++		_permanentFailure = !anchorError;
+@@ -395,2 +405,4 @@
+-	const auto first = ReadMasterBytes(main);
+-	const auto second = ReadMasterBytes(mirror);
++	auto firstError = false;
++	auto secondError = false;
++	const auto first = ReadMasterBytes(main, &firstError);
++	const auto second = ReadMasterBytes(mirror, &secondError);
+@@ -421,0 +434,1 @@
++	const auto firstLoaded = (osSecret.size() == kKeySize);
+@@ -431,0 +445,3 @@
++		if (firstError || secondError) {
++			return false;
++		}
+@@ -442,0 +459,15 @@
++		const auto recordPermanent = [&](
++				const QByteArray &record,
++				const QByteArray &element) {
++			if (RecordType(record) != kSystem || element.isEmpty()) {
++				return true;
++			}
++			return _keystore && _keystore->confirmsAbsent(element);
++		};
++		if ((firstLoaded || recordPermanent(first, firstElement))
++			&& (first == second
++				|| (loadedElement == secondElement
++					&& osSecret.size() == kKeySize)
++				|| recordPermanent(second, secondElement))) {
++			_permanentFailure = true;
++		}
+@@ -447,1 +478,4 @@
+-	if (first != second && !WriteMasterFile(restore ? main : mirror, valid)) {
++	if (first != second
++		&& !firstError
++		&& !secondError
++		&& !WriteMasterFile(restore ? main : mirror, valid)) {
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master_file.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master_file.cpp
+@@ -19,1 +19,1 @@
+-QByteArray ReadMasterBytes(const QString &path) {
++QByteArray ReadMasterBytes(const QString &path, bool *readError) {
+@@ -22,0 +23,4 @@
++		if (readError) {
++			*readError = file.exists()
++				|| file.error() == QFileDevice::PermissionsError;
++		}
+@@ -25,0 +30,3 @@
++	if (readError) {
++		*readError = (file.error() != QFileDevice::NoError);
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -58,1 +57,0 @@
+-#include <QtCore/QLockFile>
+@@ -275,0 +275,12 @@
++void Account::replaceLocalKey(MTP::AuthKeyPtr localKey) {
++	Expects(localKey != nullptr);
++
++	_localKey = std::move(localKey);
++	_secretChatMaster.reset();
++	_secretChatMasterTried = false;
++	_mapChanged = true;
++	writeMap();
++	writeMtpData();
++	writeMtpConfig();
++}
++
+@@ -670,2 +681,1 @@
+-		|| (hasSecretChatDatabase()
+-			&& (!databaseExists || !readSecretChats()));
++		|| (hasSecretChatDatabase() && !readSecretChats());
+@@ -3637,0 +3648,3 @@
++		if (master->permanentFailure()) {
++			_secretChatDatabaseVersionUnsupported = true;
++		}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -25,2 +24,0 @@
+-class QLockFile;
+-
+@@ -67,0 +66,1 @@
++class SecretChatStoreLock;
+@@ -121,0 +121,1 @@
++	void replaceLocalKey(MTP::AuthKeyPtr localKey);
+@@ -555,1 +555,1 @@
+-	std::unique_ptr<QLockFile> _secretChatWriterLock;
++	std::unique_ptr<details::SecretChatStoreLock> _secretChatWriterLock;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp
+@@ -4,0 +5,1 @@
++#include "storage/details/storage_secret_chat_keystore.h"
+@@ -49,2 +50,1 @@
+-		|| !_secretChatsIndexUnreadable
+-		|| !_secretChatMaster) {
++		|| !_secretChatsIndexUnreadable) {
+@@ -54,1 +54,1 @@
+-	if (!_secretChatDatabaseVersionUnsupported || !_secretChatMaster) {
++	if (!_secretChatDatabaseVersionUnsupported) {
+@@ -57,0 +58,47 @@
++	const auto name = u"secret-chats.db"_q;
++	const auto live = _basePath + name;
++	const auto removeAuxiliary = [&] {
++		auto dir = QDir(_basePath);
++		for (const auto &entry : dir.entryInfoList(
++				{ u"scmedia_*"_q },
++				QDir::Dirs | QDir::NoDotAndDotDot)) {
++			if (entry.isSymLink()
++				|| !QDir(entry.absoluteFilePath()).removeRecursively()) {
++				return false;
++			}
++		}
++		for (const auto &suffix : {
++			u"-journal"_q, u"-wal"_q, u"-shm"_q,
++			u".anchor-journal"_q, u".anchor-wal"_q, u".anchor-shm"_q }) {
++			if (QFile::exists(live + suffix)
++				&& !QFile::remove(live + suffix)) {
++				return false;
++			}
++		}
++		const auto files = dir.entryList(
++			{ u"secret-chats.db-mj*"_q },
++			QDir::Files);
++		for (const auto &file : files) {
++			if (dir.exists(file) && !dir.remove(file)) {
++				return false;
++			}
++		}
++		return true;
++	};
++	if (!_secretChatMaster) {
++		const auto elements = details::ReadSecretChatKeystoreElements(
++			_basePath);
++		if (!removeAuxiliary()
++			|| (QFile::exists(live) && !QFile::remove(live))
++			|| (QFile::exists(live + u".anchor"_q)
++				&& !QFile::remove(live + u".anchor"_q))
++			|| !details::RemoveSecretChatMasterFiles(_basePath)) {
++			return false;
++		}
++		details::RemoveSecretChatKeystoreElements(_basePath, elements);
++		clearPref("secret-chats-database");
++		writePrefs();
++		_secretChatDeletions = {};
++		retrySecretChatMaster();
++		return !_secretChatsIndexUnreadable;
++	}
+@@ -62,1 +108,0 @@
+-	const auto name = u"secret-chats.db"_q;
+@@ -64,1 +109,0 @@
+-	const auto live = _basePath + name;
+@@ -72,1 +117,1 @@
+-	if (!created) {
++	if (!created || !removeAuxiliary()) {
+@@ -75,22 +119,0 @@
+-	auto dir = QDir(_basePath);
+-	for (const auto &entry : dir.entryInfoList(
+-			{ u"scmedia_*"_q },
+-			QDir::Dirs | QDir::NoDotAndDotDot)) {
+-		if (entry.isSymLink()
+-			|| !QDir(entry.absoluteFilePath()).removeRecursively()) {
+-			return false;
+-		}
+-	}
+-	for (const auto &suffix : {
+-		u"-journal"_q, u"-wal"_q, u"-shm"_q,
+-		u".anchor-journal"_q, u".anchor-wal"_q, u".anchor-shm"_q }) {
+-		if (QFile::exists(live + suffix) && !QFile::remove(live + suffix)) {
+-			return false;
+-		}
+-	}
+-	const auto files = dir.entryList({ u"secret-chats.db-mj*"_q }, QDir::Files);
+-	for (const auto &file : files) {
+-		if (dir.exists(file) && !dir.remove(file)) {
+-			return false;
+-		}
+-	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -1278,0 +1279,32 @@
++void Domain::clearPasscodeWithNewLocalKey() {
++	Expects(_localKey != nullptr);
++
++	auto pass = QByteArray(MTP::AuthKey::kSize, Qt::Uninitialized);
++	base::RandomFill(pass.data(), pass.size());
++	const auto salt = RandomSalt();
++	auto nextKey = CreateLocalKey(pass, salt);
++	SecretChats::WipeAndClear(pass);
++
++	auto previousLocalKey = std::exchange(_localKey, std::move(nextKey));
++	auto updated = *_keyData;
++	updated.legacy = false;
++	updated.legacyPasscode = false;
++	updated.passcodeWraps.clear();
++	updated.committed = _keyData->committed + 1;
++	installOpenWrap(updated);
++
++	Assert(!updated.openKeyEncrypted.isEmpty());
++	if (!writeKeyDataChecked(updated)) {
++		_localKey = std::move(previousLocalKey);
++		return;
++	}
++	*_keyData = std::move(updated);
++	_keyDataDirty = false;
++	_verificationNonce = 0;
++
++	for (const auto &[index, account] : _owner->accounts()) {
++		account->local().replaceLocalKey(_localKey);
++	}
++	_passcodeKeyChanged.fire({});
++}
++
+

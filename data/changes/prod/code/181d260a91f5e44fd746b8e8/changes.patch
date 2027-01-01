@@ -1,0 +1,252 @@
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+@@ -79,0 +80,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -2431,0 +2433,12 @@
++void HistoryItem::wipeText() {
++	(void)_text.text.data();
++	SecretChats::WipeAndClear(_text.text);
++	_text.entities.clear();
++	if (const auto translation = this->translation()) {
++		auto &text = (TextWithEntities&)translation->text;
++		(void)text.text.data();
++		SecretChats::WipeAndClear(text.text);
++		text.entities.clear();
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -472,1 +472,2 @@
+-		&& i->destroyAt <= base::unixtime::now()) {
++		&& ExpiredAt(i->destroyAt, base::unixtime::now())
++		&& base::unixtime::now() >= _ttlRefusalRetryAt) {
+@@ -2207,4 +2208,5 @@
+-	if (nearest
+-		&& ExpiredAt(*nearest, now)
+-		&& expiredRecordIndexes(now).empty()) {
+-		nearest = local.nextSecretChatDeadline(id(), now);
++	if (nearest && ExpiredAt(*nearest, now)) {
++		const auto expiredIds = local.expiredSecretChatMessageIds(id(), now);
++		if (expiredIds && expiredIds->empty()) {
++			nearest = local.nextSecretChatDeadline(id(), now);
++		}
+@@ -2222,0 +2225,2 @@
++		_ttlRefusalRetryAt = 0;
++		_ttlRefusalDelaySeconds = 0;
+@@ -2226,1 +2230,8 @@
+-	_ttlTimer.callOnce(TtlCheckDelay(*nearest, now));
++	auto delay = TtlCheckDelay(*nearest, now);
++	if (_ttlRefusalRetryAt > now
++		&& ExpiredAt(*nearest, now)) {
++		delay = std::max(delay, crl::time((_ttlRefusalRetryAt - now) * 1000));
++	} else if (_ttlRefusalRetryAt) {
++		_ttlRefusalRetryAt = 0;
++	}
++	_ttlTimer.callOnce(delay);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp
+@@ -30,7 +30,5 @@
+-	for (const auto &pending : session().local().secretChatDeletions(
+-		id())) {
+-		for (const auto &target : pending.targets) {
+-			if (ranges::contains(msgIds, target.msgId)) {
+-				targets.push_back(target);
+-			}
+-		}
++	for (const auto &target : session().local().secretChatDeletionTargets(
++		id(),
++		msgIds,
++		{})) {
++		targets.push_back(target);
+@@ -48,7 +45,0 @@
+-	const auto matches = [&](uint64 randomId) {
+-		return ranges::any_of(
+-			randomIds,
+-			[&](const auto &id) {
+-			return uint64(id.v) == randomId;
+-		});
+-	};
+@@ -73,6 +64,4 @@
+-	for (const auto &pending : session().local().secretChatDeletions(
+-		id())) {
+-		for (const auto &target : pending.targets) {
+-			if (matches(target.randomId)) {
+-				targets.push_back(target);
+-			}
++	auto wantedRandomIds = std::vector<quint64>();
++	for (const auto &randomId : randomIds) {
++		if (randomId.v) {
++			wantedRandomIds.push_back(uint64(randomId.v));
+@@ -80,0 +70,6 @@
++	for (const auto &target : session().local().secretChatDeletionTargets(
++		id(),
++		{},
++		wantedRandomIds)) {
++		targets.push_back(target);
++	}
+@@ -96,14 +90,0 @@
+-	const auto now = base::unixtime::now();
+-	for (const auto &target : targets) {
+-		const auto i = ranges::find(
+-			_history,
+-			target.msgId,
+-			&HistoryRecord::msgId);
+-		if (i != end(_history)) {
+-			const auto index = int(i - begin(_history));
+-			if (ExpiredAt(i->destroyAt, now)) {
+-				ensureExpiredMediaFile(index);
+-			}
+-			ensurePayloadAt(index);
+-		}
+-	}
+@@ -136,0 +118,14 @@
++	for (const auto &target : targets) {
++		if (!ranges::contains(_pendingScrub, target)) {
++			_pendingScrub.push_back(target);
++		}
++	}
++	continueScrubDeletedRecords();
++}
++
++void Chat::continueScrubDeletedRecords() {
++	if (_scrubbing) {
++		return;
++	}
++	_scrubbing = true;
++	const auto scrubGuard = gsl::finally([&] { _scrubbing = false; });
+@@ -140,1 +135,1 @@
+-	const auto guard = gsl::finally([&] {
++	const auto flagsGuard = gsl::finally([&] {
+@@ -144,1 +139,3 @@
+-	for (const auto &target : targets) {
++	const auto count = std::min(_pendingScrub.size(), std::size_t{ 256 });
++	for (std::size_t n = 0; n != count; ++n) {
++		const auto target = _pendingScrub[n];
+@@ -152,0 +150,5 @@
++		const auto index = int(i - begin(_history));
++		if (ExpiredAt(i->destroyAt, base::unixtime::now())) {
++			ensureExpiredMediaFile(index);
++		}
++		ensurePayloadAt(index);
+@@ -169,1 +171,1 @@
+-	invalidateSearchCache();
++	_pendingScrub.erase(begin(_pendingScrub), begin(_pendingScrub) + count);
+@@ -171,0 +174,13 @@
++	if (!_pendingScrub.empty()) {
++		if (!_scrubScheduled) {
++			_scrubScheduled = true;
++			crl::on_main([weak = base::make_weak(this)] {
++				if (weak && weak->_scrubScheduled) {
++					weak->_scrubScheduled = false;
++					weak->continueScrubDeletedRecords();
++				}
++			});
++		}
++		return;
++	}
++	invalidateSearchCache();
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -395,3 +395,5 @@
+-	[[nodiscard]] std::vector<
+-		details::PendingDeletion> secretChatDeletions(
+-		SecretChatId id) const;
++	[[nodiscard]] auto secretChatDeletionTargets(
++		SecretChatId id,
++		const std::vector<int64> &msgIds,
++		const std::vector<quint64> &randomIds) const
++	-> std::vector<details::DeletionTarget>;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_delete.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_delete.cpp
+@@ -0,0 +1,1 @@
++#include "base/flat_set.h"
+@@ -170,0 +172,5 @@
++	auto corrupt = [&](qint64 rowId) {
++		LOG(("SecretChats Error: corrupt peer deletion "
++			"row %1.")
++			.arg(rowId));
++	};
+@@ -175,0 +182,1 @@
++			corrupt(row.id);
+@@ -181,0 +189,1 @@
++			corrupt(row.id);
+@@ -188,0 +197,1 @@
++			corrupt(row.id);
+@@ -218,6 +227,41 @@
+-	return episode
+-		&& *episode == episodeKey
+-		&& current
+-		&& !current->isEmpty()
+-			&& *current == encoded
+-		&& db->erase(request.chatId, Collection::PeerDeletion, row);
++	if (!episode
++		|| *episode != episodeKey
++		|| !current
++		|| current->isEmpty()) {
++		return false;
++	}
++	if (*current == encoded) {
++		return db->erase(request.chatId, Collection::PeerDeletion, row);
++	}
++	const auto snapshot = details::ParseDeletionSnapshot(*current);
++	if (!snapshot
++		|| snapshot->generation != 1
++		|| snapshot->operations.size() != 1) {
++		return false;
++	}
++	const auto &stored = snapshot->operations.front();
++	if (stored.token != request.token
++		|| stored.chatId != request.chatId
++		|| stored.historyFileKey != request.historyFileKey
++		|| stored.origin != request.origin
++		|| stored.inbound != request.inbound
++		|| request.targets.size() > stored.targets.size()
++		|| !std::equal(
++			request.targets.begin(),
++			request.targets.end(),
++			stored.targets.begin())) {
++		return false;
++	}
++	auto remainder = stored;
++	remainder.targets.erase(
++		remainder.targets.begin(),
++		remainder.targets.begin() + request.targets.size());
++	auto remainderEncoded = EncodeDeletion(remainder);
++	const auto wipeRemainderEncoded = gsl::finally(
++		[&] { SecretChats::WipeAndClear(remainderEncoded); });
++	return !remainderEncoded.isEmpty()
++		&& db->put(
++			request.chatId,
++			Collection::PeerDeletion,
++			row,
++			remainderEncoded);
+@@ -480,3 +524,14 @@
+-std::vector<details::PendingDeletion> Account::secretChatDeletions(
+-		SecretChatId id) const {
+-	auto result = std::vector<details::PendingDeletion>();
++std::vector<details::DeletionTarget> Account::secretChatDeletionTargets(
++		SecretChatId id,
++		const std::vector<int64> &msgIds,
++		const std::vector<quint64> &randomIds) const {
++	auto result = std::vector<details::DeletionTarget>();
++	if (msgIds.empty() && randomIds.empty()) {
++		return result;
++	}
++	const auto wantedMsgIds = base::flat_set<int64>(
++		msgIds.begin(),
++		msgIds.end());
++	const auto wantedRandomIds = base::flat_set<quint64>(
++		randomIds.begin(),
++		randomIds.end());
+@@ -484,2 +539,8 @@
+-		if (op.request.chatId == id.bare) {
+-			result.push_back(op.request);
++		if (op.request.chatId != id.bare) {
++			continue;
++		}
++		for (const auto &target : op.request.targets) {
++			if (wantedMsgIds.contains(target.msgId)
++				|| wantedRandomIds.contains(target.randomId)) {
++				result.push_back(target);
++			}
+

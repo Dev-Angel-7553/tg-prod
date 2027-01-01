@@ -1,0 +1,524 @@
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -720,0 +721,24 @@
++bool SendSecretText(const MessageToSend &message) {
++	const auto history = message.action.history;
++	const auto peer = history->peer->asSecretChat();
++	Expects(peer != nullptr);
++
++	auto &session = history->session();
++	session.api().sendAction(message.action);
++	auto text = TextWithEntities{
++		message.textWithTags.text,
++		TextUtilities::ConvertTextTagsToEntities(message.textWithTags.tags),
++	};
++	const auto flags = Ui::ItemTextOptions(history, session.user()).flags;
++	TextUtilities::PrepareForSending(text, flags);
++	const auto reply = message.action.replyTo.messageId;
++	const auto replyTo = (reply.peer == peer->id) ? reply.msg : MsgId();
++	if (!session.secretChats().sendText(peer, std::move(text), replyTo)) {
++		return false;
++	}
++	if (message.action.clearDraft) {
++		history->clearLocalDraft(MsgId(), PeerId());
++	}
++	return true;
++}
++
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -5255,32 +5255,4 @@
+-	if (const auto secret = peer->asSecretChat()) {
+-		sendAction(message.action);
+-		if (message.action.clearDraft) {
+-			history->clearLocalDraft(MsgId(), PeerId());
+-		}
+-		auto left = TextWithEntities{
+-			message.textWithTags.text,
+-			TextUtilities::ConvertTextTagsToEntities(
+-				message.textWithTags.tags),
+-		};
+-		const auto prepareFlags = Ui::ItemTextOptions(
+-			history,
+-			_session->user()).flags;
+-		TextUtilities::PrepareForSending(left, prepareFlags);
+-
+-		auto replyTo
+-			= (message.action.replyTo.messageId.peer == peer->id)
+-			? message.action.replyTo.messageId.msg
+-			: MsgId();
+-		static constexpr auto kSecretLengthLimit = 4096;
+-		auto sending = tr::marked();
+-		while (TextUtilities::CutPart(
+-			sending,
+-			left,
+-			kSecretLengthLimit)) {
+-			TextUtilities::Trim(sending);
+-			if (!sending.empty()) {
+-				_session->secretChats().sendText(
+-					secret,
+-					sending,
+-					base::take(replyTo));
+-			}
++	if (peer->isSecretChat()) {
++		const auto sent = Api::SendSecretText(message);
++		if (finished) {
++			finished(sent);
+
+diff --git a/Telegram/SourceFiles/boxes/send_files_box.cpp b/Telegram/SourceFiles/boxes/send_files_box.cpp
+@@ -231,1 +231,2 @@
+-	field->setMaxLength(maxCaptionLength);
++	const auto length = int(currentCaption.text.size());
++	field->setMaxLength(std::max(maxCaptionLength, length));
+@@ -1400,1 +1401,2 @@
+-	return !hasPrice()
++	return !_toPeer->isSecretChat()
++		&& !hasPrice()
+@@ -1411,1 +1413,3 @@
+-	if (!way.sendImagesAsPhotos() || !_list.canAddCaption(true)) {
++	if (_toPeer->isSecretChat()
++		|| !way.sendImagesAsPhotos()
++		|| !_list.canAddCaption(true)) {
+@@ -2046,1 +2050,2 @@
+-		const auto canToggleSpoiler = !hasPrice()
++		const auto canToggleSpoiler = !_toPeer->isSecretChat()
++			&& !hasPrice()
+@@ -2450,2 +2455,4 @@
+-	_caption->setMaxLength(
+-		Data::PremiumLimits(&_show->session()).captionLengthCurrent());
++	const auto limit = Data::PremiumLimits(
++		&_show->session()).captionLengthCurrent();
++	const auto length = int(_prefilledCaptionText.text.size());
++	_caption->setMaxLength(std::max(limit, length));
+@@ -3186,0 +3194,1 @@
++		_confirmed = true;
+
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
+@@ -68,4 +67,0 @@
+-#include "base/unixtime.h"
+-#include "main/session/session_show.h"
+-#include "secret_chats/secret_chats_instance.h"
+-#include "wallet/wallet_key_protection.h"
+@@ -565,24 +561,3 @@
+-	const auto refreshLock = [=] {
+-		const auto remaining = session().settings().secretChatHintUntil()
+-			- base::unixtime::now();
+-		auto &local = session().local();
+-		_secretChatLockShown = remaining > 0
+-			&& !session().domainLocal().appLockEnabled()
+-			&& session().domainLocal().hasPasscode()
+-			&& local.selectedSecretChatsProtection()
+-				== Storage::details::SecretChatMasterMode::Passcode
+-			&& local.secretChatsProtection()
+-				== Storage::Account::SecretChatsProtection::Locked;
+-		const auto icon = _secretChatLockShown
+-			? &st::dialogsSecretLockIcon
+-			: nullptr;
+-		lockUnlock->setIconOverride(icon, icon);
+-		lockUnlock->setAccessibleName(_secretChatLockShown
+-			? tr::lng_secret_protection_unlock(tr::now)
+-			: tr::lng_shortcuts_lock(tr::now));
+-		if (_secretChatLockShown) {
+-			_secretChatLockTimer.callOnce(std::min<qint64>(
+-				remaining, 8 * 86400) * 1000);
+-		} else {
+-			_secretChatLockTimer.cancel();
+-		}
++	lockUnlock->setAccessibleName(tr::lng_shortcuts_lock(tr::now));
++	session().domainLocal().localPasscodeChanged(
++	) | rpl::on_next([=] {
+@@ -590,8 +565,1 @@
+-	};
+-	_secretChatLockTimer.setCallback(refreshLock);
+-	rpl::merge(
+-		session().domainLocal().localPasscodeChanged(),
+-		session().domainLocal().secretChatProtectionChanges(),
+-		session().secretChats().lockStateChanges()
+-	) | rpl::on_next(refreshLock, lifetime());
+-	refreshLock();
++	}, lifetime());
+@@ -599,27 +566,0 @@
+-		if (_secretChatLockShown) {
+-			const auto show = Main::MakeSessionShow(
+-				controller->uiShow(), &session());
+-			Wallet::RequestProfilePasscode(
+-				show,
+-				tr::lng_secret_protection_create(),
+-				crl::guard(this, [=](Wallet::SecureBytes bytes) {
+-					if (bytes.empty() || !show->valid()) {
+-						return;
+-					}
+-					const auto apply = [=](auto proof) {
+-						if (!proof || !show->valid()
+-								|| !_secretChatLockShown) {
+-							return;
+-						}
+-						auto &domain = session().domainLocal();
+-						if (!domain.chooseSecretChatProtection(
+-								&session().local(), true, *proof)) {
+-							show->showToast(tr::lng_secret_protection_failed(
+-								tr::now));
+-						}
+-					};
+-					Wallet::MintVerificationOnWorker(this, bytes, apply);
+-				}),
+-				true);
+-			return;
+-		}
+@@ -2099,2 +2040,1 @@
+-	const auto storyRight = (_secretChatLockShown
+-		|| session().domain().local().hasLocalPasscode())
++	const auto storyRight = session().domain().local().hasLocalPasscode()
+@@ -4774,2 +4714,1 @@
+-		|| (!_secretChatLockShown
+-			&& !session().domain().local().hasLocalPasscode())
++		|| !session().domain().local().hasLocalPasscode()
+
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.h b/Telegram/SourceFiles/dialogs/dialogs_widget.h
+@@ -343,2 +342,0 @@
+-	bool _secretChatLockShown = false;
+-	base::Timer _secretChatLockTimer;
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -569,1 +569,3 @@
+-				} else if (reply && (e->modifiers() & Qt::ControlModifier)) {
++				} else if (reply
++					&& (peerIsSecretChat(reply.messageId.peer)
++						|| (e->modifiers() & Qt::ControlModifier))) {
+@@ -1090,1 +1092,5 @@
+-	id.monoforumPeerId = 0;
++	if (peerIsSecretChat(id.messageId.peer)) {
++		id = { .messageId = id.messageId };
++	} else {
++		id.monoforumPeerId = 0;
++	}
+
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp
+@@ -140,1 +140,1 @@
+-	const bool _secret = false;
++	SecretChatData *const _secret;
+@@ -153,1 +153,1 @@
+-, _secret(history->peer->isSecretChat()) {
++, _secret(history->peer->asSecretChat()) {
+@@ -164,1 +164,3 @@
+-		if (_secret && item->history() != _history) {
++		if (_secret
++			&& (item->history() != _history
++				|| session().secretChats().replacingHistoryWindow(_secret))) {
+@@ -269,4 +271,2 @@
+-	const auto secret
+-		= _secret ? _history->peer->asSecretChat() : nullptr;
+-	const auto chat = secret
+-		? owner.session().secretChats().chatByRawId(secret->rawId())
++	const auto chat = _secret
++		? session().secretChats().chatByRawId(_secret->rawId())
+@@ -275,1 +275,1 @@
+-	if (_secret && chat) {
++	if (chat) {
+@@ -285,1 +285,4 @@
+-		if (_secret && chat) {
++		if (_secret) {
++			if (!chat) {
++				break;
++			}
+@@ -1250,0 +1254,6 @@
++		if (const auto secret = history->peer->asSecretChat()) {
++			const auto &chats = history->session().secretChats();
++			if (chats.replacingHistoryWindow(secret)) {
++				return false;
++			}
++		}
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_secret_section.cpp b/Telegram/SourceFiles/history/view/history_view_secret_section.cpp
+@@ -183,4 +183,1 @@
+-		auto to = request.to;
+-		to.quote = {};
+-		to.quoteOffset = 0;
+-		replyToMessage(to);
++		replyToMessage(std::move(request.to));
+@@ -403,8 +400,1 @@
+-	result.replyTo = replyTo();
+-	return result;
+-}
+-
+-FullReplyTo SecretWidget::replyTo() const {
+-	auto result = _composeControls->replyingToMessage();
+-	result.quote = {};
+-	result.quoteOffset = 0;
++	result.replyTo = _composeControls->replyingToMessage();
+@@ -441,2 +431,4 @@
+-	session().api().sendMessage(std::move(message));
+-
++	if (!Api::SendSecretText(message)) {
++		controller()->showToast(tr::lng_secret_message_not_saved(tr::now));
++		return;
++	}
+@@ -1327,1 +1319,1 @@
+-		.currentReplyTo = replyTo(),
++		.currentReplyTo = _composeControls->replyingToMessage(),
+
+diff --git a/Telegram/SourceFiles/iv/editor/iv_editor_session.cpp b/Telegram/SourceFiles/iv/editor/iv_editor_session.cpp
+@@ -1266,2 +1265,0 @@
+-			cancelRichDraftAutosave();
+-			dropDetachedReturnText();
+@@ -1278,0 +1277,3 @@
++				} else if (!Api::SendSecretText(message)) {
++					showToast(tr::lng_secret_message_not_saved(tr::now));
++					return false;
+@@ -1281,9 +1282,5 @@
+-			if (_peer->isSecretChat()) {
+-				_session->api().sendMessage(std::move(message));
+-			} else {
+-				const auto send = [&](const Api::SendAction &resolved) {
+-					auto message = Api::MessageToSend(resolved);
+-					message.textWithTags = {
+-						text.text,
+-						TextUtilities::ConvertEntitiesToTextTags(text.entities),
+-					};
++			cancelRichDraftAutosave();
++			dropDetachedReturnText();
++			if (!_peer->isSecretChat()) {
++					const auto send = [&](const Api::SendAction &resolved) {
++					message.action = resolved;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -34,0 +35,1 @@
++#include "secret_chats/secret_chats_send_retry.h"
+@@ -37,1 +37,0 @@
+-#include "secret_scheme.h"
+@@ -297,1 +296,0 @@
+-		state.myLayer = SecretApi::details::kCurrentLayer;
+@@ -448,1 +447,1 @@
+-void Instance::sendText(
++bool Instance::sendText(
+@@ -450,1 +449,1 @@
+-		const TextWithEntities &text,
++		TextWithEntities text,
+@@ -456,1 +455,1 @@
+-		return;
++		return false;
+@@ -458,1 +457,1 @@
+-	chat->sendText(text, replyTo);
++	return chat->sendText(std::move(text), replyTo);
+@@ -557,11 +556,19 @@
+-	const auto itemId = chat->sendFile(
+-		file->id,
+-		secret,
+-		*media,
+-		caption,
+-		preview,
+-		groupedId,
+-		replyTo,
+-		int32(file->to.options.ttlSeconds));
+-	if (!itemId) {
+-		return;
++	const auto fingerprint = FileFingerprint(secret);
++	const auto start = [=](not_null<Chat*> target) {
++		const auto itemId = target->sendFile(
++			file->id,
++			fingerprint,
++			*media,
++			caption,
++			preview,
++			groupedId,
++			replyTo,
++			int32(file->to.options.ttlSeconds));
++		if (!itemId) {
++			return false;
++		}
++		target->peer()->session().uploader().upload(*itemId, file);
++		return true;
++	};
++	if (!start(chat)) {
++		OfferFileSendRetry(chat, start);
+@@ -569,1 +575,0 @@
+-	_session->uploader().upload(*itemId, file);
+@@ -1093,1 +1098,0 @@
+-		state.myLayer = SecretApi::details::kCurrentLayer;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_send_retry.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_send_retry.cpp
+@@ -0,0 +1,41 @@
++#include "secret_chats/secret_chats_send_retry.h"
++
++#include "data/data_secret_chat.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_chat.h"
++#include "ui/boxes/confirm_box.h"
++#include "window/window_session_controller.h"
++
++namespace SecretChats {
++
++void OfferFileSendRetry(
++		not_null<Chat*> chat,
++		Fn<bool(not_null<Chat*>)> retry) {
++	const auto peer = chat->peer();
++	const auto controller = peer->session().tryResolveWindow(peer);
++	if (!controller) {
++		LOG(("SecretChats Error: no window for failed upload."));
++		return;
++	}
++	const auto weak = base::make_weak(chat);
++	const auto confirm = [=](Fn<void()> close) {
++		const auto target = weak.get();
++		if (!target
++			|| target->state().state != State::Ready
++			|| retry(target)) {
++			close();
++		} else {
++			controller->showToast(tr::lng_secret_message_not_saved(tr::now));
++		}
++	};
++	controller->show(
++		Ui::MakeConfirmBox({
++			.text = tr::lng_secret_message_not_saved(),
++			.confirmed = crl::guard(controller, confirm),
++			.confirmText = tr::lng_secret_send_retry(),
++			.title = peer->name(),
++		}));
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_send_retry.h b/Telegram/SourceFiles/secret_chats/secret_chats_send_retry.h
+@@ -0,0 +1,13 @@
++#pragma once
++
++#include "base/basic_types.h"
++
++namespace SecretChats {
++
++class Chat;
++
++void OfferFileSendRetry(
++	not_null<Chat*> chat,
++	Fn<bool(not_null<Chat*>)> retry);
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/settings/sections/settings_local_passcode.cpp b/Telegram/SourceFiles/settings/sections/settings_local_passcode.cpp
+@@ -1445,1 +1445,2 @@
+-		.shown = rpl::combine(state->walletDependent.value(),
++		.shown = rpl::combine(
++			state->walletDependent.value(),
+@@ -1447,1 +1448,1 @@
+-			rpl::mappers::_1 || rpl::mappers::_2),
++			rpl::mappers::_1 && !rpl::mappers::_2),
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.cpp b/Telegram/SourceFiles/settings/sections/settings_secret_chat_protection.cpp
+@@ -10,0 +11,1 @@
++#include "core/application.h"
+@@ -11,0 +13,1 @@
++#include "main/session/session_show.h"
+@@ -14,1 +15,0 @@
+-#include "main/session/session_show.h"
+@@ -20,1 +20,0 @@
+-#include "ui/vertical_list.h"
+@@ -23,0 +24,1 @@
++#include "ui/vertical_list.h"
+@@ -102,2 +103,10 @@
+-		if (!session->domain().local().chooseSecretChatProtection(
+-				&session->local(), code, proof)) {
++		auto &domain = session->domain().local();
++		const auto locked = domain.appLockEnabled();
++		const auto saved = domain.chooseSecretChatProtection(
++			&session->local(),
++			code,
++			proof);
++		if (!locked && domain.appLockEnabled()) {
++			Core::App().localPasscodeChanged();
++		}
++		if (!saved) {
+@@ -122,4 +131,1 @@
+-		return (code && status == Protection::Locked && selected ==
+-			Mode::Passcode)
+-			? tr::lng_secret_protection_unlock(tr::now)
+-			: tr::lng_settings_save(tr::now);
++		return tr::lng_settings_save(tr::now);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -764,0 +765,25 @@
++	if (hasPasscode() && !appLockEnabled()) {
++		info.stream.startTransaction();
++		for (auto i = 0; i != count; ++i) {
++			auto index = qint32();
++			info.stream >> index;
++			if (index < 0 || index >= Main::Domain::kPremiumMaxAccounts) {
++				continue;
++			}
++			const auto account = Main::Account(_owner, _dataName, index);
++			if (account.local().selectedSecretChatsProtection()
++					!= details::SecretChatMasterMode::Passcode) {
++				continue;
++			}
++			if (derived.empty()) {
++				withdraw();
++				return StartModernResult::IncorrectPasscode;
++			}
++			dropOpenWrap(*_keyData);
++			_keyDataDirty = true;
++			break;
++		}
++		info.stream.rollbackTransaction();
++		info.stream.resetStatus();
++	}
++
+@@ -1303,0 +1329,3 @@
++	if (!enabled && hasSecretChatPasscodeDependency()) {
++		return SetPasscodeResult::Failed;
++	}
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_key_protection.cpp b/Telegram/SourceFiles/wallet/wallet_key_protection.cpp
+@@ -416,4 +415,0 @@
+-// The passcode this box creates is created straight in the wallet-only role,
+-// through Storage::Domain::createPasscodeWithoutAppLock(): the app lock never
+-// turns on, and neither the auto-lock nor the system unlock setting is
+-// touched.
+@@ -423,0 +420,1 @@
++		bool lockApp,
+@@ -485,9 +481,0 @@
+-		// One derivation on the worker, the new passcode's key_data wrap, and
+-		// one logical write in the wallet-only role:
+-		// createPasscodeWithoutAppLock() keeps the verified open wrap, so the
+-		// launch lock never turns on and nothing is left half-created. That
+-		// entry checks again at the write itself that no passcode exists
+-		// yet: a passcode another window created while the derivation ran
+-		// is refused with NeedsVerification, and this box closes with nothing
+-		// created. That window's write has already set the chooser's
+-		// passcodeChanged latch, which turns the empty answer into a close.
+@@ -503,2 +491,3 @@
+-				const auto set = local.createPasscodeWithoutAppLock(
+-					std::move(derived));
++				const auto set = lockApp
++					? local.setPasscode(std::move(derived), {})
++					: local.createPasscodeWithoutAppLock(std::move(derived));
+@@ -1314,0 +1304,1 @@
++				false,
+@@ -1477,2 +1467,1 @@
+-	Fn<void(SecureBytes)> done,
+-	bool unlockSecretChats) {
++	Fn<void(SecureBytes)> done) {
+@@ -1483,1 +1471,0 @@
+-			.unlockSecretChats = unlockSecretChats,
+@@ -1492,0 +1481,1 @@
++			true,
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_key_protection.h b/Telegram/SourceFiles/wallet/wallet_key_protection.h
+@@ -185,2 +185,1 @@
+-	Fn<void(SecureBytes)> done,
+-	bool unlockSecretChats = false);
++	Fn<void(SecureBytes)> done);
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_unlock.cpp b/Telegram/SourceFiles/wallet/wallet_unlock.cpp
+@@ -683,3 +683,1 @@
+-			args.unlockSecretChats
+-				? tr::lng_secret_chats_unlock_title()
+-				: tr::lng_passcode_check_title(),
++			tr::lng_passcode_check_title(),
+@@ -863,3 +861,1 @@
+-	state->submit = box->addButton(args.unlockSecretChats
+-		? tr::lng_secret_protection_unlock()
+-		: tr::lng_passcode_submit(), submit);
++	state->submit = box->addButton(tr::lng_passcode_submit(), submit);
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_unlock.h b/Telegram/SourceFiles/wallet/wallet_unlock.h
+@@ -123,1 +122,0 @@
+-	bool unlockSecretChats = false;
+

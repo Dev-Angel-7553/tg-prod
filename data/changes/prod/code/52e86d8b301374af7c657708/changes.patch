@@ -1,0 +1,116 @@
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+@@ -1934,0 +1935,1 @@
++	entry.generation = ++_nextSecretChatCacheGeneration;
+@@ -2004,1 +2005,3 @@
+-void Session::removeSecretChatMediaCache(SecretChatId id) {
++void Session::removeSecretChatMediaCache(
++		SecretChatId id,
++		const QString &path) {
+@@ -2006,0 +2010,6 @@
++		const auto resolved = !path.isEmpty()
++			? path
++			: _session->local().secretChatMediaCachePath(id);
++		if (!resolved.isEmpty()) {
++			QDir(resolved).removeRecursively();
++		}
+@@ -2013,1 +2022,3 @@
+-	const auto path = entry.path;
++	const auto cachePath = entry.path;
++	const auto generation = entry.generation;
++	const auto weakSession = base::make_weak(_session);
+@@ -2015,3 +2026,12 @@
+-	database->waitForCleaner([database, path] {
+-		crl::on_main([database, path] {
+-			QDir(path).removeRecursively();
++	database->waitForCleaner(
++		[database, cachePath, weakSession, this, id, generation] {
++			crl::on_main(
++				weakSession,
++				[this, database, cachePath, id, generation] {
++					const auto current = _secretChatCaches.find(id);
++					if (current != _secretChatCaches.cend()
++						&& current->second.generation != generation) {
++						return;
++					}
++					QDir(cachePath).removeRecursively();
++				});
+@@ -2019,1 +2038,0 @@
+-	});
+
+diff --git a/Telegram/SourceFiles/data/data_session.h b/Telegram/SourceFiles/data/data_session.h
+@@ -284,1 +284,3 @@
+-	void removeSecretChatMediaCache(SecretChatId id);
++	void removeSecretChatMediaCache(
++		SecretChatId id,
++		const QString &path = {});
+@@ -1257,0 +1260,1 @@
++		uint64 generation = 0;
+@@ -1263,0 +1267,1 @@
++	uint64 _nextSecretChatCacheGeneration = 0;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -48,1 +47,0 @@
+-#include <QtCore/QDateTime>
+@@ -49,0 +49,1 @@
++#include <QtCore/QLockFile>
+@@ -59,1 +59,1 @@
+-const auto kProcessStart = QDateTime::currentDateTime();
++const auto kSendTempLockSuffix = u".lock"_q;
+@@ -61,1 +61,1 @@
+-void RemoveSendTempFile(const QString &path) {
++void RemoveSendTempFile(const QString &path, QLockFile *lock) {
+@@ -64,0 +65,3 @@
++	if (lock) {
++		lock->unlock();
++	}
+@@ -72,2 +75,9 @@
+-		if (info.lastModified() < kProcessStart) {
+-			QFile(info.filePath()).remove();
++		const auto path = info.filePath();
++		if (path.endsWith(kSendTempLockSuffix)) {
++			continue;
++		}
++		auto lock = QLockFile(path + kSendTempLockSuffix);
++		lock.setStaleLockTime(0);
++		if (lock.tryLock()) {
++			QFile(path).remove();
++			lock.unlock();
+@@ -86,0 +97,1 @@
++	std::unique_ptr<QLockFile> tempLock;
+@@ -133,1 +144,1 @@
+-		RemoveSendTempFile(send->tempPath);
++		RemoveSendTempFile(send->tempPath, send->tempLock.get());
+@@ -323,0 +335,2 @@
++	const auto mediaCachePath = _session->local().secretChatMediaCachePath(
++		id);
+@@ -347,1 +360,1 @@
+-	wipeChatMedia(id);
++	wipeChatMedia(id, mediaCachePath);
+@@ -488,1 +501,5 @@
+-	const auto secret = GenerateFileSecret(plain.size());
++	auto secret = GenerateFileSecret(plain.size());
++	const auto wipeSecret = gsl::finally([&] {
++		WipeAndClear(secret.key);
++		WipeAndClear(secret.iv);
++	});
+@@ -630,0 +648,4 @@
++		raw->tempLock = std::make_unique<QLockFile>(
++			raw->tempPath + kSendTempLockSuffix);
++		raw->tempLock->setStaleLockTime(0);
++		raw->tempLock->tryLock();
+@@ -677,1 +698,1 @@
+-	RemoveSendTempFile(send.tempPath);
++	RemoveSendTempFile(send.tempPath, send.tempLock.get());
+@@ -895,2 +916,4 @@
+-void Instance::wipeChatMedia(SecretChatId id) {
+-	_session->data().removeSecretChatMediaCache(id);
++void Instance::wipeChatMedia(
++		SecretChatId id,
++		const QString &mediaCachePath) {
++	_session->data().removeSecretChatMediaCache(id, mediaCachePath);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -213,1 +213,1 @@
+-	void wipeChatMedia(SecretChatId id);
++	void wipeChatMedia(SecretChatId id, const QString &mediaCachePath = {});
+

@@ -1,0 +1,2666 @@
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -1483,5 +1483,1 @@
+-		session->secretChats().post([=] {
+-			return session->secretChats().sendFile(
+-				peer->asSecretChat(),
+-				file);
+-		});
++		session->secretChats().postFile(peer->asSecretChat(), file);
+
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -550,0 +551,1 @@
++	_applyingSnapshot = false;
+@@ -553,3 +554,4 @@
+-	if (wasQts >= 0
+-		&& wasQts < d.vqts().v
+-		&& session().secretChats().updatesAllowed()) {
++	if (std::exchange(_updatesAfterSnapshot, false)
++		|| (wasQts >= 0
++			&& wasQts < d.vqts().v
++			&& session().secretChats().updatesAllowed())) {
+@@ -594,0 +597,1 @@
++	_applyingSnapshot = false;
+@@ -595,0 +599,3 @@
++	if (std::exchange(_updatesAfterSnapshot, false)) {
++		getDifference();
++	}
+@@ -606,1 +612,2 @@
+-		std::optional<int32> slicePts) {
++		std::optional<int32> slicePts,
++		uint64 recovery) {
+@@ -610,0 +618,1 @@
++		co_await chats.finishRecovery(recovery);
+@@ -614,0 +623,1 @@
++	_applyingSnapshot = false;
+@@ -627,0 +637,10 @@
++	return processDifference(
++		result,
++		base::unixtime::now(),
++		session().secretChats().recoveryRevision());
++}
++
++SecretChats::Task<> Updates::processDifference(
++		const MTPupdates_Difference &result,
++		TimeId observed,
++		uint64 recovery) {
+@@ -628,0 +648,1 @@
++		_applyingSnapshot = false;
+@@ -630,1 +650,1 @@
+-		return []() -> SecretChats::Task<> { co_return; }();
++		co_return;
+@@ -637,1 +657,3 @@
+-		return emptyDifference(d.vdate().v, d.vseq().v);
++		co_await session().secretChats().finishRecovery(recovery);
++		co_await emptyDifference(d.vdate().v, d.vseq().v);
++		co_return;
+@@ -641,1 +663,2 @@
+-			std::optional<int32> slicePts) {
++			std::optional<int32> slicePts) -> SecretChats::Task<> {
++		auto encrypted = QVector<MTPUpdate>();
+@@ -647,2 +670,6 @@
+-			d.vtopics());
+-		return finishDifference(
++			d.vtopics(),
++			encrypted);
++		for (const auto &update : encrypted) {
++			co_await session().secretChats().processUpdate(update, observed);
++		}
++		co_await finishDifference(
+@@ -652,1 +679,2 @@
+-			slicePts);
++			slicePts,
++			recovery);
+@@ -656,1 +684,4 @@
+-		return apply(d, d.vintermediate_state(), _ptsWaiter.current());
++		co_await apply(d, d.vintermediate_state(), _ptsWaiter.current());
++	} else {
++		const auto &d = result.c_updates_difference();
++		co_await apply(d, d.vstate(), std::nullopt);
+@@ -658,2 +688,0 @@
+-	const auto &d = result.c_updates_difference();
+-	return apply(d, d.vstate(), std::nullopt);
+@@ -752,1 +781,2 @@
+-		const MTPVector<MTPForumTopic> *topics) {
++		const MTPVector<MTPForumTopic> *topics,
++		QVector<MTPUpdate> &encrypted) {
+@@ -764,1 +794,6 @@
+-		if (entry.type() != mtpc_updateEncryption) {
++		if (entry.type() == mtpc_updateNewEncryptedMessage
++			|| entry.type() == mtpc_updateEncryptedChatTyping
++			|| entry.type() == mtpc_updateEncryptedMessagesRead) {
++			encrypted.push_back(entry);
++			return true;
++		} else if (entry.type() != mtpc_updateEncryption) {
+@@ -769,1 +804,2 @@
+-			return false;
++			encrypted.push_back(entry);
++			return true;
+@@ -864,0 +901,2 @@
++	_updatesAfterSnapshot = false;
++	const auto recovery = session().secretChats().recoveryRevision();
+@@ -888,4 +926,3 @@
+-		if (!session().secretChats().enqueue(
+-				[task = differenceDone(result)]() mutable {
+-					return std::move(task);
+-				},
++		const auto observed = base::unixtime::now();
++		if (!session().secretChats().postDifference(
++				[=] { return processDifference(result, observed, recovery); },
+@@ -893,0 +931,2 @@
++		} else {
++			_applyingSnapshot = true;
+@@ -1081,1 +1120,7 @@
+-		session().secretChats().post([=] { return stateDone(result); });
++		if (!session().secretChats().postDifference(
++				[=] { return stateDone(result); },
++				sizeof(result))) {
++			failDifferenceStartTimerFor(nullptr);
++		} else {
++			_applyingSnapshot = true;
++		}
+@@ -1143,0 +1189,1 @@
++		_updatesAfterSnapshot |= _applyingSnapshot;
+@@ -2548,25 +2594,1 @@
+-		const auto bytes = (update.type() == mtpc_updateNewEncryptedMessage)
+-			? update.c_updateNewEncryptedMessage().vmessage().match(
+-				[](const auto &data) { return data.vbytes().v.size(); })
+-			: 0;
+-		const auto observed = base::unixtime::now();
+-		session().secretChats().post(
+-			[=] {
+-			auto &chats = session().secretChats();
+-			switch (update.type()) {
+-			case mtpc_updateNewEncryptedMessage:
+-				return chats.handleUpdate(
+-					update.c_updateNewEncryptedMessage());
+-			case mtpc_updateEncryptedChatTyping:
+-				return chats.handleUpdate(
+-					update.c_updateEncryptedChatTyping());
+-			case mtpc_updateEncryption:
+-				return chats.handleUpdate(update.c_updateEncryption());
+-			case mtpc_updateEncryptedMessagesRead:
+-				return chats.handleUpdate(
+-					update.c_updateEncryptedMessagesRead(),
+-					observed);
+-			}
+-			Unexpected("Secret chat update type.");
+-		},
+-			bytes + 128);
++		session().secretChats().postUpdate(update);
+
+diff --git a/Telegram/SourceFiles/api/api_updates.h b/Telegram/SourceFiles/api/api_updates.h
+@@ -121,0 +122,4 @@
++	SecretChats::Task<> processDifference(
++		const MTPupdates_Difference &result,
++		TimeId observed,
++		uint64 recovery);
+@@ -126,1 +130,2 @@
+-		std::optional<int32> slicePts);
++		std::optional<int32> slicePts,
++		uint64 recovery);
+@@ -134,1 +139,2 @@
+-		const MTPVector<MTPForumTopic> *topics);
++		const MTPVector<MTPForumTopic> *topics,
++		QVector<MTPUpdate> &encrypted);
+@@ -201,0 +208,2 @@
++	bool _applyingSnapshot = false;
++	bool _updatesAfterSnapshot = false;
+
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+@@ -4886,7 +4886,1 @@
+-		_session->secretChats().post([
+-			session = _session,
+-			localId,
+-			info = std::move(info)
+-		] {
+-			return session->secretChats().sendUploadedFile(localId, info);
+-		});
++		_session->secretChats().uploadFinished(localId, &info);
+@@ -4910,7 +4904,1 @@
+-		_session->secretChats().post([
+-			session = _session,
+-			localId,
+-			info = std::move(info)
+-		] {
+-			return session->secretChats().sendUploadedFile(localId, info);
+-		});
++		_session->secretChats().uploadFinished(localId, &info);
+
+diff --git a/Telegram/SourceFiles/data/data_secret_chat_caches.cpp b/Telegram/SourceFiles/data/data_secret_chat_caches.cpp
+@@ -3,0 +4,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -9,1 +9,0 @@
+-#include <QtCore/QDir>
+@@ -11,2 +11,1 @@
+-#include <QtCore/QFileInfo>
+-#include <algorithm>
++#include <atomic>
+@@ -17,4 +16,7 @@
+-constexpr auto kMaxSecretMediaCacheSize = int64(256) * 1024 * 1024;
+-constexpr auto kMaxOpenSecretChatCaches = 16;
+-constexpr auto kMaxLiveSecretChatCaches = 24;
+-constexpr auto kSecretChatCacheIdleTimeout = 10 * crl::time(1000);
++using Database = Storage::Cache::Database;
++using Queue = Storage::SecretChatQueue;
++using Error = Storage::Cache::Error;
++
++constexpr auto kMaxCacheSize = int64(256) * 1024 * 1024;
++constexpr auto kMaxOpenCaches = 16;
++constexpr auto kIdleTimeout = 10 * crl::time(1000);
+@@ -23,0 +26,22 @@
++struct SecretChatCaches::Entry {
++	SecretChatId id;
++	QString path;
++	QByteArray key;
++	std::unique_ptr<Storage::MediaCache> cache;
++	std::unique_ptr<Database> database;
++	Database::Stats stats;
++	rpl::lifetime lifetime;
++	std::shared_ptr<std::atomic<uint64>> revision
++		= std::make_shared<std::atomic<uint64>>(0);
++	base::flat_set<uint8> tags;
++	crl::time used = 0;
++	bool present = false;
++	bool invalid = false;
++
++	~Entry() {
++		if (key.isDetached()) {
++			SecretChats::WipeAndClear(key);
++		}
++	}
++};
++
+@@ -26,1 +50,1 @@
+-, _closeTimer([=] { closeIdle(); }) {
++, _closeTimer([=] { scheduleMaintenance(); }) {
+@@ -31,13 +55,3 @@
+-Storage::Cache::Database *SecretChatCaches::cache(
+-		SecretChatId id,
+-		bool create) {
+-	const auto now = crl::now();
+-	const auto i = _entries.find(id);
+-	if (i != _entries.cend()
+-		&& i->second.database
+-		&& !i->second.closing) {
+-		i->second.lastUsed = now;
+-		std::erase(_open, id);
+-		_open.push_back(id);
+-		scheduleClose();
+-		return i->second.database.get();
++void SecretChatCaches::bind() {
++	if (std::exchange(_bound, true)) {
++		return;
+@@ -45,9 +59,13 @@
+-	auto &local = _session->local();
+-	if (!create) {
+-		const auto existingPath = (i != _entries.cend()
+-			&& !i->second.path.isEmpty())
+-			? i->second.path
+-			: local.secretChatMediaCachePath(id);
+-		if (existingPath.isEmpty() || !QDir(existingPath).exists()) {
+-			return nullptr;
+-		}
++	_session->local().setSecretChatMediaDrain(
++		[self = shared_from_this()](FnMut<void()> done) {
++			self->finish(std::move(done));
++		});
++}
++
++void SecretChatCaches::finish(FnMut<void()> done) {
++	scheduleMaintenance();
++	_closing = true;
++	_closeTimer.cancel();
++	_drained = std::move(done);
++	for (const auto &[id, slot] : _entries) {
++		++*slot->revision;
+@@ -55,2 +73,9 @@
+-	auto key = local.secretChatMediaCacheKey(id);
+-	if (key.empty()) {
++	_queue.finish([self = shared_from_this()] {
++		auto drained = std::move(self->_drained);
++		self->_entries.clear();
++		drained();
++	});
++}
++
++Storage::MediaCache *SecretChatCaches::cache(SecretChatId id, bool create) {
++	if (_closing || !_sweep.isEmpty()) {
+@@ -58,0 +84,1 @@
++	auto &local = _session->local();
+@@ -63,16 +89,4 @@
+-	auto opening = QString();
+-	if (QDir(path).exists()) {
+-		opening = QDir(path).filePath(u"opening"_q);
+-		auto marker = QFile(opening);
+-		if (!marker.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+-			const auto info = QFileInfo(opening);
+-			if (!info.isFile()
+-				|| info.isSymLink()
+-				|| QFileInfo(QDir(path).absolutePath()).isSymLink()
+-				|| !QDir(path).removeRecursively()) {
+-				return nullptr;
+-			}
+-			if (!create) {
+-				return nullptr;
+-			}
+-			opening = QString();
++	if (const auto i = _entries.find(id); i != _entries.end()) {
++		const auto &slot = i->second;
++		if (slot->path == path) {
++			return (create || slot->present) ? slot->cache.get() : nullptr;
+@@ -79,0 +94,1 @@
++		remove(id, slot->path);
+@@ -81,37 +96,21 @@
+-	evict(i != _entries.cend() && i->second.database);
+-	auto &entry = _entries[id];
+-	entry.path = path;
+-	entry.generation = ++_nextGeneration;
+-	entry.lastUsed = now;
+-	std::erase(_closing, id);
+-	entry.closing.reset();
+-	_open.push_back(id);
+-	if (!entry.database) {
+-		auto settings = Storage::Cache::Database::Settings();
+-		settings.clearOnWrongKey = true;
+-		settings.maxDataSize = Storage::kMaxFileInMemory;
+-		settings.totalSizeLimit = kMaxSecretMediaCacheSize;
+-		entry.database = std::make_shared<Storage::Cache::Database>(
+-			path,
+-			settings);
+-		const auto chatId = id;
+-		entry.database->statsOnMain(
+-		) | rpl::on_next([=](Storage::Cache::details::Stats &&stats) {
+-			updateStats(chatId, std::move(stats));
+-		}, entry.lifetime);
+-	}
+-	const auto database = entry.database;
+-	const auto generation = entry.generation;
+-	const auto weakSession = base::make_weak(_session);
+-	database->open(std::move(key), [=](Storage::Cache::Error error) {
+-		if (!opening.isEmpty()) {
+-			QFile::remove(opening);
+-		}
+-		if (error.type == Storage::Cache::Error::Type::None) {
+-			return;
+-		}
+-		crl::on_main(weakSession, [this, database, id, generation] {
+-			const auto current = _entries.find(id);
+-			if (current == _entries.cend()
+-				|| current->second.generation != generation) {
+-				return;
++	const auto present = local.secretChatMediaCachePresent(id)
++		&& !_removed.contains(path);
++	if (!create && !present) {
++		return nullptr;
++	}
++	auto key = local.secretChatMediaCacheKey(id);
++	if (key.isEmpty()) {
++		return nullptr;
++	}
++	bind();
++	auto slot = std::make_shared<Entry>();
++	slot->id = id;
++	slot->path = path;
++	slot->key = std::move(key);
++	slot->present = present;
++	slot->cache = std::make_unique<Storage::MediaCache>(
++		[this, weak = std::weak_ptr<Entry>(slot)](Request request) {
++			if (auto strong = weak.lock()) {
++				submit(strong, std::move(request));
++			} else {
++				request.run(nullptr);
+@@ -119,5 +117,0 @@
+-			std::erase(_open, id);
+-			current->second.database.reset();
+-			current->second.lifetime.destroy();
+-			recomputeStats();
+-			scheduleClose();
+@@ -125,3 +119,2 @@
+-	});
+-	scheduleClose();
+-	return entry.database.get();
++	_entries.emplace(id, slot);
++	return slot->cache.get();
+@@ -130,3 +123,3 @@
+-void SecretChatCaches::close(SecretChatId id) {
+-	const auto i = _entries.find(id);
+-	if (i == _entries.cend() || i->second.closing || !i->second.database) {
++void SecretChatCaches::submit(const Slot &slot, Request request) {
++	if (_closing || slot->invalid) {
++		request.run(nullptr);
+@@ -135,21 +128,16 @@
+-	std::erase(_open, id);
+-	_closing.push_back(id);
+-	const auto signal = _signal;
+-	const auto closing = std::make_shared<Closing>();
+-	i->second.closing = closing;
+-	const auto generation = ++_nextGeneration;
+-	i->second.generation = generation;
+-	const auto database = i->second.database;
+-	const auto weakSession = base::make_weak(_session);
+-	database->close([=] {
+-		{
+-			const auto lock = std::lock_guard(signal->mutex);
+-			closing->finished = true;
+-		}
+-		signal->changed.notify_one();
+-		crl::on_main(weakSession, [this, database, id, generation] {
+-			const auto current = _entries.find(id);
+-			if (current == _entries.cend()
+-				|| !current->second.closing
+-				|| current->second.generation != generation) {
+-				return;
++	using Type = Request::Type;
++	const auto remove = (request.type == Type::Remove);
++	const auto write = request.type == Type::Put
++		|| request.type == Type::PutIfEmpty;
++	const auto bytes = size_t(request.value.bytes.size());
++	if (remove) {
++		++*slot->revision;
++	} else if (request.read) {
++		const auto revision = slot->revision;
++		request.read = [
++			revision,
++			expected = revision->load(),
++			read = std::move(request.read)
++		](QByteArray &&value) mutable {
++			if (expected != revision->load()) {
++				SecretChats::WipeAndClear(value);
+@@ -157,6 +145,13 @@
+-			std::erase(_closing, id);
+-			current->second.closing.reset();
+-			current->second.database.reset();
+-			current->second.lifetime.destroy();
+-		});
+-	});
++			read(std::move(value));
++		};
++	}
++	const auto op = std::make_shared<Request>(std::move(request));
++	const auto kind = remove ? Queue::Kind::Control : Queue::Kind::Regular;
++	if (!_queue.post([=] { return execute(slot, *op); }, bytes, kind)) {
++		if (remove) {
++			invalidate(slot);
++		}
++		op->run(nullptr);
++	} else if (write) {
++		slot->present = true;
++	}
+@@ -165,3 +160,12 @@
+-void SecretChatCaches::evict(bool reusing) {
+-	if (_open.size() >= kMaxOpenSecretChatCaches) {
+-		close(_open.front());
++auto SecretChatCaches::execute(const Slot &slot, Request &request) -> Task {
++	using Type = Request::Type;
++	const auto create = request.type == Type::Put
++		|| request.type == Type::PutIfEmpty;
++	if (slot->invalid
++		|| (_closing && request.type == Type::Get)
++		|| !co_await open(slot, create)) {
++		if (!slot->invalid && request.type == Type::Remove) {
++			invalidate(slot);
++		}
++		request.run(nullptr);
++		co_return;
+@@ -169,3 +173,5 @@
+-	if (reusing
+-		|| _open.size() + _closing.size() < kMaxLiveSecretChatCaches) {
+-		return;
++	auto failed = std::make_shared<bool>(false);
++	if (request.type == Type::Remove) {
++		request.done = [=](Error error) {
++			*failed = (error.type != Error::Type::None);
++		};
+@@ -173,12 +179,5 @@
+-	auto victim = _closing.end();
+-	{
+-		auto lock = std::unique_lock(_signal->mutex);
+-		_signal->changed.wait(lock, [&] {
+-			victim = std::find_if(
+-				_closing.begin(),
+-				_closing.end(),
+-				[&](SecretChatId id) {
+-					return _entries[id].closing->finished;
+-				});
+-			return victim != _closing.end();
+-		});
++	co_await _queue.wait([&](FnMut<void()> done) {
++		request.run(slot->database.get(), std::move(done));
++	});
++	if (*failed) {
++		invalidate(slot);
+@@ -186,5 +184,0 @@
+-	auto &entry = _entries[*victim];
+-	_closing.erase(victim);
+-	entry.closing.reset();
+-	entry.lifetime.destroy();
+-	entry.database.reset();
+@@ -193,6 +187,20 @@
+-void SecretChatCaches::closeIdle() {
+-	const auto now = crl::now();
+-	while (!_open.empty()) {
+-		const auto id = _open.front();
+-		if (now - _entries[id].lastUsed < kSecretChatCacheIdleTimeout) {
+-			break;
++SecretChats::Task<bool> SecretChatCaches::open(
++		const Slot &slot,
++		bool create) {
++	if (slot->database) {
++		std::erase(_open, slot);
++	} else {
++		if (_open.size() == kMaxOpenCaches) {
++			co_await close(_open.front());
++		}
++		if (slot->invalid) {
++			co_return false;
++		}
++		const auto ready = co_await _queue.call(
++			_files,
++			&Files::prepare,
++			slot->path,
++			create);
++		if (ready == Files::Result::Failed || slot->invalid) {
++			slot->present = false;
++			co_return false;
+@@ -200,1 +208,42 @@
+-		close(id);
++		auto settings = Database::Settings();
++		settings.clearOnWrongKey = true;
++		settings.maxDataSize = Storage::kMaxFileInMemory;
++		settings.totalSizeLimit = kMaxCacheSize;
++		slot->database = std::make_unique<Database>(slot->path, settings);
++		const auto weak = std::weak_ptr<Entry>(slot);
++		slot->database->statsOnMain(
++		) | rpl::on_next([=](Database::Stats &&stats) {
++			if (const auto live = weak.lock(); live && !live->invalid) {
++				live->stats = std::move(stats);
++				recomputeStats();
++			}
++		}, slot->lifetime);
++		const auto opened = std::make_shared<bool>(false);
++		const auto marker = (ready == Files::Result::Marked)
++			? slot->path + u"opening"_q
++			: QString();
++		co_await _queue.wait([&](FnMut<void()> done) {
++			auto key = Storage::EncryptionKey(
++				bytes::make_vector(bytes::make_span(slot->key)));
++			slot->database->open(
++				std::move(key),
++				[
++				opened,
++				marker,
++				done = std::move(done)
++			](Error error) mutable {
++				*opened = (error.type == Error::Type::None);
++				if (!marker.isEmpty()) {
++					QFile::remove(marker);
++				}
++				done();
++			});
++		});
++		if (!*opened) {
++			slot->lifetime.destroy();
++			slot->database.reset();
++			slot->present = false;
++			co_return false;
++		}
++		slot->present = true;
++		_removed.remove(slot->path);
+@@ -201,0 +251,2 @@
++	slot->used = crl::now();
++	_open.push_back(slot);
+@@ -202,0 +254,14 @@
++	co_return !slot->invalid;
++}
++
++auto SecretChatCaches::close(Slot slot) -> Task {
++	if (!slot->database) {
++		co_return;
++	}
++	std::erase(_open, slot);
++	slot->lifetime.destroy();
++	slot->database->close();
++	co_await _queue.wait([&](FnMut<void()> done) {
++		slot->database->waitForCleaner(std::move(done));
++	});
++	slot->database.reset();
+@@ -206,1 +271,1 @@
+-	if (_open.empty()) {
++	if (_open.empty() || _closing) {
+@@ -210,1 +275,1 @@
+-	const auto oldest = _entries[_open.front()].lastUsed;
++	const auto oldest = _open.front()->used;
+@@ -212,3 +277,1 @@
+-	const auto delay = (elapsed >= kSecretChatCacheIdleTimeout)
+-		? crl::time(1)
+-		: (kSecretChatCacheIdleTimeout - elapsed);
++	const auto delay = std::max(crl::time(1), kIdleTimeout - elapsed);
+@@ -220,5 +283,2 @@
+-void SecretChatCaches::updateStats(
+-		SecretChatId id,
+-		Storage::Cache::details::Stats &&stats) {
+-	const auto i = _entries.find(id);
+-	if (i == _entries.cend()) {
++void SecretChatCaches::invalidate(const Slot &slot) {
++	if (std::exchange(slot->invalid, true)) {
+@@ -227,15 +287,5 @@
+-	i->second.stats = std::move(stats);
+-	recomputeStats();
+-}
+-
+-void SecretChatCaches::recomputeStats() {
+-	auto total = Storage::Cache::details::Stats();
+-	for (const auto &[id, entry] : _entries) {
+-		total.full.count += entry.stats.full.count;
+-		total.full.totalSize += entry.stats.full.totalSize;
+-		total.clearing = total.clearing || entry.stats.clearing;
+-		for (const auto &[tag, summary] : entry.stats.tagged) {
+-			auto &to = total.tagged[tag];
+-			to.count += summary.count;
+-			to.totalSize += summary.totalSize;
+-		}
++	++*slot->revision;
++	if (slot->key.isDetached()) {
++		SecretChats::WipeAndClear(slot->key);
++	} else {
++		slot->key.clear();
+@@ -243,6 +293,3 @@
+-	_stats = std::move(total);
+-}
+-
+-auto SecretChatCaches::statsOnMain() const
+--> rpl::producer<Storage::Cache::details::Stats> {
+-	return _stats.value();
++	_removing.emplace(slot->path, slot);
++	_entries.remove(slot->id);
++	scheduleMaintenance();
+@@ -252,9 +299,7 @@
+-	const auto i = _entries.find(id);
+-	if (i == _entries.cend() || !i->second.database) {
+-		const auto resolved = !path.isEmpty()
+-			? path
+-			: (i != _entries.cend() && !i->second.path.isEmpty())
+-			? i->second.path
+-			: _session->local().secretChatMediaCachePath(id);
+-		if (i != _entries.cend()) {
+-			_entries.erase(i);
++	if (_closing) {
++		return;
++	}
++	if (const auto i = _entries.find(id); i != _entries.end()) {
++		const auto slot = i->second;
++		if (path.isEmpty() || slot->path == path) {
++			invalidate(slot);
+@@ -261,0 +307,1 @@
++			return;
+@@ -263,3 +309,13 @@
+-		if (!resolved.isEmpty() && !_removing.contains(resolved)) {
+-			QDir(resolved).removeRecursively();
+-		}
++	}
++	const auto resolved = !path.isEmpty()
++		? path
++		: _session->local().secretChatMediaCachePath(id);
++	if (!resolved.isEmpty() && !_removing.contains(resolved)) {
++		bind();
++		_removing.emplace(resolved, Slot());
++		scheduleMaintenance();
++	}
++}
++
++void SecretChatCaches::clear() {
++	if (_closing || !_sweep.isEmpty()) {
+@@ -268,5 +324,6 @@
+-	std::erase(_open, id);
+-	std::erase(_closing, id);
+-	auto entry = base::take(i->second);
+-	_removing.insert(entry.path);
+-	_entries.erase(i);
++	bind();
++	_sweep = _session->local().basePath();
++	while (!_entries.empty()) {
++		const auto slot = _entries.begin()->second;
++		invalidate(slot);
++	}
+@@ -274,11 +331,1 @@
+-	scheduleClose();
+-	const auto database = entry.database;
+-	const auto cachePath = entry.path;
+-	const auto weakSession = base::make_weak(_session);
+-	database->close();
+-	database->waitForCleaner([this, database, cachePath, weakSession] {
+-		crl::on_main(weakSession, [this, database, cachePath] {
+-			QDir(cachePath).removeRecursively();
+-			_removing.erase(cachePath);
+-		});
+-	});
++	scheduleMaintenance();
+@@ -287,30 +334,6 @@
+-void SecretChatCaches::clear() {
+-	auto &local = _session->local();
+-	for (const auto id : local.secretChatsIds()) {
+-		const auto i = _entries.find(id);
+-		if (i != _entries.cend()
+-			&& i->second.database
+-			&& !i->second.closing) {
+-			const auto database = i->second.database;
+-			const auto cachePath = i->second.path;
+-			const auto generation = i->second.generation;
+-			const auto weakSession = base::make_weak(_session);
+-			database->clear([this, weakSession, id, generation, cachePath](
+-					Storage::Cache::Error error) {
+-				if (error.type == Storage::Cache::Error::Type::None) {
+-					return;
+-				}
+-				crl::on_main(weakSession, [this, id, generation, cachePath] {
+-					LOG(("App Error: secret chat media cache clear failed."));
+-					const auto current = _entries.find(id);
+-					if (current != _entries.cend()
+-						&& current->second.generation != generation) {
+-						return;
+-					}
+-					remove(id, cachePath);
+-				});
+-			});
+-			continue;
+-		}
+-		if (i != _entries.cend() && i->second.database) {
+-			remove(id, i->second.path);
++void SecretChatCaches::clear(uint8 tag) {
++	if (_closing || !_sweep.isEmpty()) {
++		return;
++	}
++	for (const auto id : _session->local().secretChatsIds()) {
++		if (!cache(id, false)) {
+@@ -319,8 +342,4 @@
+-		if (i != _entries.cend()) {
+-			i->second.stats = {};
+-		}
+-		const auto path = local.secretChatMediaCachePath(id);
+-		if (!path.isEmpty()
+-			&& !_removing.contains(path)
+-			&& QDir(path).exists()) {
+-			QDir(path).removeRecursively();
++		const auto &slot = _entries[id];
++		++*slot->revision;
++		if (slot->tags.empty()) {
++			_tagged.push_back(slot);
+@@ -327,0 +347,1 @@
++		slot->tags.emplace(tag);
+@@ -329,7 +349,2 @@
+-	recomputeStats();
+-	auto except = std::vector<QString>(_removing.begin(), _removing.end());
+-	except.reserve(except.size() + _open.size() + _closing.size());
+-	for (const auto &[id, entry] : _entries) {
+-		if (entry.database) {
+-			except.push_back(entry.path);
+-		}
++	if (!_tagged.empty()) {
++		scheduleMaintenance();
+@@ -337,1 +351,0 @@
+-	local.removeSecretChatMediaCacheDirsExcept(except);
+@@ -340,13 +354,20 @@
+-void SecretChatCaches::clear(uint8 tag) {
+-	auto clearByTag = [this, tag](
+-			SecretChatId id,
+-			Storage::Cache::Database *database) {
+-		const auto i = _entries.find(id);
+-		if (i == _entries.cend()) {
+-			database->clearByTag(tag);
+-			return;
+-		}
+-		const auto cachePath = i->second.path;
+-		const auto generation = i->second.generation;
+-		const auto weakSession = base::make_weak(_session);
+-		database->clearByTag(
++void SecretChatCaches::scheduleMaintenance() {
++	if (!_maintenance && !_closing) {
++		_maintenance = _queue.post(
++			[=] { return maintain(); },
++			0,
++			Queue::Kind::Recovery);
++		Assert(_maintenance);
++	}
++}
++
++auto SecretChatCaches::clearTag(const Slot &slot, uint8 tag) -> Task {
++	if (slot->invalid) {
++		co_return;
++	} else if (!co_await open(slot, false)) {
++		invalidate(slot);
++		co_return;
++	}
++	const auto success = std::make_shared<bool>(false);
++	co_await _queue.wait([&](FnMut<void()> done) {
++		slot->database->clearByTag(
+@@ -354,14 +375,6 @@
+-			[this, weakSession, id, generation, cachePath](
+-				Storage::Cache::Error error) {
+-			if (error.type == Storage::Cache::Error::Type::None) {
+-				return;
+-			}
+-			crl::on_main(weakSession, [this, id, generation, cachePath] {
+-				LOG(("App Error: secret chat media cache clear failed."));
+-				const auto current = _entries.find(id);
+-				if (current != _entries.cend()
+-					&& current->second.generation != generation) {
+-					return;
+-				}
+-				remove(id, cachePath);
+-			});
++			[
++			success,
++			done = std::move(done)
++		](Error error) mutable {
++			*success = error.type == Error::Type::None;
++			done();
+@@ -369,8 +382,10 @@
+-	};
+-	for (const auto id : _session->local().secretChatsIds()) {
+-		const auto i = _entries.find(id);
+-		if (i != _entries.cend()
+-			&& i->second.database
+-			&& !i->second.closing) {
+-			clearByTag(id, i->second.database.get());
+-			continue;
++	});
++	if (!*success) {
++		invalidate(slot);
++	}
++}
++
++auto SecretChatCaches::maintain() -> Task {
++	while (true) {
++		if (_closing && _queue.size() > 1) {
++			co_await _queue.yield();
+@@ -378,5 +393,26 @@
+-		const auto path = _session->local().secretChatMediaCachePath(id);
+-		if (path.isEmpty()
+-			|| _removing.contains(path)
+-			|| !QDir(path).exists()) {
+-			continue;
++		if (!_removing.empty()) {
++			const auto [path, slot] = *_removing.begin();
++			if (slot) {
++				co_await close(slot);
++			}
++			if (_sweep.isEmpty()
++				&& !co_await _queue.call(_files, &Files::remove, path)) {
++				LOG(("SecretChats Error: removing a media cache failed."));
++			}
++			_removed.emplace(path);
++			_removing.remove(path);
++		} else if (!_sweep.isEmpty()) {
++			co_await _queue.call(_files, &Files::sweep, _sweep);
++			_sweep.clear();
++		} else if (!_tagged.empty()) {
++			const auto slot = _tagged.front();
++			_tagged.pop_front();
++			for (const auto tag : base::take(slot->tags)) {
++				co_await clearTag(slot, tag);
++			}
++		} else if (!_open.empty()
++			&& (_closing
++				|| crl::now() - _open.front()->used >= kIdleTimeout)) {
++			co_await close(_open.front());
++		} else {
++			break;
+@@ -384,4 +420,15 @@
+-		if (_session->local().secretChatMediaCacheKey(id).empty()) {
+-			QDir(path).removeRecursively();
+-		} else if (const auto database = cache(id, false)) {
+-			clearByTag(id, database);
++	}
++	_maintenance = false;
++	scheduleClose();
++}
++
++void SecretChatCaches::recomputeStats() {
++	auto total = Database::Stats();
++	for (const auto &[id, slot] : _entries) {
++		total.full.count += slot->stats.full.count;
++		total.full.totalSize += slot->stats.full.totalSize;
++		total.clearing = total.clearing || slot->stats.clearing;
++		for (const auto &[tag, summary] : slot->stats.tagged) {
++			auto &to = total.tagged[tag];
++			to.count += summary.count;
++			to.totalSize += summary.totalSize;
+@@ -389,0 +437,6 @@
++	_stats = std::move(total);
++}
++
++auto SecretChatCaches::statsOnMain() const
++-> rpl::producer<Storage::Cache::details::Stats> {
++	return _stats.value();
+
+diff --git a/Telegram/SourceFiles/data/data_secret_chat_caches.h b/Telegram/SourceFiles/data/data_secret_chat_caches.h
+@@ -3,0 +4,1 @@
++#include "base/flat_set.h"
+@@ -5,1 +6,3 @@
+-#include "storage/cache/storage_cache_types.h"
++#include "storage/storage_media_cache.h"
++#include "storage/storage_secret_chat_cache_files.h"
++#include "storage/storage_secret_chat_queue.h"
+@@ -7,1 +9,0 @@
+-#include <condition_variable>
+@@ -9,2 +10,0 @@
+-#include <mutex>
+-#include <set>
+@@ -16,4 +15,0 @@
+-namespace Storage::Cache {
+-class Database;
+-} // namespace Storage::Cache
+-
+@@ -22,1 +18,2 @@
+-class SecretChatCaches final {
++class SecretChatCaches final
++	: public std::enable_shared_from_this<SecretChatCaches> {
+@@ -27,1 +24,1 @@
+-	[[nodiscard]] Storage::Cache::Database *cache(
++	[[nodiscard]] Storage::MediaCache *cache(
+@@ -37,8 +34,5 @@
+-	struct CloseSignal {
+-		std::mutex mutex;
+-		std::condition_variable changed;
+-	};
+-
+-	struct Closing {
+-		bool finished = false;
+-	};
++	struct Entry;
++	using Slot = std::shared_ptr<Entry>;
++	using Request = Storage::MediaCache::Request;
++	using Files = Storage::SecretChatCacheFiles;
++	using Task = SecretChats::Task<>;
+@@ -46,13 +40,14 @@
+-	struct Entry {
+-		QString path;
+-		std::shared_ptr<Storage::Cache::Database> database;
+-		Storage::Cache::details::Stats stats;
+-		rpl::lifetime lifetime;
+-		uint64 generation = 0;
+-		crl::time lastUsed = 0;
+-		std::shared_ptr<Closing> closing;
+-	};
+-
+-	void close(SecretChatId id);
+-	void evict(bool reusing);
+-	void closeIdle();
++	void bind();
++	void finish(FnMut<void()> done);
++	void submit(const Slot &slot, Request request);
++	[[nodiscard]] Task execute(
++		const Slot &slot,
++		Request &request);
++	[[nodiscard]] SecretChats::Task<bool> open(
++		const Slot &slot,
++		bool create);
++	[[nodiscard]] Task close(Slot slot);
++	[[nodiscard]] Task maintain();
++	[[nodiscard]] Task clearTag(const Slot &slot, uint8 tag);
++	void invalidate(const Slot &slot);
++	void scheduleMaintenance();
+@@ -60,3 +54,0 @@
+-	void updateStats(
+-		SecretChatId id,
+-		Storage::Cache::details::Stats &&stats);
+@@ -66,7 +58,10 @@
+-	base::flat_map<SecretChatId, Entry> _entries;
+-	const std::shared_ptr<CloseSignal> _signal
+-		= std::make_shared<CloseSignal>();
+-	std::deque<SecretChatId> _open;
+-	std::deque<SecretChatId> _closing;
+-	std::set<QString> _removing;
+-	uint64 _nextGeneration = 0;
++	base::flat_map<SecretChatId, Slot> _entries;
++	std::deque<Slot> _open;
++	base::flat_map<QString, Slot> _removing;
++	base::flat_set<QString> _removed;
++	std::deque<Slot> _tagged;
++	QString _sweep;
++	bool _maintenance = false;
++	bool _bound = false;
++	bool _closing = false;
++	FnMut<void()> _drained;
+@@ -74,0 +70,2 @@
++	crl::object_on_queue<Files> _files;
++	Storage::SecretChatQueue _queue;
+
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+@@ -381,1 +381,2 @@
+-, _secretChatCaches(std::make_unique<SecretChatCaches>(session))
++, _mediaCache(&cache())
++, _secretChatCaches(std::make_shared<SecretChatCaches>(session))
+@@ -1918,1 +1919,5 @@
+-Storage::Cache::Database *Session::secretChatCache(
++Storage::MediaCache &Session::mediaCache() {
++	return _mediaCache;
++}
++
++Storage::MediaCache *Session::secretChatCache(
+@@ -1929,1 +1934,1 @@
+-Storage::Cache::Database *Session::secretChatCacheForFile(
++Storage::MediaCache *Session::secretChatCacheForFile(
+@@ -1936,1 +1941,1 @@
+-Storage::Cache::Database *Session::cacheFor(
++Storage::MediaCache *Session::cacheFor(
+@@ -1944,1 +1949,1 @@
+-		: &cache();
++		: &mediaCache();
+@@ -1947,1 +1952,1 @@
+-Storage::Cache::Database *Session::cacheFor(
++Storage::MediaCache *Session::cacheFor(
+@@ -1951,1 +1956,1 @@
+-		return &cache();
++		return &mediaCache();
+
+diff --git a/Telegram/SourceFiles/data/data_session.h b/Telegram/SourceFiles/data/data_session.h
+@@ -17,0 +18,1 @@
++#include "storage/storage_media_cache.h"
+@@ -277,1 +278,2 @@
+-	[[nodiscard]] Storage::Cache::Database *secretChatCache(
++	[[nodiscard]] Storage::MediaCache &mediaCache();
++	[[nodiscard]] Storage::MediaCache *secretChatCache(
+@@ -280,1 +282,1 @@
+-	[[nodiscard]] Storage::Cache::Database *secretChatCacheForFile(
++	[[nodiscard]] Storage::MediaCache *secretChatCacheForFile(
+@@ -283,1 +285,1 @@
+-	[[nodiscard]] Storage::Cache::Database *cacheFor(
++	[[nodiscard]] Storage::MediaCache *cacheFor(
+@@ -286,1 +288,1 @@
+-	[[nodiscard]] Storage::Cache::Database *cacheFor(
++	[[nodiscard]] Storage::MediaCache *cacheFor(
+@@ -1265,1 +1267,2 @@
+-	std::unique_ptr<SecretChatCaches> _secretChatCaches;
++	Storage::MediaCache _mediaCache;
++	std::shared_ptr<SecretChatCaches> _secretChatCaches;
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_secret_section.cpp b/Telegram/SourceFiles/history/view/history_view_secret_section.cpp
+@@ -40,0 +41,1 @@
++#include "secret_chats/secret_chats_chat.h"
+@@ -774,1 +775,9 @@
+-	auto materialize = [=](MsgId msgId, Fn<void()> done) {
++	auto materialize = [=](
++			MsgId msgId,
++			Fn<bool()> requested,
++			Fn<void()> done) {
++		const auto chat = session().secretChats().chatByRawId(
++			secret->rawId());
++		if (!chat) {
++			return;
++		}
+@@ -776,11 +785,20 @@
+-		session().secretChats().post([=]() -> SecretChats::Task<> {
+-			if (weak) {
+-				co_await secret->session().secretChats().materializeAround(
+-					secret,
+-					msgId,
+-					30,
+-					30,
+-					[=] { return bool(weak); });
+-				if (weak) {
+-					done();
+-				}
++		const auto valid = [=, visible = chat->viewGuard()] {
++			return weak
++				&& requested()
++				&& visible()
++				&& controller()->activeChatCurrent().history() == _history;
++		};
++		chat->post([=]() -> SecretChats::Task<> {
++			if (!valid()) {
++				co_return;
++			}
++			const auto slice = co_await chat->materializeAround(
++				msgId,
++				30,
++				30,
++				valid);
++			const auto id = FullMsgId(secret->id, msgId);
++			if (valid()
++				&& chat->recordAccessible(msgId)
++				&& ranges::contains(slice.ids, id)) {
++				done();
+@@ -978,1 +996,7 @@
+-			const auto valid = [=] { return *generation == revision; };
++			if (Core::App().passcodeLocked()) {
++				return;
++			}
++			const auto valid = [=] {
++				return *generation == revision
++					&& !Core::App().passcodeLocked();
++			};
+@@ -1005,0 +1030,7 @@
++		Core::App().passcodeLockChanges() | rpl::on_next([=](bool locked) {
++			if (locked) {
++				++*generation;
++			} else {
++				queued->call();
++			}
++		}, lifetime);
+@@ -1380,0 +1412,3 @@
++	if (_composeSearch) {
++		_composeSearch->cancelPendingJump();
++	}
+@@ -1398,0 +1433,3 @@
++	if (_composeSearch) {
++		_composeSearch->cancelPendingJump();
++	}
+
+diff --git a/Telegram/SourceFiles/main/main_account.cpp b/Telegram/SourceFiles/main/main_account.cpp
+@@ -222,0 +223,3 @@
++	if (reason == DestroyReason::LoggedOut) {
++		local().prepareSecretChatLogout();
++	}
+
+diff --git a/Telegram/SourceFiles/media/player/media_player_instance.cpp b/Telegram/SourceFiles/media/player/media_player_instance.cpp
+@@ -909,0 +910,1 @@
++	invalidate_weak_ptrs(&_secretPlayGuard);
+@@ -926,0 +928,1 @@
++	invalidate_weak_ptrs(&_secretPlayGuard);
+@@ -931,4 +933,9 @@
+-	if (const auto item = document->owner().message(audioId.contextId());
+-		item
+-			&& !SecretChats::OpenTimedMedia(item, [=] {
+-			if (maybeInstance() == this) {
++	if (const auto item = document->owner().message(audioId.contextId())
++		; item && item->history()->peer->isSecretChat()) {
++		const auto guard = base::make_weak(&_secretPlayGuard);
++		const auto requested = [=] {
++			return guard && maybeInstance() == this;
++		};
++		const auto resume = [=] {
++			const auto media = item->media();
++			if (media && media->document() == document) {
+@@ -937,2 +944,4 @@
+-		})) {
+-		return;
++		};
++		if (!SecretChats::OpenTimedMedia(item, resume, requested)) {
++			return;
++		}
+@@ -1023,0 +1033,1 @@
++	invalidate_weak_ptrs(&_secretPlayGuard);
+@@ -1034,0 +1045,1 @@
++	invalidate_weak_ptrs(&_secretPlayGuard);
+@@ -1241,0 +1253,1 @@
++	invalidate_weak_ptrs(&_secretPlayGuard);
+@@ -1261,0 +1274,1 @@
++	invalidate_weak_ptrs(&_secretPlayGuard);
+@@ -1311,0 +1325,1 @@
++	invalidate_weak_ptrs(&_secretPlayGuard);
+@@ -1318,0 +1333,1 @@
++	invalidate_weak_ptrs(&_secretPlayGuard);
+
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -53,0 +54,1 @@
++#include "dialogs/dialogs_key.h"
+@@ -131,2 +131,0 @@
+-
+-#include <QtWidgets/QApplication>
+@@ -137,1 +135,0 @@
+-#include <QtGui/QWindow>
+@@ -138,0 +137,2 @@
++#include <QtGui/QWindow>
++#include <QtWidgets/QApplication>
+@@ -3189,0 +3190,1 @@
++	invalidate_weak_ptrs(&_secretOpenGuard);
+@@ -3347,0 +3349,1 @@
++	invalidate_weak_ptrs(&_secretOpenGuard);
+@@ -4838,0 +4841,1 @@
++	invalidate_weak_ptrs(&_secretOpenGuard);
+@@ -4870,10 +4873,23 @@
+-	const auto controller = base::make_weak(request.controller());
+-	if (contextItem
+-		&& !SecretChats::OpenTimedMedia(
+-			contextItem,
+-			crl::guard(_widget, [=] {
+-				if (!request.controller() || controller) {
+-					show(request);
+-				}
+-			}))) {
+-		return;
++	if (contextItem && contextItem->history()->peer->isSecretChat()) {
++		const auto controller = base::make_weak(request.controller());
++		const auto from = controller
++			? controller->activeChatCurrent()
++			: Dialogs::Key();
++		const auto guard = base::make_weak(&_secretOpenGuard);
++		const auto requested = [=, bound = bool(controller)] {
++			return guard
++				&& (!bound
++					|| (controller
++						&& controller->activeChatCurrent() == from));
++		};
++		const auto resume = [=] {
++			const auto media = contextItem->media();
++			if (media
++				&& ((photo && photo == media->photo())
++					|| (document && document == media->document()))) {
++				show(request);
++			}
++		};
++		if (!SecretChats::OpenTimedMedia(contextItem, resume, requested)) {
++			return;
++		}
+@@ -8517,0 +8534,1 @@
++	invalidate_weak_ptrs(&_secretOpenGuard);
+@@ -8534,0 +8552,1 @@
++	invalidate_weak_ptrs(&_secretOpenGuard);
+@@ -8539,5 +8557,16 @@
+-		if (!SecretChats::OpenTimedMedia(
+-			item,
+-			crl::guard(_widget, [=] {
+-			if (!isHidden()) {
+-				moveToEntity(entity, preloadDelta);
++		if (item->history()->peer->isSecretChat()) {
++			const auto guard = base::make_weak(&_secretOpenGuard);
++			const auto requested = [=, generation = _displayGeneration] {
++				return guard
++					&& generation == _displayGeneration
++					&& _session
++					&& !isHidden();
++			};
++			const auto resume = [=] {
++				const auto current = entityForItemId(item->fullId());
++				if (current.item == item && current.data == entity.data) {
++					moveToEntity(entity, preloadDelta);
++				}
++			};
++			if (!SecretChats::OpenTimedMedia(item, resume, requested)) {
++				return false;
+@@ -8545,2 +8573,0 @@
+-		}))) {
+-			return false;
+@@ -9492,0 +9520,1 @@
++	invalidate_weak_ptrs(&_secretOpenGuard);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_deletion.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_deletion.cpp
+@@ -131,0 +132,9 @@
++	const auto size = [](const MTPEncryptedMessage &message) {
++		return message.match([](const auto &data) {
++			return size_t(data.vbytes().v.size()) + 128;
++		});
++	};
++	auto bytes = size_t(0);
++	for (const auto &message : _refusedDifference) {
++		bytes += size(message);
++	}
+@@ -140,2 +149,3 @@
+-			if (_refusedDifference.size()
+-				>= Instance::kMaxRefusedInbound) {
++			bytes += size(message);
++			if (_refusedDifference.size() >= Instance::kMaxRefusedInbound
++				|| bytes > Storage::SecretChatQueue::kMaxBytes) {
+@@ -144,0 +155,1 @@
++				requestResync(stateQts);
+@@ -167,1 +178,1 @@
+-		_session->updates().getDifference();
++		requestResync();
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -105,1 +105,1 @@
+-	post([=]() -> Task<> {
++	if (!postControl([=]() -> Task<> {
+@@ -108,1 +108,3 @@
+-	});
++	})) {
++		requestResync();
++	}
+@@ -110,2 +112,18 @@
+-, _receivedQueueTimer([=] { post([=] { return sendReceivedQueue(); }); })
+-, _deletionTimer([=] { post([=] { return retryDeletions(); }); }) {
++, _receivedQueueTimer([=] {
++	if (!postControl([=] { return sendReceivedQueue(); }) && !_closing) {
++		_receivedQueueTimer.callOnce(kQtsGapWait);
++	}
++})
++, _deletionTimer([=] {
++	if (!postControl([=] { return retryDeletions(); }) && !_closing) {
++		_deletionTimer.callOnce(_deletionRetryDelay);
++	}
++}) {
++	_resyncTimer.setCallback([=] { recoverUpdates(); });
++	_session->local().secretChatDeadlines(
++	) | rpl::on_next([=](const Storage::Account::SecretChatDeadline &update) {
++		const auto raw = rawIdFromSecretChatId(update.chat);
++		if (const auto chat = chatByRawId(raw)) {
++			chat->updatePreviewDeadline(update.msgId, update.deadline);
++		}
++	}, _lifetime);
+@@ -147,26 +164,0 @@
+-void Instance::shutdown() {
+-	if (!std::exchange(_closing, true)) {
+-		_lifetime.destroy();
+-		_receivedQueueTimer.cancel();
+-		_qtsGapTimer.cancel();
+-		_deletionTimer.cancel();
+-		_session->local().cancelSecretChatJobs();
+-	}
+-}
+-
+-bool Instance::enqueue(FnMut<Task<>()> action, size_t bytes) {
+-	return !_closing
+-		&& _session->local().secretChatQueue().post(
+-		std::move(action),
+-		bytes);
+-}
+-
+-void Instance::post(FnMut<Task<>()> action, size_t bytes) {
+-	if (!_closing && !enqueue(std::move(action), bytes)) {
+-		LOG(("SecretChats Error: account storage queue is full."));
+-		_inboundStorageRefused = true;
+-		_refusedDifferenceDropped = true;
+-		scheduleDeletionRetry();
+-	}
+-}
+-
+@@ -423,1 +415,4 @@
+-bool OpenTimedMedia(not_null<HistoryItem*> item, Fn<void()> ready) {
++bool OpenTimedMedia(
++		not_null<HistoryItem*> item,
++		Fn<void()> ready,
++		Fn<bool()> requested) {
+@@ -431,1 +426,3 @@
+-	if (!chat || !chat->recordAccessible(item->id)) {
++	if (!chat
++		|| Core::App().passcodeLocked()
++		|| !chat->recordAccessible(item->id)) {
+@@ -438,1 +435,3 @@
+-	const auto valid = chat->viewGuard();
++	const auto valid = [visible = chat->viewGuard(), requested] {
++		return visible() && (!requested || requested());
++	};
+@@ -728,1 +727,1 @@
+-		post([=, peer = send.peer] { return sendFile(peer, prepared); });
++		postFile(send.peer, std::move(prepared));
+@@ -889,1 +888,5 @@
+-	if (!updatesAllowed() || _inboundStorageRefused) {
++	if (!updatesAllowed()
++		|| _inboundStorageRefused
++		|| _resyncNeeded
++		|| _qts >= 0
++		|| qts <= 0) {
+@@ -891,5 +893,0 @@
+-	} else if (_qts < 0
+-		&& qts > 0
+-		&& (!_started
+-			|| co_await _session->local().writeSecretChatsQts(qts))) {
+-		_qts = qts;
+@@ -896,0 +895,7 @@
++	if (_started && !co_await _session->local().writeSecretChatsQts(qts)) {
++		_inboundStorageRefused = true;
++		requestResync(qts);
++		scheduleDeletionRetry();
++		co_return;
++	}
++	_qts = qts;
+@@ -1009,0 +1015,4 @@
++	if (_dhWaiters.size() >= Storage::SecretChatQueue::kMaxJobs) {
++		fail(u"Too many pending secret chat requests."_q);
++		return;
++	}
+@@ -1077,1 +1086,2 @@
+-		post([
++		if (!postControl(
++			[
+@@ -1086,1 +1096,4 @@
+-		});
++		},
++			random.size() + _dhConfig.p.size())) {
++			fail(u"Storage busy."_q);
++		}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -57,1 +57,2 @@
+-	Fn<void()> ready = nullptr);
++	Fn<void()> ready = nullptr,
++	Fn<bool()> requested = nullptr);
+@@ -79,0 +81,12 @@
++	[[nodiscard]] bool postControl(FnMut<Task<>()> action, size_t bytes = 0);
++	[[nodiscard]] bool postDifference(FnMut<Task<>()> action, size_t bytes);
++	void postUpdate(const MTPUpdate &update);
++	[[nodiscard]] uint64 recoveryRevision() const;
++	Task<> finishRecovery(uint64 revision);
++	Task<> processUpdate(const MTPUpdate &update, TimeId observed);
++	void uploadFinished(
++		FullMsgId id,
++		const Api::RemoteFileInfo *info = nullptr);
++	void postFile(
++		not_null<SecretChatData*> peer,
++		std::shared_ptr<FilePrepareResult> file);
+@@ -171,3 +184,5 @@
+-		return (_qts < 0 && (_loading || _locked || _inboundStorageRefused))
+-			? 0
+-			: _qts;
++		const auto pending = _loading
++			|| _locked
++			|| _inboundStorageRefused
++			|| _resyncNeeded;
++		return (_qts < 0 && pending) ? 0 : _qts;
+@@ -335,0 +351,8 @@
++	bool _resyncNeeded = false;
++	uint64 _recoveryRevision = 0;
++	int32 _recoveryQts = -1;
++	base::flat_map<int32, bool> _recoveryDiscards;
++	void requestResync(int32 qts = -1);
++	void recoverUpdates();
++	void retainUpdate(const MTPDupdateNewEncryptedMessage &data);
++	base::Timer _resyncTimer;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_jobs.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_jobs.cpp
+@@ -0,0 +1,249 @@
++#include "secret_chats/secret_chats_jobs.h"
++
++#include "api/api_common.h"
++#include "api/api_updates.h"
++#include "base/unixtime.h"
++#include "core/application.h"
++#include "data/data_secret_chat.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "storage/localimageloader.h"
++#include "storage/storage_account.h"
++#include "ui/toast/toast.h"
++
++namespace SecretChats {
++namespace {
++
++using Queue = Storage::SecretChatQueue;
++
++[[nodiscard]] size_t FileBytes(const FilePrepareResult &file) {
++	auto size = size_t(file.content.size())
++		+ size_t(file.thumbbytes.size())
++		+ size_t(file.thumb.sizeInBytes())
++		+ size_t(file.goodThumbnail.sizeInBytes())
++		+ size_t(file.goodThumbnailBytes.size())
++		+ size_t(file.caption.text.size()) * sizeof(QChar);
++	for (const auto &part : file.fileparts) {
++		size += part.size();
++	}
++	for (const auto &part : file.thumbparts) {
++		size += part.size();
++	}
++	for (const auto &[id, thumb] : file.photoThumbs) {
++		size += thumb.image.sizeInBytes() + thumb.bytes.size();
++	}
++	return size;
++}
++
++} // namespace
++
++size_t EncryptedMessageBytes(const MTPEncryptedMessage &message) {
++	return message.match([](const auto &data) {
++		return size_t(data.vbytes().v.size()) + 128;
++	});
++}
++
++void Instance::shutdown() {
++	if (!std::exchange(_closing, true)) {
++		_lifetime.destroy();
++		_receivedQueueTimer.cancel();
++		_qtsGapTimer.cancel();
++		_resyncTimer.cancel();
++		_deletionTimer.cancel();
++		_session->local().cancelSecretChatJobs();
++	}
++}
++
++bool Instance::enqueue(Queue::Job action, size_t bytes) {
++	return !_closing
++		&& _session->local().secretChatQueue().post(std::move(action), bytes);
++}
++
++bool Instance::postControl(Queue::Job action, size_t bytes) {
++	return !_closing
++		&& _session->local().secretChatQueue().post(
++		std::move(action),
++		bytes,
++		Queue::Kind::Control);
++}
++
++bool Instance::postDifference(Queue::Job action, size_t bytes) {
++	return !_closing
++		&& _session->local().secretChatQueue().post(
++		std::move(action),
++		bytes,
++		Queue::Kind::Difference);
++}
++
++void Instance::post(Queue::Job action, size_t bytes) {
++	if (!_closing && !postControl(std::move(action), bytes)) {
++		LOG(("SecretChats Error: storage command queue is full."));
++	}
++}
++
++void Instance::uploadFinished(
++		FullMsgId id,
++		const Api::RemoteFileInfo *info) {
++	const auto raw = rawIdFromSecretChatId(peerToSecretChat(id.peer));
++	if (const auto chat = chatByRawId(raw)) {
++		const auto ok = info
++			? chat->post([=, value = *info] {
++				return chat->sendUploadedFile(id.msg.bare, value);
++			})
++			: chat->post([=] { return chat->failUploadedFile(id.msg.bare); });
++		if (!ok) {
++			chat->retainUpload(id.msg.bare, info);
++		}
++	}
++}
++
++void Instance::postFile(
++		not_null<SecretChatData*> peer,
++		std::shared_ptr<FilePrepareResult> file) {
++	if (_closing) {
++		return;
++	}
++	const auto size = FileBytes(*file);
++	const auto queued = _session->local().secretChatQueue().post(
++		[=] { return sendFile(peer, file); },
++		size,
++		Queue::Kind::File);
++	if (!queued) {
++		Ui::Toast::Show(tr::lng_secret_message_not_saved(tr::now));
++	}
++}
++
++void Instance::postUpdate(const MTPUpdate &update) {
++	if (_closing) {
++		return;
++	}
++	const auto observed = base::unixtime::now();
++	const auto submit = [=] { return processUpdate(update, observed); };
++	switch (update.type()) {
++	case mtpc_updateEncryptedChatTyping:
++		if (!enqueue(submit)) {
++			return;
++		}
++		break;
++	case mtpc_updateNewEncryptedMessage: {
++		const auto &data = update.c_updateNewEncryptedMessage();
++		const auto bytes = EncryptedMessageBytes(data.vmessage());
++		if (_resyncNeeded || !enqueue(submit, bytes)) {
++			requestResync(data.vqts().v);
++		}
++	} break;
++	case mtpc_updateEncryption: {
++		const auto &chat = update.c_updateEncryption().vchat();
++		const auto discard = (chat.type() == mtpc_encryptedChatDiscarded);
++		if ((!discard || !_resyncNeeded) && postControl(submit, 1024)) {
++			return;
++		}
++		if (discard) {
++			const auto &data = chat.c_encryptedChatDiscarded();
++			const auto raw = data.vid().v;
++			if (chatByRawId(raw)
++				|| _session->local().hasStoredSecretChat(
++					secretChatIdFromRawId(raw))) {
++				_recoveryDiscards[raw] |= data.is_history_deleted();
++			}
++		}
++		requestResync();
++	} break;
++	default:
++		if (!postControl(submit, 1024)) {
++			requestResync();
++		}
++		break;
++	}
++}
++
++Task<> Instance::processUpdate(const MTPUpdate &update, TimeId observed) {
++	switch (update.type()) {
++	case mtpc_updateNewEncryptedMessage:
++		return handleUpdate(update.c_updateNewEncryptedMessage());
++	case mtpc_updateEncryptedChatTyping:
++		return handleUpdate(update.c_updateEncryptedChatTyping());
++	case mtpc_updateEncryption:
++		return handleUpdate(update.c_updateEncryption());
++	case mtpc_updateEncryptedMessagesRead:
++		return handleUpdate(update.c_updateEncryptedMessagesRead(), observed);
++	}
++	Unexpected("Secret chat update type.");
++}
++
++void Instance::retainUpdate(const MTPDupdateNewEncryptedMessage &data) {
++	if (_pendingMessages.contains(data.vqts().v)) {
++		return;
++	}
++	auto bytes = EncryptedMessageBytes(data.vmessage());
++	for (const auto &[qts, message] : _pendingMessages) {
++		bytes += EncryptedMessageBytes(message);
++	}
++	if (_pendingMessages.size() < kMaxRefusedInbound
++		&& bytes <= Queue::kMaxBytes) {
++		_pendingMessages.emplace(data.vqts().v, data.vmessage());
++	} else {
++		requestResync(data.vqts().v);
++	}
++}
++
++uint64 Instance::recoveryRevision() const {
++	return _resyncNeeded ? _recoveryRevision : 0;
++}
++
++void Instance::requestResync(int32 qts) {
++	if (_closing) {
++		return;
++	}
++	_recoveryQts = std::max(_recoveryQts, qts);
++	++_recoveryRevision;
++	if (std::exchange(_resyncNeeded, true)) {
++		return;
++	}
++	const auto accepted = _session->local().secretChatQueue().post(
++		[=]() -> Task<> {
++			recoverUpdates();
++			co_return;
++		},
++		0,
++		Queue::Kind::Recovery);
++	if (!accepted) {
++		_resyncTimer.callOnce(kQtsGapWait);
++	}
++}
++
++void Instance::recoverUpdates() {
++	if (_closing || !_resyncNeeded || Core::Quitting()) {
++		return;
++	} else if (_session->updates().requestingDifference()) {
++		_resyncTimer.callOnce(kQtsGapWait);
++		return;
++	}
++	_session->updates().getDifference();
++	_resyncTimer.callOnce(kQtsGapWait);
++}
++
++Task<> Instance::finishRecovery(uint64 revision) {
++	if (!_resyncNeeded
++		|| _closing
++		|| !revision
++		|| revision != _recoveryRevision
++		|| _qts < _recoveryQts
++		|| _inboundStorageRefused
++		|| !updatesAllowed()) {
++		co_return;
++	}
++	if (!_recoveryDiscards.empty()) {
++		const auto delayed = base::take(_recoveryDiscards);
++		co_await applyDifference({}, std::max(_qts, 0), delayed);
++	}
++	if (revision == _recoveryRevision && !_inboundStorageRefused) {
++		_resyncTimer.cancel();
++		_recoveryQts = -1;
++		_resyncNeeded = false;
++	}
++}
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_jobs.h b/Telegram/SourceFiles/secret_chats/secret_chats_jobs.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++#include "scheme.h"
++
++namespace SecretChats {
++
++[[nodiscard]] size_t EncryptedMessageBytes(
++	const MTPEncryptedMessage &message);
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/storage/file_upload.cpp b/Telegram/SourceFiles/storage/file_upload.cpp
+@@ -276,3 +276,1 @@
+-		session().secretChats().post([session = &session(), itemId] {
+-			return session->secretChats().failUploadedFile(itemId);
+-		});
++		session().secretChats().uploadFinished(itemId);
+@@ -288,3 +286,1 @@
+-		session().secretChats().post([session = &session(), itemId] {
+-			return session->secretChats().failUploadedFile(itemId);
+-		});
++		session().secretChats().uploadFinished(itemId);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -902,1 +902,2 @@
+-	resetSecretChatState(true);
++	resetSecretChatState(std::exchange(_secretLogout, SecretLogout::None)
++		!= SecretLogout::Scheduled);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -20,0 +21,1 @@
++#include "storage/storage_account_secret_chat_queries.h"
+@@ -287,0 +289,1 @@
++	void prepareSecretChatLogout();
+@@ -356,0 +359,4 @@
++	using SecretChatDeadline = Storage::SecretChatDeadline;
++	[[nodiscard]] auto secretChatDeadlines() const {
++		return _secretChatDeadlines.events();
++	}
+@@ -434,3 +440,3 @@
+-	[[nodiscard]] EncryptionKey secretChatMediaCacheKey(SecretChatId id);
+-	void removeSecretChatMediaCacheDirsExcept(
+-		const std::vector<QString> &except);
++	[[nodiscard]] QByteArray secretChatMediaCacheKey(SecretChatId id) const;
++	[[nodiscard]] bool secretChatMediaCachePresent(SecretChatId id) const;
++	void setSecretChatMediaDrain(FnMut<void(FnMut<void()>)> drain);
+@@ -599,0 +606,2 @@
++	enum class SecretLogout { None, Requested, Scheduled };
++	SecretLogout _secretLogout = SecretLogout::None;
+@@ -604,0 +613,2 @@
++	rpl::event_stream<SecretChatDeadline> _secretChatDeadlines;
++	std::vector<SecretChatDeadline> _pendingDeadlines;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_drafts.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_drafts.cpp
+@@ -11,0 +12,12 @@
++namespace {
++
++struct DraftBytes {
++	QByteArray value;
++
++	~DraftBytes() {
++		SecretChats::WipeAndClear(value);
++	}
++};
++
++} // namespace
++
+@@ -28,13 +40,13 @@
+-	const auto size = size_t(data.size());
+-	return secretChatQueue().post(
+-		[
+-		this,
+-		id,
+-		peer,
+-		cursor,
+-		data = std::move(data)
+-	]() mutable -> SecretTask<> {
+-		const auto wipe = gsl::finally([&] {
+-			SecretChats::WipeAndClear(data);
+-		});
+-		if (!hasStoredSecretChat(id)) {
++	auto &context = secretContext();
++	const auto revision = ++context.draftRevision;
++	const auto key = std::pair(id, cursor);
++	const auto bytes = std::make_shared<DraftBytes>();
++	bytes->value = std::move(data);
++	const auto accepted = context.queue.post(
++		[=]() -> SecretTask<> {
++		auto &versions = secretContext().draftVersions;
++		const auto latest = [&] {
++			const auto i = versions.find(key);
++			return i != versions.end() && i->second == revision;
++		};
++		if (!latest() || !hasStoredSecretChat(id)) {
+@@ -43,5 +55,10 @@
+-		if (!co_await secretContext().call(
+-				&SecretChatStore::writeDraft,
+-				id,
+-				cursor,
+-				data)) {
++		const auto written = co_await secretContext().call(
++			&SecretChatStore::writeDraft,
++			id,
++			cursor,
++			bytes->value);
++		if (!latest()) {
++			co_return;
++		}
++		versions.remove(key);
++		if (!written) {
+@@ -55,1 +72,1 @@
+-		value = std::move(data);
++		value = std::move(bytes->value);
+@@ -62,1 +79,7 @@
+-		size);
++		bytes->value.size());
++	if (accepted) {
++		context.draftVersions[key] = revision;
++	} else if (clearing) {
++		context.draftVersions.remove(key);
++	}
++	return accepted;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -275,1 +275,1 @@
+-		const QByteArray &payload,
++		QByteArray payload,
+@@ -277,0 +278,3 @@
++	const auto wipe = gsl::finally([&] {
++		SecretChats::WipeAndClear(payload);
++	});
+@@ -287,1 +290,1 @@
+-	const auto saved = db->transaction(
++	const auto saved = secretChatTransaction(
+@@ -419,1 +422,4 @@
+-		const QString &folded) {
++		QString folded) {
++	const auto wipe = gsl::finally([&] {
++		SecretChats::WipeAndClear(folded);
++	});
+@@ -488,1 +494,4 @@
+-	const details::SecretChatLogOp &op) {
++		details::SecretChatLogOp op) {
++	const auto wipe = gsl::finally([&] {
++		SecretChats::WipeAndClear(op.payload);
++	});
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_queries.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_queries.cpp
+@@ -101,2 +101,8 @@
+-	co_return co_await secretContext().call(
+-		&Store::writeSecretChatHead,
++	const auto result = co_await secretContext().call(
++		[](Store &store, SecretChatId id, int64 msgId, QByteArray bytes) {
++			const auto ok = store.writeSecretChatHead(id, msgId, bytes);
++			const auto record = ok
++				? SecretChats::DeserializeHead(bytes)
++				: std::nullopt;
++			return std::pair(ok, record ? record->destroyAt : TimeId());
++		},
+@@ -105,0 +112,9 @@
++	if (result.second) {
++		const auto update = SecretChatDeadline{ id, msgId, result.second };
++		if (_secretChatTransaction) {
++			_pendingDeadlines.push_back(update);
++		} else {
++			_secretChatDeadlines.fire_copy(update);
++		}
++	}
++	co_return result.first;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_queries.h b/Telegram/SourceFiles/storage/storage_account_secret_chat_queries.h
+@@ -5,2 +4,0 @@
+-#include <QtCore/QByteArray>
+-
+@@ -9,4 +7,4 @@
+-struct DeferredSecretMessage {
+-	SecretChatId chatId;
+-	uint64 randomId = 0;
+-	QByteArray data;
++struct SecretChatDeadline {
++	SecretChatId chat;
++	int64 msgId = 0;
++	TimeId deadline = 0;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chats.cpp
+@@ -26,0 +27,4 @@
++void Account::prepareSecretChatLogout() {
++	_secretLogout = SecretLogout::Requested;
++}
++
+@@ -28,1 +32,5 @@
+-	resetSecretChatState(false);
++	const auto logout = (_secretLogout == SecretLogout::Requested);
++	if (logout) {
++		_secretLogout = SecretLogout::Scheduled;
++	}
++	resetSecretChatState(logout);
+@@ -46,0 +55,1 @@
++	_pendingDeadlines.clear();
+@@ -55,0 +65,8 @@
++	if (const auto failed = SecretChatContext::FailedLogout(_basePath)) {
++		applySecretChatOpening({
++			.existing = true,
++			.unreadable = true,
++			.incompatible = !failed->isEmpty(),
++		});
++		co_return;
++	}
+@@ -73,0 +91,4 @@
++	if (result.interruptedLogout) {
++		secretContext().blockInterruptedLogout(
++			std::move(*result.interruptedLogout));
++	}
+@@ -140,0 +162,3 @@
++	if (SecretChatContext::FailedLogout(_basePath)) {
++		co_return;
++	}
+@@ -150,0 +175,7 @@
++	if (SecretChatContext::FailedLogout(_basePath)) {
++		if (!co_await secretContext().retryLogout()) {
++			co_return false;
++		}
++		_secretChatInitialized = false;
++		co_return co_await ensureSecretChatStorage();
++	}
+@@ -196,0 +228,1 @@
++	_pendingDeadlines.clear();
+@@ -204,0 +237,1 @@
++	const auto deadlines = base::take(_pendingDeadlines);
+@@ -206,0 +240,3 @@
++		for (const auto &update : deadlines) {
++			_secretChatDeadlines.fire_copy(update);
++		}
+@@ -330,1 +366,1 @@
+-EncryptionKey Account::secretChatMediaCacheKey(SecretChatId id) {
++QByteArray Account::secretChatMediaCacheKey(SecretChatId id) const {
+@@ -337,1 +373,1 @@
+-	return EncryptionKey(bytes::make_vector(bytes::make_span(i->second.key)));
++	return i->second.key;
+@@ -340,9 +376,7 @@
+-void Account::removeSecretChatMediaCacheDirsExcept(
+-		const std::vector<QString> &except) {
+-	if (!secretChatQueue().post([=]() -> Task<> {
+-		co_await secretContext().call(
+-			&Store::removeSecretChatMediaCacheDirsExcept,
+-			except);
+-	})) {
+-		LOG(("SecretChats Error: cache sweep deferred until reopen."));
+-	}
++bool Account::secretChatMediaCachePresent(SecretChatId id) const {
++	const auto i = _secretChatsMap.find(id);
++	return i != _secretChatsMap.end() && i->second.cachePresent;
++}
++
++void Account::setSecretChatMediaDrain(FnMut<void(FnMut<void()>)> drain) {
++	secretContext().drainMedia = std::move(drain);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp
+@@ -23,25 +22,0 @@
+-namespace {
+-
+-[[nodiscard]] bool EraseStore(const QString &path) {
+-	const auto folder = QFileInfo(QDir(path).absolutePath());
+-	if (folder.isSymLink()) {
+-		return false;
+-	} else if (!folder.exists()) {
+-		return details::RemoveSecretChatKeystoreElement(path);
+-	} else if (!folder.isDir() || !QDir(path).isReadable()) {
+-		return false;
+-	}
+-	const auto lock = details::LockSecretChatStore(path);
+-	if (!lock) {
+-		return false;
+-	}
+-	const auto elements = details::ReadSecretChatKeystoreElements(path);
+-	const auto files = RemoveSecretChatStoreFiles(path);
+-	const auto keys = details::RemoveSecretChatKeystoreElements(
+-		path,
+-		elements);
+-	return files && keys;
+-}
+-
+-} // namespace
+-
+@@ -68,0 +44,1 @@
++			u"secret-chats.db.logout"_q,
+@@ -120,0 +97,15 @@
++bool SecretChatStore::eraseLocked() {
++	Expects(_secretChatWriterLock != nullptr);
++
++	for (const auto &name : { u"scmk"_q, u"scmkb"_q, u"scmkc"_q,
++			u"scmkg"_q, u"keysecret_scmk"_q }) {
++		const auto info = QFileInfo(_basePath + name);
++		if (info.isSymLink() || (info.exists() && !info.isFile())) {
++			return false;
++		}
++	}
++	const auto elements = details::ReadSecretChatKeystoreElements(_basePath);
++	return details::RemoveSecretChatKeystoreElements(_basePath, elements)
++		&& RemoveSecretChatStoreFiles(_basePath);
++}
++
+@@ -122,1 +113,5 @@
+-	auto paths = std::vector<QString>();
++	struct State {
++		int remaining = Main::Domain::kPremiumMaxAccounts;
++		bool erased = true;
++	};
++	const auto state = std::make_shared<State>();
+@@ -127,11 +122,5 @@
+-		paths.push_back(account.local().basePath());
+-	}
+-	crl::async([
+-		paths = std::move(paths),
+-		done = std::move(done),
+-		release = SecretChatContext::HoldExit()
+-	]() mutable {
+-		auto erased = true;
+-		for (const auto &path : paths) {
+-			if (!EraseStore(path)) {
+-				erased = false;
++		auto context = SecretChatContext(account.local().basePath());
++		context.reset(true, [=](bool erased) {
++			state->erased &= erased;
++			if (!--state->remaining) {
++				done(state->erased);
+@@ -139,8 +127,0 @@
+-		}
+-		crl::on_main([
+-			done = std::move(done),
+-			release = std::move(release),
+-			erased
+-		]() mutable {
+-			done(erased);
+-			release();
+@@ -148,1 +129,1 @@
+-	});
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_secret_chat_cache_files.cpp b/Telegram/SourceFiles/storage/storage_secret_chat_cache_files.cpp
+@@ -0,0 +1,76 @@
++#include "storage/storage_secret_chat_cache_files.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QFileInfo>
++
++namespace Storage {
++namespace {
++
++[[nodiscard]] QString Marker(const QString &path) {
++	return QDir(path).filePath(u"opening"_q);
++}
++
++[[nodiscard]] bool Linked(const QString &path) {
++	return QFileInfo(QDir(path).absolutePath()).isSymLink();
++}
++
++} // namespace
++
++bool SecretChatCacheFiles::Recover(const QString &path) {
++	if (path.isEmpty() || Linked(path) || !QDir(path).exists()) {
++		return false;
++	}
++	const auto marker = QFileInfo(Marker(path));
++	if (marker.isSymLink()) {
++		return false;
++	} else if (!marker.exists()) {
++		return true;
++	}
++	if (marker.isFile()) {
++		QDir(path).removeRecursively();
++	}
++	return false;
++}
++
++auto SecretChatCacheFiles::prepare(
++		const QString &path,
++		bool create) -> Result {
++	if (path.isEmpty() || Linked(path)) {
++		return Result::Failed;
++	}
++	const auto dir = QDir(path);
++	if (!dir.exists()) {
++		return create ? Result::Missing : Result::Failed;
++	}
++	auto marker = QFile(Marker(path));
++	if (marker.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
++		return Result::Marked;
++	}
++	const auto info = QFileInfo(marker);
++	return info.isFile()
++		&& !info.isSymLink()
++		&& remove(path)
++		&& create
++			? Result::Missing
++			: Result::Failed;
++}
++
++bool SecretChatCacheFiles::remove(const QString &path) {
++	return !path.isEmpty() && !Linked(path) && QDir(path).removeRecursively();
++}
++
++void SecretChatCacheFiles::sweep(const QString &base) {
++	if (base.isEmpty() || Linked(base)) {
++		return;
++	}
++	const auto entries = QDir(base).entryInfoList(
++		QDir::Dirs | QDir::NoDotAndDotDot);
++	for (const auto &entry : entries) {
++		if (entry.fileName().startsWith(u"scmedia_"_q)
++			&& !entry.isSymLink()) {
++			QDir(entry.absoluteFilePath()).removeRecursively();
++		}
++	}
++}
++
++} // namespace Storage
+diff --git a/Telegram/SourceFiles/storage/storage_secret_chat_cache_files.h b/Telegram/SourceFiles/storage/storage_secret_chat_cache_files.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include <QtCore/QString>
++
++namespace Storage {
++
++class SecretChatCacheFiles final {
++public:
++	enum class Result {
++		Failed,
++		Missing,
++		Marked,
++	};
++
++	[[nodiscard]] static bool Recover(const QString &path);
++	[[nodiscard]] Result prepare(const QString &path, bool create);
++	[[nodiscard]] bool remove(const QString &path);
++	void sweep(const QString &base);
++
++};
++
++} // namespace Storage
+diff --git a/Telegram/SourceFiles/storage/storage_secret_chat_context.cpp b/Telegram/SourceFiles/storage/storage_secret_chat_context.cpp
+@@ -2,0 +3,1 @@
++#include "base/call_delayed.h"
+@@ -6,3 +6,0 @@
+-namespace {
+-
+-using Worker = SecretChatContext::Worker;
+@@ -10,2 +8,5 @@
+-struct ClosingStore {
+-	std::shared_ptr<Worker> worker;
++struct SecretChatClosing {
++	std::shared_ptr<SecretChatContext::Worker> worker;
++	FnMut<void()> done;
++	FnMut<void(bool)> erased;
++	bool finished = false;
+@@ -13,0 +15,2 @@
++namespace {
++
+@@ -15,1 +18,1 @@
+-	base::flat_map<QString, std::weak_ptr<ClosingStore>> closing;
++	base::flat_map<QString, std::weak_ptr<SecretChatClosing>> closing;
+@@ -16,0 +20,1 @@
++	base::flat_map<QString, QByteArray> failed;
+@@ -33,4 +37,18 @@
+-[[nodiscard]] std::shared_ptr<Worker> Acquire(const QString &path) {
+-	if (auto previous = Registry().closing.take(path)) {
+-		if (auto closing = previous->lock()) {
+-			return closing->worker;
++void Close(
++		const QString &path,
++		const std::shared_ptr<SecretChatClosing> &closing,
++		bool logout,
++		int attempt = 0) {
++	const auto expected = SecretChatContext::FailedLogout(path);
++	closing->worker->with([=](SecretChatStore &store) {
++		using Result = SecretChatStore::EraseResult;
++		const auto result = logout
++			? store.logout(path, expected)
++			: Result::Done;
++		const auto anchor = store.logoutAnchor();
++		const auto retry = (result == Result::Busy && attempt < 4);
++		if (!retry) {
++			if (result != Result::Done) {
++				store.markInterruptedLogout();
++			}
++			store.close();
+@@ -38,2 +56,29 @@
+-	}
+-	return std::make_shared<Worker>();
++		crl::on_main([=] {
++			if (retry) {
++				base::call_delayed(50 << attempt, [=] {
++					Close(path, closing, true, attempt + 1);
++				});
++				return;
++			}
++			auto &stores = Registry();
++			if (result != Result::Done) {
++				stores.failed.emplace(path, anchor);
++				LOG(("SecretChats Error: logout cleanup incomplete."));
++			} else if (logout) {
++				stores.failed.remove(path);
++			}
++			const auto i = stores.closing.find(path);
++			if (i != stores.closing.end() && i->second.lock() == closing) {
++				stores.closing.erase(i);
++			}
++			closing->finished = true;
++			if (auto done = std::move(closing->done)) {
++				done();
++			}
++			if (auto erased = std::move(closing->erased)) {
++				erased(result == Result::Done);
++			}
++			--stores.pending;
++			CheckExit();
++		});
++	});
+@@ -46,2 +91,15 @@
+-, _worker(Acquire(path)) {
+-	Registry().active.emplace(this);
++, _worker(std::make_shared<Worker>()) {
++	auto &stores = Registry();
++	stores.active.emplace(this);
++	if (auto previous = stores.closing.take(path)) {
++		_previous = *previous;
++		const auto queued = queue.post([=]() -> SecretChats::Task<> {
++			if (const auto wait = _previous.lock(); wait && !wait->finished) {
++				co_await queue.wait([&](FnMut<void()> done) {
++					wait->done = std::move(done);
++				});
++			}
++			_previous.reset();
++		});
++		Assert(queued);
++	}
+@@ -54,1 +112,35 @@
+-void SecretChatContext::reset(bool logout) {
++std::optional<QByteArray> SecretChatContext::FailedLogout(
++		const QString &path) {
++	const auto &failed = Registry().failed;
++	const auto i = failed.find(path);
++	return (i == failed.end()) ? std::nullopt : std::optional(i->second);
++}
++
++void SecretChatContext::blockInterruptedLogout(QByteArray anchor) {
++	Registry().failed.emplace(_path, std::move(anchor));
++}
++
++SecretChats::Task<bool> SecretChatContext::retryLogout() {
++	const auto expected = FailedLogout(_path);
++	if (!expected || expected->isEmpty()) {
++		co_return false;
++	}
++	const auto ok = co_await call(
++		[](
++			SecretChatStore &store,
++			QString path,
++			std::optional<QByteArray> expected) {
++		const auto result = store.logout(path, std::move(expected));
++		store.close();
++		return result == SecretChatStore::EraseResult::Done;
++	},
++		_path,
++		expected);
++	if (ok && FailedLogout(_path) == expected) {
++		Registry().failed.remove(_path);
++		co_return true;
++	}
++	co_return false;
++}
++
++void SecretChatContext::reset(bool logout, FnMut<void(bool)> erased) {
+@@ -55,0 +148,3 @@
++		if (logout) {
++			SecretChatContext{ _path }.reset(true, std::move(erased));
++		}
+@@ -61,1 +156,3 @@
+-	const auto closing = std::make_shared<ClosingStore>(std::move(_worker));
++	const auto closing = std::make_shared<SecretChatClosing>();
++	closing->worker = std::move(_worker);
++	closing->erased = std::move(erased);
+@@ -64,4 +161,8 @@
+-	closing->worker->with([path = _path, closing, logout](
+-			SecretChatStore &store) {
+-		if (logout) {
+-			store.logout(path);
++	auto start = [
++		path = _path,
++		closing,
++		logout,
++		drain = std::move(drainMedia)
++	]() mutable {
++		if (drain) {
++			drain([=] { Close(path, closing, logout); });
+@@ -69,1 +170,1 @@
+-			store.close();
++			Close(path, closing, logout);
+@@ -71,10 +172,7 @@
+-		crl::on_main([path, closing] {
+-			const auto i = Registry().closing.find(path);
+-			if (i != Registry().closing.end()
+-				&& i->second.lock() == closing) {
+-				Registry().closing.erase(i);
+-			}
+-			--Registry().pending;
+-			CheckExit();
+-		});
+-	});
++	};
++	if (const auto previous = _previous.lock()
++		; previous && !previous->finished) {
++		previous->done = std::move(start);
++	} else {
++		start();
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_secret_chat_context.h b/Telegram/SourceFiles/storage/storage_secret_chat_context.h
+@@ -7,0 +8,2 @@
++struct SecretChatClosing;
++
+@@ -15,1 +17,5 @@
+-	void reset(bool logout);
++	void reset(bool logout, FnMut<void(bool)> erased = nullptr);
++	[[nodiscard]] static std::optional<QByteArray> FailedLogout(
++		const QString &path);
++	void blockInterruptedLogout(QByteArray anchor);
++	[[nodiscard]] SecretChats::Task<bool> retryLogout();
+@@ -24,0 +31,3 @@
++	FnMut<void(FnMut<void()>)> drainMedia;
++	uint64 draftRevision = 0;
++	base::flat_map<std::pair<SecretChatId, bool>, uint64> draftVersions;
+@@ -30,0 +40,1 @@
++	std::weak_ptr<SecretChatClosing> _previous;
+
+diff --git a/Telegram/SourceFiles/storage/storage_secret_chat_queue.cpp b/Telegram/SourceFiles/storage/storage_secret_chat_queue.cpp
+@@ -2,0 +3,3 @@
++#include "secret_chats/secret_chats_encryption.h"
++
++#include <array>
+@@ -10,0 +14,1 @@
++		Kind kind = Kind::Regular;
+@@ -14,0 +19,6 @@
++	struct Usage {
++		size_t count = 0;
++		size_t bytes = 0;
++	};
++
++	std::array<Usage, size_t(Kind::Recovery) + 1> usage = {};
+@@ -36,0 +47,3 @@
++			auto &used = s.usage[size_t(job.kind)];
++			--used.count;
++			used.bytes -= job.bytes;
+@@ -89,1 +102,16 @@
+-bool SecretChatQueue::post(Job job, size_t bytes) {
++bool SecretChatQueue::post(Job job, size_t bytes, Kind kind) {
++	constexpr auto mb = size_t(1024 * 1024);
++	const auto limit = [&]() -> State::Usage {
++		switch (kind) {
++		case Kind::Regular: return { kMaxJobs, kMaxBytes };
++		case Kind::Control: return { 1024, 8 * mb };
++		case Kind::Difference: return { 1, 128 * mb };
++		case Kind::File: return { 32, 128 * mb };
++		case Kind::Recovery: return { 1, 0 };
++		}
++		Unexpected("Storage job type.");
++	}();
++	auto &used = _state->usage[size_t(kind)];
++	const auto singleFile = (kind == Kind::File)
++		&& !used.count
++		&& bytes <= 4000 * mb;
+@@ -91,2 +119,5 @@
+-		|| size() >= kMaxJobs
+-		|| bytes > kMaxBytes - _state->bytes) {
++		|| used.count >= limit.count
++		|| (!singleFile
++			&& (used.bytes > limit.bytes
++				|| bytes > limit.bytes - used.bytes))
++		|| bytes > std::numeric_limits<size_t>::max() - _state->bytes) {
+@@ -94,0 +126,2 @@
++	++used.count;
++	used.bytes += bytes;
+@@ -96,1 +129,1 @@
+-	_state->jobs.push_back({ std::move(job), bytes });
++	_state->jobs.push_back({ std::move(job), bytes, kind });
+@@ -109,0 +143,7 @@
++void SecretChatQueue::Callback::await_suspend(
++		std::coroutine_handle<> next) {
++	start([resume = queue->suspend(next)]() mutable {
++		crl::on_main(std::move(resume));
++	});
++}
++
+@@ -117,0 +158,28 @@
++void SecretChatQueue::wipe(std::optional<QByteArray> &data) {
++	if (data) {
++		SecretChats::WipeAndClear(*data);
++	}
++}
++
++void SecretChatQueue::wipe(std::optional<std::vector<QByteArray>> &data) {
++	if (data) {
++		for (auto &row : *data) {
++			SecretChats::WipeAndClear(row);
++		}
++	}
++}
++
++void SecretChatQueue::wipe(
++		std::optional<std::pair<QByteArray, QByteArray>> &session) {
++	if (session) {
++		SecretChats::WipeAndClear(session->first);
++		SecretChats::WipeAndClear(session->second);
++	}
++}
++
++void SecretChatQueue::wipe(std::pair<bool, std::vector<QByteArray>> &rows) {
++	for (auto &row : rows.second) {
++		SecretChats::WipeAndClear(row);
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_secret_chat_queue.h b/Telegram/SourceFiles/storage/storage_secret_chat_queue.h
+@@ -22,1 +22,12 @@
+-	[[nodiscard]] bool post(Job job, size_t bytes = 0);
++	enum class Kind {
++		Regular,
++		Control,
++		Difference,
++		File,
++		Recovery,
++	};
++
++	[[nodiscard]] bool post(
++		Job job,
++		size_t bytes = 0,
++		Kind kind = Kind::Regular);
+@@ -37,0 +49,11 @@
++	struct Callback : std::suspend_always {
++		SecretChatQueue *queue = nullptr;
++		FnMut<void(FnMut<void()>)> start;
++
++		void await_suspend(std::coroutine_handle<> next);
++	};
++
++	[[nodiscard]] Callback wait(FnMut<void(FnMut<void()>)> start) {
++		return { {}, this, std::move(start) };
++	}
++
+@@ -57,1 +79,1 @@
+-			std::shared_ptr<std::optional<Stored>> result;
++			std::shared_ptr<Reply<Stored>> result;
+@@ -74,1 +96,1 @@
+-							out->emplace(
++							out->value.emplace(
+@@ -87,1 +109,1 @@
+-					return std::move(**result);
++					return std::move(*result->value);
+@@ -96,1 +118,1 @@
+-			std::make_shared<std::optional<Stored>>(),
++			std::make_shared<Reply<Stored>>(),
+@@ -102,0 +125,19 @@
++	static void wipe(std::optional<QByteArray> &data);
++	static void wipe(std::optional<std::vector<QByteArray>> &data);
++	static void wipe(
++		std::optional<std::pair<QByteArray, QByteArray>> &session);
++	static void wipe(std::pair<bool, std::vector<QByteArray>> &rows);
++
++	template <typename T>
++	struct Reply {
++		std::optional<T> value;
++
++		~Reply() {
++			if constexpr (requires(T &data) { wipe(data); }) {
++				if (value) {
++					wipe(*value);
++				}
++			}
++		}
++	};
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_secret_chat_store.cpp b/Telegram/SourceFiles/storage/storage_secret_chat_store.cpp
+@@ -6,0 +7,3 @@
++#include "storage/details/storage_secret_chat_file.h"
++#include "storage/details/storage_secret_chat_master_file.h"
++#include "storage/storage_secret_chat_cache_files.h"
+@@ -17,0 +21,15 @@
++[[nodiscard]] bool SafeFolder(const QString &path) {
++	const auto info = QFileInfo(QDir(path).absolutePath());
++	return info.isDir() && !info.isSymLink() && info.isReadable();
++}
++
++[[nodiscard]] QByteArray ReadAnchor(const QString &path) {
++	const auto anchor = QFileInfo(path + u"scmkg"_q);
++	if (!SafeFolder(path) || !anchor.isFile() || anchor.isSymLink()) {
++		return {};
++	}
++	const auto bytes = SecretChatMasterFile::ReadMasterBytes(
++		anchor.absoluteFilePath());
++	return (bytes.size() == 32) ? bytes : QByteArray();
++}
++
+@@ -59,4 +77,14 @@
+-void Store::release() {
+-	if (_secretChatChanges) {
+-		const auto aborted = finish(false);
+-		Assert(!aborted.success);
++void Store::markInterruptedLogout() {
++	if (!_logoutAnchor
++		|| _logoutAnchor->isEmpty()
++		|| *_logoutAnchor != ReadAnchor(_basePath)) {
++		return;
++	}
++	const auto path = _basePath + u"secret-chats.db.logout"_q;
++	auto marker = QFile(path);
++	if (marker.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
++		if (!SyncOpenFileToDisk(marker) || !SyncDirectoryToDisk(path)) {
++			LOG(("SecretChats Error: logout marker sync failed."));
++		}
++	} else if (!QFileInfo(path).exists()) {
++		LOG(("SecretChats Error: could not mark incomplete logout."));
+@@ -64,4 +91,0 @@
+-	_secretChatDatabase.reset();
+-	_secretChatMaster.reset();
+-	_secretChatMasterTried = false;
+-	_secretChatWriterLock.reset();
+@@ -70,4 +94,19 @@
+-void Store::logout(const QString &path) {
+-	if (!_basePath.isEmpty() && _basePath != path) {
+-		return;
+-	}
++QByteArray Store::logoutAnchor() const {
++	return _logoutAnchor.value_or(QByteArray());
++}
++
++Store::EraseResult Store::logout(
++		const QString &path,
++		std::optional<QByteArray> expected) {
++	if ((!_basePath.isEmpty() && _basePath != path)
++		|| path.isEmpty()
++		|| !path.endsWith('/')) {
++		return EraseResult::Failed;
++	}
++	if (expected && _logoutAnchor && expected != _logoutAnchor) {
++		return EraseResult::Failed;
++	}
++	const auto unowned = !_basePath.isEmpty()
++		&& !_secretChatWriterLock
++		&& !_logoutAnchor
++		&& !expected;
+@@ -75,5 +114,2 @@
+-	_secretChatDatabase.reset();
+-	if (!lockSecretChatStore()) {
+-		LOG(("SecretChats Error: logout could not lock storage."));
+-		close();
+-		return;
++	if (expected) {
++		_logoutAnchor = std::move(expected);
+@@ -81,11 +117,34 @@
+-	const auto elements = ReadSecretChatKeystoreElements(path);
+-	if (!RemoveSecretChatMasterFiles(path)
+-		|| !RemoveSecretChatKeystoreElements(path, elements)) {
+-		LOG(("SecretChats Error: logout could not remove master key."));
+-	}
+-	for (const auto &file : QDir(path).entryList(
+-		{ u"secret-chats.db"_q, u"secret-chats.db-*"_q,
+-			u"secret-chats.db.anchor"_q, u"secret-chats.db.anchor-*"_q },
+-			QDir::Files)) {
+-		if (!QFile::remove(path + file)) {
+-			LOG(("SecretChats Error: logout could not remove store file."));
++	_secretChatDatabase.reset();
++	_secretChatMaster.reset();
++	_localKey.reset();
++	const auto folder = QFileInfo(QDir(path).absolutePath());
++	if (!folder.exists()
++		&& !folder.isSymLink()
++		&& !_logoutAnchor
++		&& !_secretChatWriterLock) {
++		return RemoveSecretChatKeystoreElements(
++			path,
++			{
++				SecretChatKeystoreElement(path),
++			}) ? EraseResult::Done
++			: EraseResult::Failed;
++	}
++	if (!SafeFolder(path)
++		|| QFileInfo(path + u"secret-chats.db.lock"_q).isSymLink()) {
++		return EraseResult::Failed;
++	}
++	if (!_secretChatWriterLock) {
++		if (!_logoutAnchor && !unowned) {
++			if (const auto anchor = ReadAnchor(path); !anchor.isEmpty()) {
++				_logoutAnchor = anchor;
++			}
++		}
++		_secretChatWriterLock = LockSecretChatStore(path);
++		if (!_secretChatWriterLock) {
++			return (_logoutAnchor && !_logoutAnchor->isEmpty())
++				? EraseResult::Busy
++				: EraseResult::Failed;
++		}
++		if (unowned
++			&& (hasSecretChatDatabase() || !ReadAnchor(path).isEmpty())) {
++			return EraseResult::Failed;
+@@ -94,2 +153,9 @@
+-	SweepSecretMediaCaches(path, {});
+-	close();
++	if (_logoutAnchor
++		&& (_logoutAnchor->isEmpty()
++			|| *_logoutAnchor != ReadAnchor(path))) {
++		return EraseResult::Failed;
++	}
++	if (!_logoutAnchor) {
++		_logoutAnchor = ReadAnchor(path);
++	}
++	return eraseLocked() ? EraseResult::Done : EraseResult::Failed;
+@@ -102,0 +169,9 @@
++	const auto marker = QFileInfo(_basePath + u"secret-chats.db.logout"_q);
++	if (marker.exists() || marker.isSymLink()) {
++		_logoutAnchor = ReadAnchor(_basePath);
++		_existing = _secretChatsIndexUnreadable = true;
++		_secretChatDatabaseVersionUnsupported = !_logoutAnchor->isEmpty();
++		auto result = opening();
++		result.interruptedLogout = _logoutAnchor;
++		return result;
++	}
+@@ -172,0 +248,1 @@
++	_logoutAnchor.reset();
+@@ -211,0 +288,3 @@
++		if (!_logoutAnchor) {
++			_logoutAnchor = ReadAnchor(_basePath);
++		}
+@@ -212,0 +292,3 @@
++		if (_secretChatWriterLock && _logoutAnchor->isEmpty()) {
++			_logoutAnchor.reset();
++		}
+@@ -263,0 +346,1 @@
++	_logoutAnchor = ReadAnchor(_basePath);
+@@ -284,19 +366,0 @@
+-void Store::removeSecretChatMediaCacheDirsExcept(
+-		const std::vector<QString> &except) {
+-	auto good = base::flat_set<QString>();
+-	good.reserve(except.size());
+-	for (const auto &path : except) {
+-		good.emplace(QDir(path).dirName());
+-	}
+-	const auto entries = QDir(_basePath).entryInfoList(
+-		QDir::Dirs | QDir::NoDotAndDotDot);
+-	for (const auto &entry : entries) {
+-		const auto name = entry.fileName();
+-		if (name.startsWith(SecretChatMediaCacheFolder())
+-			&& !entry.isSymLink()
+-			&& !good.contains(name)) {
+-			QDir(entry.absoluteFilePath()).removeRecursively();
+-		}
+-	}
+-}
+-
+@@ -336,0 +401,2 @@
++	i->second.cachePresent = SecretChatCacheFiles::Recover(
++		_basePath + SecretChatMediaCacheFolder() + ToFilePart(cacheId));
+
+diff --git a/Telegram/SourceFiles/storage/storage_secret_chat_store.h b/Telegram/SourceFiles/storage/storage_secret_chat_store.h
+@@ -11,1 +10,0 @@
+-#include "storage/storage_account_secret_chat_queries.h"
+@@ -26,0 +26,1 @@
++	bool cachePresent = false;
+@@ -49,0 +50,1 @@
++	std::optional<QByteArray> interruptedLogout;
+@@ -74,2 +75,6 @@
+-	void logout(const QString &path);
+-	void release();
++	enum class EraseResult { Done, Busy, Failed };
++	[[nodiscard]] EraseResult logout(
++		const QString &path,
++		std::optional<QByteArray> expected);
++	[[nodiscard]] QByteArray logoutAnchor() const;
++	void markInterruptedLogout();
+@@ -84,1 +89,5 @@
+-	using DeferredSecretMessage = Storage::DeferredSecretMessage;
++	struct DeferredSecretMessage {
++		SecretChatId chatId;
++		uint64 randomId = 0;
++		QByteArray data;
++	};
+@@ -146,1 +155,1 @@
+-		const QByteArray &payload,
++		QByteArray payload,
+@@ -186,1 +195,1 @@
+-		const QString &folded);
++		QString folded);
+@@ -201,1 +210,1 @@
+-		const details::SecretChatLogOp &op);
++		details::SecretChatLogOp op);
+@@ -214,2 +222,0 @@
+-	void removeSecretChatMediaCacheDirsExcept(
+-		const std::vector<QString> &except);
+@@ -238,0 +246,2 @@
++	std::optional<QByteArray> _logoutAnchor;
++	[[nodiscard]] bool eraseLocked();
+

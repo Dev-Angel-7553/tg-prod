@@ -1,0 +1,132 @@
+diff --git a/Telegram/SourceFiles/storage/details/storage_file_utilities.cpp b/Telegram/SourceFiles/storage/details/storage_file_utilities.cpp
+@@ -14,0 +15,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -642,0 +644,1 @@
++	SecretChats::WipeAndClear(data);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -1147,0 +1148,3 @@
++	const auto wipeBody = gsl::finally([&] {
++		SecretChats::WipeAndClear(body);
++	});
+@@ -1214,0 +1218,3 @@
++		const auto wipePayload = gsl::finally([&] {
++			SecretChats::WipeAndClear(payload);
++		});
+@@ -1397,0 +1404,3 @@
++	const auto wipeBody = gsl::finally([&] {
++		SecretChats::WipeAndClear(body);
++	});
+@@ -1420,0 +1430,3 @@
++	const auto wipeFrame = gsl::finally([&] {
++		SecretChats::WipeAndClear(frame);
++	});
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log_batch.cpp
+@@ -10,0 +11,3 @@
++#include "secret_chats/secret_chats_encryption.h"
++
++#include <gsl/gsl>
+@@ -17,0 +21,6 @@
++void WipePayloads(std::vector<SecretChatLogBatchEntry> &entries) {
++	for (auto &entry : entries) {
++		SecretChats::WipeAndClear(entry.payload);
++	}
++}
++
+@@ -73,1 +82,5 @@
+-	entries->clear();
++	const auto wipeDecoded = [&] {
++		WipePayloads(*entries);
++		entries->clear();
++	};
++	wipeDecoded();
+@@ -76,0 +90,1 @@
++			wipeDecoded();
+@@ -89,0 +104,1 @@
++			wipeDecoded();
+@@ -101,1 +116,5 @@
+-	return (offset == size);
++	if (offset != size) {
++		wipeDecoded();
++		return false;
++	}
++	return true;
+@@ -111,0 +131,1 @@
++	const auto wipe = gsl::finally([&] { WipePayloads(decoded); });
+@@ -144,0 +165,1 @@
++		const auto wipe = gsl::finally([&] { WipePayloads(records); });
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -115,0 +116,12 @@
++void RestoreMasterFile(const QString &path, const QByteArray &bytes) {
++	if (!bytes.isEmpty()) {
++		if (!WriteMasterFile(path, bytes)) {
++			LOG(("SecretChats Error: could not restore the master key "
++				"file."));
++		}
++	} else if (QFile::exists(path) && !QFile::remove(path)) {
++		LOG(("SecretChats Error: could not remove the master key "
++			"file."));
++	}
++}
++
+@@ -268,0 +281,2 @@
++	const auto wipeState = gsl::finally([&] {
++		OPENSSL_cleanse(&state, sizeof(state)); });
+@@ -325,3 +339,6 @@
+-	if (!WriteMasterFile(MasterFileName(_basePath, true), out)
+-		|| (_explicitProtection && ReadMasterBytes(MasterFileName(_basePath,
+-			true)) != out)
++	const auto mirrorPath = MasterFileName(_basePath, true);
++	const auto previousMirror = ReadMasterBytes(mirrorPath);
++	if (!WriteMasterFile(mirrorPath, out)) {
++		return false;
++	}
++	if ((_explicitProtection && ReadMasterBytes(mirrorPath) != out)
+@@ -328,0 +346,1 @@
++		RestoreMasterFile(mirrorPath, previousMirror);
+@@ -515,0 +534,2 @@
++			const auto wipeCtr = gsl::finally([&] {
++				OPENSSL_cleanse(&ctr, sizeof(ctr)); });
+@@ -537,0 +558,8 @@
++	const auto wipeKeys = gsl::finally([&] {
++		if (mainKey) {
++			SecretChats::WipeAndClear(*mainKey);
++		}
++		if (mirrorKey) {
++			SecretChats::WipeAndClear(*mirrorKey);
++		}
++	});
+@@ -650,7 +677,0 @@
+-	if (fromMirror) {
+-		if (mainKey) {
+-			SecretChats::WipeAndClear(*mainKey);
+-		}
+-	} else if (mirrorKey) {
+-		SecretChats::WipeAndClear(*mirrorKey);
+-	}
+@@ -888,0 +910,2 @@
++	const auto wipeCtr = gsl::finally([&] {
++		OPENSSL_cleanse(&ctr, sizeof(ctr)); });
+@@ -914,4 +936,0 @@
+-		if (ReadMasterBytes(main) == original && ReadMasterBytes(mirror) !=
+-			original) {
+-			(void)WriteMasterFile(mirror, original);
+-		}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_drafts.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_drafts.cpp
+@@ -3,0 +4,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -6,0 +8,2 @@
++#include <gsl/gsl>
++
+@@ -22,2 +25,5 @@
+-			if (!db || !db->put(id.bare, Collection::Draft, int(part),
+-					data.data.mid(sizeof(quint32)))) {
++			auto payload = data.data.mid(sizeof(quint32));
++			const auto wipe = gsl::finally(
++				[&] { SecretChats::WipeAndClear(payload); });
++			if (!db
++				|| !db->put(id.bare, Collection::Draft, int(part), payload)) {
+

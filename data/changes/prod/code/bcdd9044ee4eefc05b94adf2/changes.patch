@@ -1,0 +1,150 @@
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -58,0 +59,1 @@
++		SecretChats::WipeAndClear(block);
+@@ -59,0 +61,1 @@
++		SecretChats::WipeAndClear(data);
+@@ -63,1 +65,4 @@
+-	return result.left(size);
++	auto out = result.left(size);
++	SecretChats::WipeAndClear(result);
++	SecretChats::WipeAndClear(block);
++	return out;
+@@ -67,5 +72,3 @@
+-	auto random = bytes::vector(size);
+-	bytes::set_random(random);
+-	return QByteArray(
+-		reinterpret_cast<const char*>(random.data()),
+-		size);
++	auto result = QByteArray(int(size), Qt::Uninitialized);
++	bytes::set_random(bytes::make_detached_span(result));
++	return result;
+@@ -87,3 +90,4 @@
+-	return EqualBytes(
+-		parsed.seal,
+-		HmacSha256(FileSealKey(key, element), parsed.macData));
++	auto sealKey = FileSealKey(key, element);
++	const auto expected = HmacSha256(sealKey, parsed.macData);
++	SecretChats::WipeAndClear(sealKey);
++	return EqualBytes(parsed.seal, expected);
+@@ -258,2 +262,2 @@
+-	const auto wrap = wrapKey(type, secret, wrapper.salt);
+-	const auto mac = macKey(type, secret, wrapper.salt);
++	auto wrap = wrapKey(type, secret, wrapper.salt);
++	auto mac = macKey(type, secret, wrapper.salt);
+@@ -260,0 +265,1 @@
++	SecretChats::WipeAndClear(wrap);
+@@ -263,0 +269,1 @@
++	SecretChats::WipeAndClear(mac);
+@@ -270,1 +276,1 @@
+-	const auto mac = macKey(wrapper.type, secret, wrapper.salt);
++	auto mac = macKey(wrapper.type, secret, wrapper.salt);
+@@ -271,0 +278,1 @@
++	SecretChats::WipeAndClear(mac);
+@@ -311,1 +318,3 @@
+-	out.append(HmacSha256(FileSealKey(_key, element), out));
++	auto sealKey = FileSealKey(_key, element);
++	out.append(HmacSha256(sealKey, out));
++	SecretChats::WipeAndClear(sealKey);
+@@ -339,0 +349,5 @@
++		const auto wipeOsSecret = gsl::finally([&] {
++			if (osSecret) {
++				SecretChats::WipeAndClear(*osSecret);
++			}
++		});
+@@ -365,0 +380,1 @@
++		SecretChats::WipeAndClear(_key);
+@@ -395,0 +411,5 @@
++	const auto wipeOsSecret = gsl::finally([&] {
++		if (osSecret) {
++			SecretChats::WipeAndClear(*osSecret);
++		}
++	});
+@@ -445,2 +465,7 @@
+-			const auto valid = (state.version == kLegacyVersion)
+-				? EqualBytes(
++			auto valid = false;
++			if (state.version == kLegacyVersion) {
++				auto legacyMac = macKey(
++					kWrapOsKeystore,
++					secret,
++					wrapper.salt);
++				valid = EqualBytes(
+@@ -449,4 +474,1 @@
+-						macKey(
+-							kWrapOsKeystore,
+-							secret,
+-							wrapper.salt),
++						legacyMac,
+@@ -455,2 +477,5 @@
+-							raw)))
+-				: opensWrapper(wrapper, secret);
++							raw)));
++				SecretChats::WipeAndClear(legacyMac);
++			} else {
++				valid = opensWrapper(wrapper, secret);
++			}
+@@ -460,4 +485,1 @@
+-			const auto wrap = wrapKey(
+-				raw.type,
+-				secret,
+-				wrapper.salt);
++			auto wrap = wrapKey(raw.type, secret, wrapper.salt);
+@@ -468,0 +491,1 @@
++			SecretChats::WipeAndClear(wrap);
+@@ -471,0 +495,1 @@
++				SecretChats::WipeAndClear(key);
+@@ -475,0 +500,1 @@
++				SecretChats::WipeAndClear(key);
+@@ -486,2 +511,2 @@
+-	const auto mainKey = parsed ? openState(*parsed) : std::nullopt;
+-	const auto mirrorKey = mirror ? openState(*mirror) : std::nullopt;
++	auto mainKey = parsed ? openState(*parsed) : std::nullopt;
++	auto mirrorKey = mirror ? openState(*mirror) : std::nullopt;
+@@ -592,0 +618,1 @@
++	SecretChats::WipeAndClear(_key);
+@@ -593,0 +620,7 @@
++	if (fromMirror) {
++		if (mainKey) {
++			SecretChats::WipeAndClear(*mainKey);
++		}
++	} else if (mirrorKey) {
++		SecretChats::WipeAndClear(*mirrorKey);
++	}
+@@ -792,0 +826,5 @@
++	const auto wipeSecret = gsl::finally([&] {
++		if (secret) {
++			SecretChats::WipeAndClear(*secret);
++		}
++	});
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -168,0 +169,16 @@
++void RemoveSecretChatLogFiles(const QString &base) {
++	for (const auto suffix : {
++		"",
++		"c",
++		"a",
++		"at",
++		"j",
++		"jt",
++		"i",
++		"it"
++	}) {
++		QFile::remove(base + suffix);
++	}
++	QFile::remove(base + u".corrupt"_q);
++}
++
+@@ -4059,5 +4075,1 @@
+-			for (const auto suffix : {
+-				"", "c", "a", "at", "j", "jt", "i", "it" }) {
+-				QFile::remove(prefix + suffix);
+-			}
+-			QFile::remove(prefix + u".corrupt"_q);
++			RemoveSecretChatLogFiles(prefix);
+@@ -4067,0 +4080,4 @@
++		RemoveSecretChatLogFiles(
++			_basePath
++				+ ToFilePart(
++			i->second.outboxLog));
+

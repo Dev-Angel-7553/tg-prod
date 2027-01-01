@@ -1,0 +1,2067 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat.cpp
+@@ -22,0 +23,1 @@
++#include "data/data_photo_media.h"
+@@ -40,0 +42,1 @@
++#include "secret_chats/secret_chats_search_text.h"
+@@ -47,1 +48,0 @@
+-#include <bit>
+@@ -204,2 +204,0 @@
+-	_searchLoadTimer.setCallback([=] { processSearchLoadChunk(); });
+-	_searchBackfillTimer.setCallback([=] { backfillSearchSlotsChunk(); });
+@@ -459,1 +458,1 @@
+-	wipeSearchSlots();
++	invalidateSearchCache();
+@@ -692,0 +692,1 @@
++	_owner->scheduleDeferredInboundReplay(id());
+@@ -977,1 +977,1 @@
+-	clearSearchSlotsLocal();
++	invalidateSearchCache();
+@@ -1016,1 +1015,0 @@
+-			dropSearchSlot(record->msgId);
+@@ -1244,1 +1243,1 @@
+-	wipeSearchSlots();
++	invalidateSearchCache();
+@@ -1555,1 +1554,2 @@
+-		if (!decryptPending(i->second)) {
++		auto next = i->second;
++		if (!decryptPending(next)) {
+@@ -1565,1 +1564,0 @@
+-		auto next = i->second;
+@@ -1931,1 +1929,0 @@
+-			dropSearchSlot(record->msgId);
+@@ -2230,1 +2227,0 @@
+-	dropSearchSlot(msgId);
+@@ -2461,0 +2459,3 @@
++		if (const auto active = livePhoto->activeMediaView()) {
++			active->wipeBytes();
++		}
+@@ -2465,0 +2466,3 @@
++		if (const auto active = envelopePhoto->activeMediaView()) {
++			active->wipeBytes();
++		}
+@@ -2650,2 +2653,6 @@
+-			if (!record.payloadLoaded
+-				|| record.payloadUnreadable) {
++			if (record.payloadUnreadable) {
++				deadlines.emplace(
++					record.msgId,
++					now + record.ttl);
++				continue;
++			} else if (!record.payloadLoaded) {
+@@ -2732,1 +2739,4 @@
+-		if (!record.payloadLoaded || record.payloadUnreadable) {
++		if (record.payloadUnreadable) {
++			deadlines.emplace(record.msgId, readAt + record.ttl);
++			continue;
++		} else if (!record.payloadLoaded) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -15,1 +14,0 @@
+-#include "secret_chats/secret_chats_chat_search.h"
+@@ -19,1 +17,0 @@
+-#include "secret_chats/secret_chats_search.h"
+@@ -153,20 +150,0 @@
+-	struct SearchStats {
+-		int slots = 0;
+-		int candidates = 0;
+-		int payloadReads = 0;
+-		int verified = 0;
+-		int unindexed = 0;
+-		quint64 sqlPayloadRows = 0;
+-		crl::time elapsed = 0;
+-	};
+-	struct SearchLoadStats {
+-		crl::time keys = 0;
+-		crl::time replay = 0;
+-		crl::time sort = 0;
+-		crl::time open = 0;
+-		crl::time deserialize = 0;
+-		int entries = 0;
+-		int opened = 0;
+-		int64 frames = 0;
+-		int64 records = 0;
+-	};
+@@ -177,22 +154,0 @@
+-	[[nodiscard]] const SearchStats &lastSearchStats() const {
+-		return _lastSearchStats;
+-	}
+-	[[nodiscard]] const SearchLoadStats &searchLoadStats() const {
+-		return _searchLoadStats;
+-	}
+-	[[nodiscard]] crl::time searchLoadTotal() const;
+-	[[nodiscard]] bool searchLoadDone() const {
+-		return _searchLoadDone;
+-	}
+-	// Diagnostics for test hooks; the sketch never exposes text.
+-	[[nodiscard]] QString searchSlotInfo(MsgId msgId) const;
+-	[[nodiscard]] int searchSlotCount() const {
+-		return int(_searchSlots.size());
+-	}
+-	[[nodiscard]] int searchUnindexedCount() const;
+-	void loadSearchIndexForTest() {
+-		ensureSearchSlots();
+-		while (_searchSlotsLoaded && !_searchLoadDone) {
+-			processSearchLoadChunk();
+-		}
+-	}
+@@ -200,6 +155,0 @@
+-		wipeSearchSlots();
+-	}
+-	[[nodiscard]] bool searchSlotsLoadedForTest() const {
+-		return _searchSlotsLoaded;
+-	}
+-	void clearSearchCacheForTest() {
+@@ -429,14 +378,0 @@
+-	void ensureSearchSlots();
+-	void startSearchLoad();
+-	void processSearchLoadChunk();
+-	void finishSearchLoad();
+-	void clearSearchLoad();
+-	void scheduleSearchBackfill();
+-	void backfillSearchSlotsChunk();
+-	void clearSearchSlotsLocal();
+-	void updateSearchSlot(int64 msgId, const Search::Slot &slot);
+-	void dropSearchSlot(int64 msgId);
+-	[[nodiscard]] const Search::Slot *findSearchSlot(int64 msgId) const;
+-	[[nodiscard]] bool searchSlotMissing(int64 msgId) const;
+-	void wipeSearchSlots();
+-	void buildSearchCache(const QString &trimmed, const QString &folded);
+@@ -533,1 +468,0 @@
+-	std::vector<SearchSlotEntry> _searchSlots;
+@@ -535,10 +469,0 @@
+-	SearchStats _lastSearchStats;
+-	SearchLoadStats _searchLoadStats;
+-	std::vector<Storage::details::SecretChatLogEntry> _searchPending;
+-	base::Timer _searchLoadTimer;
+-	base::Timer _searchBackfillTimer;
+-	bool _searchSlotsLoaded = false;
+-	bool _searchLoadDone = false;
+-	int _searchPendingIndex = 0;
+-	bool _searchBackfillDone = false;
+-	int _searchBackfillIndex = -1;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp
+@@ -12,0 +13,1 @@
++#include "secret_chats/secret_chats_chat_search.h"
+@@ -16,1 +17,1 @@
+-#include "secret_chats/secret_chats_search.h"
++#include "secret_chats/secret_chats_search_text.h"
+@@ -205,1 +206,3 @@
+-	const auto slot = Search::BuildSlot(record.text, record.hasMedia);
++	auto folded = Searchable(record, base::unixtime::now())
++		? Search::Fold(record.text)
++		: QString();
+@@ -207,1 +210,4 @@
+-	const auto wipe = gsl::finally([&] { WipeAndClear(plain); });
++	const auto wipe = gsl::finally([&] {
++		WipeAndClear(plain);
++		WipeAndClear(folded);
++	});
+@@ -210,1 +216,2 @@
+-	const auto saved = session().local().secretChatTransaction([&] {
++	const auto saved = session().local().secretChatTransaction(
++		[&] {
+@@ -218,1 +225,1 @@
+-			|| !_owner->writeSearchSlot(
++			|| !session().local().indexSecretChatMessage(
+@@ -221,1 +228,1 @@
+-				Search::SerializeSlot(slot))
++				folded)
+@@ -240,1 +246,0 @@
+-		updateSearchSlot(record.msgId, slot);
+@@ -304,1 +310,5 @@
+-			&& record.fileMissing) {
++			&& record.fileMissing
++			&& !ranges::contains(
++				_state.outbox,
++				record.msgId,
++				&OutboxOp::msgId)) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_search.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_search.cpp
+@@ -15,1 +15,1 @@
+-#include "secret_chats/secret_chats_search.h"
++#include "secret_chats/secret_chats_search_text.h"
+@@ -18,2 +17,0 @@
+-#include <bit>
+-
+@@ -23,6 +20,0 @@
+-[[nodiscard]] bool Searchable(const HistoryRecord &record, TimeId now) {
+-	return !record.ttlChange
+-		&& !record.screenshot
+-		&& !ExpiredAt(record.destroyAt, now);
+-}
+-
+@@ -44,372 +36,5 @@
+-void Chat::ensureSearchSlots() {
+-	if (_searchSlotsLoaded) {
+-		return;
+-	}
+-	startSearchLoad();
+-}
+-
+-void Chat::startSearchLoad() {
+-	_searchSlotsLoaded = true;
+-	_searchLoadDone = false;
+-	_searchPendingIndex = 0;
+-	_searchLoadStats = SearchLoadStats();
+-	auto stats = Instance::SearchLoadStats();
+-	_searchPending = _owner->readSearchEntries(id(), &stats);
+-	_searchLoadStats.keys = stats.keys;
+-	_searchLoadStats.replay = stats.replay;
+-	_searchLoadStats.entries = stats.entries;
+-	_searchLoadStats.frames = stats.frames;
+-	_searchLoadStats.records = stats.records;
+-	const auto started = crl::now();
+-	std::sort(
+-		_searchPending.begin(),
+-		_searchPending.end(),
+-		[](const auto &a, const auto &b) { return a.key < b.key; });
+-	_searchLoadStats.sort = crl::now() - started;
+-	_searchSlots.reserve(_searchPending.size());
+-	_searchLoadTimer.callOnce(0);
+-}
+-
+-crl::time Chat::searchLoadTotal() const {
+-	return _searchLoadStats.keys
+-		+ _searchLoadStats.replay
+-		+ _searchLoadStats.sort
+-		+ _searchLoadStats.open
+-		+ _searchLoadStats.deserialize;
+-}
+-
+-void Chat::processSearchLoadChunk() {
+-	if (!_searchSlotsLoaded || _searchLoadDone) {
+-		return;
+-	}
+-	constexpr auto kOpenChunk = 512;
+-	auto opened = std::vector<Instance::SearchSlot>();
+-	const auto openStarted = crl::now();
+-	const auto consumed = _owner->openSearchSlots(
+-		id(),
+-		_searchPending,
+-		_searchPendingIndex,
+-		kOpenChunk,
+-		&opened);
+-	_searchPendingIndex += consumed;
+-	_searchLoadStats.open += crl::now() - openStarted;
+-	const auto deserializeStarted = crl::now();
+-	const auto loaded = int(_searchSlots.size());
+-	for (auto &entry : opened) {
+-		auto slot = Search::DeserializeSlot(entry.slot);
+-		WipeAndClear(entry.slot);
+-		if (!slot) {
+-			continue;
+-		}
+-		_searchSlots.push_back({ entry.msgId, std::move(*slot) });
+-		++_searchLoadStats.opened;
+-	}
+-	_searchLoadStats.deserialize += crl::now() - deserializeStarted;
+-	if (int(_searchSlots.size()) != loaded) {
+-		const auto split = int(ranges::lower_bound(
+-			begin(_searchSlots),
+-			begin(_searchSlots) + loaded,
+-			_searchSlots[loaded].msgId,
+-			ranges::less(),
+-			&SearchSlotEntry::msgId)
+-			- begin(_searchSlots));
+-		std::inplace_merge(
+-			begin(_searchSlots) + split,
+-			begin(_searchSlots) + loaded,
+-			end(_searchSlots),
+-			[](const auto &a, const auto &b) {
+-				return a.msgId < b.msgId;
+-			});
+-		const auto unique = std::unique(
+-			begin(_searchSlots) + split,
+-			end(_searchSlots),
+-			[](const auto &a, const auto &b) {
+-				return a.msgId == b.msgId;
+-			});
+-		for (auto i = unique; i != end(_searchSlots); ++i) {
+-			Search::WipeSlot(i->slot);
+-		}
+-		_searchSlots.erase(unique, end(_searchSlots));
+-	}
+-	if (_searchPendingIndex >= int(_searchPending.size())) {
+-		finishSearchLoad();
+-	} else {
+-		_searchLoadTimer.callOnce(0);
+-	}
+-}
+-
+-void Chat::finishSearchLoad() {
+-	_searchLoadDone = true;
+-	_searchPending.clear();
+-	_searchPending.shrink_to_fit();
+-	scheduleSearchBackfill();
+-
+-}
+-
+-void Chat::clearSearchLoad() {
+-	_searchLoadTimer.cancel();
+-	_searchPending.clear();
+-	_searchPending.shrink_to_fit();
+-	_searchPendingIndex = 0;
+-	_searchLoadDone = false;
+-	_searchLoadStats = SearchLoadStats();
+-}
+-
+-void Chat::scheduleSearchBackfill() {
+-	if (_searchBackfillDone) {
+-		return;
+-	}
+-	if (_searchBackfillIndex < 0) {
+-		_searchBackfillIndex = int(_history.size()) - 1;
+-	}
+-	if (_searchBackfillIndex < 0) {
+-		_searchBackfillDone = true;
+-		return;
+-	}
+-	_searchBackfillTimer.callOnce(0);
+-}
+-
+-void Chat::backfillSearchSlotsChunk() {
+-	if (!_searchSlotsLoaded || !_searchLoadDone) {
+-		return;
+-	}
+-	_searchBackfillIndex = std::min(
+-		_searchBackfillIndex,
+-		int(_history.size()) - 1);
+-	constexpr auto kChunk = 64;
+-	constexpr auto kIterations = 4096;
+-	auto pending = std::vector<Instance::SearchSlot>();
+-	auto built = std::vector<Search::Slot>();
+-	auto processed = 0;
+-	auto iterations = 0;
+-	while (_searchBackfillIndex >= 0
+-		&& processed != kChunk
+-		&& iterations != kIterations) {
+-		++iterations;
+-		const auto index = _searchBackfillIndex--;
+-		const auto &record = _history[index];
+-		if (!record.payloadSealed
+-			|| record.payloadUnreadable
+-			|| !searchSlotMissing(record.msgId)) {
+-			continue;
+-		}
+-		const auto wasLoaded = record.payloadLoaded;
+-		ensurePayloadAt(index);
+-		const auto &loaded = _history[index];
+-		if (loaded.payloadUnreadable) {
+-			continue;
+-		}
+-		built.push_back(
+-			Search::BuildSlot(
+-			loaded.text,
+-			loaded.hasMedia));
+-		pending.push_back({
+-			.msgId = loaded.msgId,
+-			.slot = Search::SerializeSlot(built.back()),
+-		});
+-		++processed;
+-		if (!wasLoaded
+-			&& !(index >= _windowLo && index <= _windowHi)) {
+-			unloadPayloadAt(index);
+-		}
+-	}
+-	if (!pending.empty()) {
+-		const auto written = _owner->writeSearchSlots(
+-			id(),
+-			pending);
+-		for (auto i = 0; i != int(pending.size()); ++i) {
+-			if (written[i]) {
+-				updateSearchSlot(pending[i].msgId, built[i]);
+-			} else {
+-				dropSearchSlot(pending[i].msgId);
+-			}
+-		}
+-	}
+-	if (_searchBackfillIndex >= 0) {
+-		_searchBackfillTimer.callOnce(4);
+-	} else {
+-		_searchBackfillDone = true;
+-	}
+-}
+-
+-const Search::Slot *Chat::findSearchSlot(int64 msgId) const {
+-	const auto i = ranges::lower_bound(
+-		_searchSlots,
+-		msgId,
+-		ranges::less(),
+-		&SearchSlotEntry::msgId);
+-	return (i != end(_searchSlots) && i->msgId == msgId)
+-		? &i->slot
+-		: nullptr;
+-}
+-
+-bool Chat::searchSlotMissing(int64 msgId) const {
+-	return !findSearchSlot(msgId);
+-}
+-
+-void Chat::updateSearchSlot(int64 msgId, const Search::Slot &slot) {
+-	if (!_searchSlotsLoaded) {
+-		return;
+-	}
+-	const auto i = ranges::lower_bound(
+-		_searchSlots,
+-		msgId,
+-		ranges::less(),
+-		&SearchSlotEntry::msgId);
+-	if (i != end(_searchSlots) && i->msgId == msgId) {
+-		i->slot = slot;
+-	} else {
+-		_searchSlots.insert(i, { msgId, slot });
+-	}
+-}
+-
+-void Chat::dropSearchSlot(int64 msgId) {
+-	if (!_searchSlotsLoaded) {
+-		return;
+-	}
+-	const auto i = ranges::lower_bound(
+-		_searchSlots,
+-		msgId,
+-		ranges::less(),
+-		&SearchSlotEntry::msgId);
+-	if (i != end(_searchSlots) && i->msgId == msgId) {
+-		Search::WipeSlot(i->slot);
+-		_searchSlots.erase(i);
+-	}
+-}
+-
+-void Chat::clearSearchSlotsLocal() {
+-	wipeSearchSlots();
+-	invalidateSearchCache();
+-}
+-
+-void Chat::wipeSearchSlots() {
+-	for (auto &entry : _searchSlots) {
+-		Search::WipeSlot(entry.slot);
+-	}
+-	_searchSlots.clear();
+-	_searchSlots.shrink_to_fit();
+-	_searchSlotsLoaded = false;
+-	clearSearchLoad();
+-	_searchBackfillIndex = -1;
+-	_searchBackfillDone = false;
+-	_searchBackfillTimer.cancel();
+-	invalidateSearchCache();
+-}
+-
+-int Chat::searchUnindexedCount() const {
+-	auto result = 0;
+-	for (const auto &record : _history) {
+-		if (record.ttlChange || record.screenshot) {
+-			continue;
+-		}
+-		if (searchSlotMissing(record.msgId)) {
+-			++result;
+-		}
+-	}
+-	return result;
+-}
+-
+-QString Chat::searchSlotInfo(MsgId msgId) const {
+-	const auto slot = findSearchSlot(msgId.bare);
+-	if (!slot) {
+-		return u"missing"_q;
+-	}
+-	auto bits = 0;
+-	for (const auto word : slot->bloom) {
+-		bits += std::popcount(word);
+-	}
+-	return u"v=%1 flags=%2 unique=%3 bits=%4 overflow=%5 empty=%6"_q
+-		.arg(Search::kSlotVersion)
+-		.arg(int(slot->flags))
+-		.arg(int(slot->unique))
+-		.arg(bits)
+-		.arg(slot->overflow() ? 1 : 0)
+-		.arg(slot->empty() ? 1 : 0);
+-}
+-
+-void Chat::buildSearchCache(
+-		const QString &trimmed,
+-		const QString &folded) {
+-	const auto started = crl::now();
+-	const auto loadsBefore
+-		= session().local().secretChatPayloadRowsRead();
+-	auto stats = SearchStats();
+-	auto &cache = _searchCache;
+-	cache.folded = folded;
+-	cache.matches.clear();
+-	const auto useFilter = int(folded.size())
+-		>= Search::kShortQueryLimit;
+-	const auto now = base::unixtime::now();
+-	auto candidates = std::vector<int>();
+-	for (auto i = 0; i != int(_history.size()); ++i) {
+-		const auto &record = _history[i];
+-		if (!Searchable(record, now)) {
+-			continue;
+-		}
+-		++stats.slots;
+-		const auto slot = findSearchSlot(record.msgId);
+-		if (slot) {
+-			if (slot->empty()) {
+-				continue;
+-			}
+-			if (useFilter
+-				&& !Search::SlotMayMatch(
+-				*slot,
+-				folded)) {
+-				continue;
+-			}
+-		} else {
+-			if (record.payloadUnreadable) {
+-				continue;
+-			}
+-			++stats.unindexed;
+-		}
+-		++stats.candidates;
+-		candidates.push_back(i);
+-	}
+-	constexpr auto kBatch = 256;
+-	for (auto start = 0; start < int(
+-		candidates.size()); start += kBatch) {
+-		const auto till = std::min(
+-			start + kBatch,
+-			int(candidates.size()));
+-		auto indexes = std::vector<int>(
+-			candidates.begin() + start,
+-			candidates.begin() + till);
+-		auto wasLoaded = std::vector<char>(indexes.size(), 0);
+-		for (auto j = 0; j != int(indexes.size()); ++j) {
+-			wasLoaded[j]
+-				= _history[indexes[j]].payloadLoaded ? 1 : 0;
+-		}
+-		ensurePayloadsAt(indexes);
+-		for (auto j = 0; j != int(indexes.size()); ++j) {
+-			const auto index = indexes[j];
+-			const auto &record = _history[index];
+-			++stats.verified;
+-			if (!wasLoaded[j]) {
+-				++stats.payloadReads;
+-			}
+-			if (!record.payloadUnreadable
+-				&& Search::Matches(record.text, trimmed)) {
+-				cache.matches.push_back(record.msgId);
+-			}
+-		}
+-		for (auto j = 0; j != int(indexes.size()); ++j) {
+-			const auto index = indexes[j];
+-			if (!wasLoaded[j]
+-				&& !(index >= _windowLo
+-					&& index <= _windowHi)) {
+-				unloadPayloadAt(index);
+-			}
+-		}
+-	}
+-	std::sort(
+-		cache.matches.begin(),
+-		cache.matches.end(),
+-		std::greater<>());
+-	cache.valid = true;
+-	stats.sqlPayloadRows = session().local().secretChatPayloadRowsRead()
+-		- loadsBefore;
+-	stats.elapsed = crl::now() - started;
+-	_lastSearchStats = stats;
++[[nodiscard]] bool Searchable(const HistoryRecord &record, TimeId now) {
++	return !record.ttlChange
++		&& !record.screenshot
++		&& !record.payloadUnreadable
++		&& !ExpiredAt(record.destroyAt, now);
+@@ -422,1 +46,0 @@
+-	const auto started = crl::now();
+@@ -428,2 +52,2 @@
+-	ensureSearchSlots();
+-	const auto folded = Search::Fold(trimmed);
++	auto folded = Search::Fold(trimmed);
++	const auto wipe = gsl::finally([&] { WipeAndClear(folded); });
+@@ -431,1 +55,10 @@
+-		buildSearchCache(trimmed, folded);
++		auto matches = session().local().searchSecretChatMessages(
++			id(),
++			folded);
++		if (!matches) {
++			return result;
++		}
++		invalidateSearchCache();
++		_searchCache.folded = std::move(folded);
++		_searchCache.matches = std::move(*matches);
++		_searchCache.valid = true;
+@@ -449,1 +81,0 @@
+-	_lastSearchStats.elapsed = crl::now() - started;
+@@ -455,1 +87,1 @@
+-	_searchCache.folded.clear();
++	WipeAndClear(_searchCache.folded);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_search.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat_search.h
+@@ -0,0 +1,7 @@
++/*
++This file is part of Telegram Desktop,
++the official desktop application for the Telegram messaging service.
++
++For license and copyright information please follow this link:
++https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
++*/
+@@ -3,1 +10,1 @@
+-#include "secret_chats/secret_chats_search.h"
++#include "base/basic_types.h"
+@@ -7,4 +14,3 @@
+-struct SearchSlotEntry {
+-	int64 msgId = 0;
+-	Search::Slot slot;
+-};
++struct HistoryRecord;
++
++[[nodiscard]] bool Searchable(const HistoryRecord &record, TimeId now);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp
+@@ -0,0 +1,387 @@
++#include "secret_chats/secret_chats_inbound.h"
++
++#include "api/api_updates.h"
++#include "apiwrap.h"
++#include "main/main_session.h"
++#include "secret_chats/secret_chats_chat.h"
++#include "secret_chats/secret_chats_instance.h"
++#include "secret_chats/secret_chats_store.h"
++#include "secret_chats/secret_chats_tl_view.h"
++#include "storage/storage_account.h"
++
++namespace SecretChats {
++namespace {
++
++constexpr auto kQtsGapWait = crl::time(700);
++constexpr auto kReceivedQueueDelay = crl::time(1000);
++constexpr auto kDeferredReplayBatch = 64;
++
++}
++
++InboundAdmission DeliverEncrypted(
++		not_null<Chat*> chat,
++		const MTPEncryptedMessage &message) {
++	return message.match(
++		[&](const MTPDencryptedMessage &data) {
++		const auto file = data.vfile().match([](
++				const MTPDencryptedFile &data) {
++			return EnvelopeFile{
++				.id = data.vid().v,
++				.accessHash = uint64(data.vaccess_hash().v),
++				.size = int64(data.vsize().v),
++				.dcId = data.vdc_id().v,
++				.fingerprint = data.vkey_fingerprint().v,
++			};
++		}, [](const MTPDencryptedFileEmpty &) { return EnvelopeFile(); });
++		return chat->handleEncrypted(
++			qba(data.vbytes()),
++			data.vdate().v,
++			file);
++	},
++		[&](const MTPDencryptedMessageService &data) {
++		return chat->handleEncrypted(
++			qba(data.vbytes()),
++			data.vdate().v,
++			{});
++	});
++}
++
++void Instance::handleUpdate(const MTPDupdateNewEncryptedMessage &data) {
++	if (!updatesAllowed()) {
++		return;
++	}
++	const auto qts = data.vqts().v;
++	if (_qts >= 0 && qts <= _qts) {
++		return;
++	}
++	if (_inboundStorageRefused) {
++		_pendingMessages.emplace(qts, data.vmessage());
++		scheduleDeletionRetry();
++		return;
++	}
++	if (_qts >= 0 && qts != _qts + 1) {
++		_pendingMessages.emplace(qts, data.vmessage());
++		if (!_qtsGapTimer.isActive()) {
++			_qtsGapTimer.callOnce(kQtsGapWait);
++		}
++		return;
++	}
++	if (!admitLiveMessage(data.vmessage(), qts)) {
++		_pendingMessages.emplace(qts, data.vmessage());
++		_inboundStorageRefused = true;
++		scheduleDeletionRetry();
++		return;
++	}
++	while (!_pendingMessages.empty()
++		&& _pendingMessages.begin()->first == _qts + 1) {
++		const auto next = _pendingMessages.begin();
++		if (!admitLiveMessage(next->second, next->first)) {
++			_inboundStorageRefused = true;
++			scheduleDeletionRetry();
++			break;
++		}
++		_pendingMessages.erase(_pendingMessages.begin());
++	}
++	if (_pendingMessages.empty()) {
++		_qtsGapTimer.cancel();
++	}
++}
++
++void Instance::applyDifference(
++		const QVector<MTPEncryptedMessage> &messages,
++		int32 stateQts) {
++	if (!updatesAllowed()) {
++		return;
++	}
++	auto refused = QVector<MTPEncryptedMessage>();
++	auto deferred = QVector<MTPEncryptedMessage>();
++	for (const auto &message : messages) {
++		switch (processMessage(message)) {
++		case InboundAdmission::Accepted: break;
++		case InboundAdmission::Defer: deferred.push_back(message); break;
++		case InboundAdmission::RetryStorage: refused.push_back(message);
++			break;
++		}
++	}
++	const auto canAdvance = refused.empty()
++		&& !_inboundStorageRefused
++		&& stateQts > 0
++		&& stateQts > _qts;
++	const auto saved = canAdvance
++		? advanceQts(stateQts, deferred)
++		: saveDeferredInbound(deferred, std::nullopt);
++	if (!saved) {
++		refused += deferred;
++	}
++	if (!saved || !refused.empty() || _inboundStorageRefused) {
++		retainRefusedDifference(refused, stateQts);
++		_inboundStorageRefused = true;
++		scheduleDeletionRetry();
++		return;
++	}
++	while (!_pendingMessages.empty()
++		&& _pendingMessages.begin()->first <= _qts) {
++		_pendingMessages.erase(_pendingMessages.begin());
++	}
++	if (_pendingMessages.empty()) {
++		_qtsGapTimer.cancel();
++	}
++}
++
++Chat *Instance::loadStoredChat(SecretChatId id) {
++	const auto rawId = rawIdFromSecretChatId(id);
++	if (const auto existing = chatByRawId(rawId)) {
++		return existing;
++	}
++	auto &local = _session->local();
++	if (!local.hasStoredSecretChat(id)) {
++		return nullptr;
++	}
++	auto stored = local.readSecretChatSession(id);
++	if (!stored) {
++		LOG(("SecretChats Error: could not read session %1.").arg(rawId));
++		return nullptr;
++	}
++	const auto wipe = gsl::finally([&] {
++		WipeAndClear(stored->first);
++		WipeAndClear(stored->second);
++	});
++	auto state = DeserializeState(stored->first);
++	if (!state
++		|| state->rawId != rawId
++		|| !ApplyStateKeys(
++		*state,
++		stored->second)
++		|| !HasRequiredKeyMaterial(*state)) {
++		LOG(("SecretChats Error: invalid session %1.").arg(rawId));
++		return nullptr;
++	}
++	LOG(("SecretChats Info: loaded chat %1, state %2, fingerprint %3."
++		).arg(state->rawId)
++		.arg(int(state->state))
++		.arg(state->keyFingerprint));
++	auto loaded = false;
++	auto pending = local.readSecretChatOutbox(id, &loaded);
++	if (!loaded) {
++		LOG(
++			("SecretChats Error: chat %1 has an unreadable "
++				"outbox.")
++				.arg(rawId));
++		return nullptr;
++	}
++	state->outbox.clear();
++	state->outbox.reserve(pending.size());
++	for (auto &payload : pending) {
++		state->outbox.push_back(*DeserializeOutboxOp(payload));
++		WipeAndClear(payload);
++	}
++	ranges::sort(state->outbox, {}, &OutboxOp::seq);
++	const auto chat = emplaceChat(std::move(*state));
++	chat->resume();
++	return chat;
++}
++
++InboundAdmission Instance::processMessage(
++	const MTPEncryptedMessage &message) {
++	const auto chatId = message.match([](const auto &data) {
++		return data.vchat_id().v;
++	});
++	if (_testDropNext && _testDropNext == chatId) {
++		_testDropNext = 0;
++		LOG(("SecretChats Info: TEST dropped a message in chat %1."
++			).arg(chatId));
++		return InboundAdmission::Accepted;
++	}
++	const auto id = secretChatIdFromRawId(chatId);
++	auto chat = chatByRawId(chatId);
++	if (!chat) {
++		chat = loadStoredChat(id);
++		if (chat) {
++			replayDeferredInbound(id);
++		}
++	}
++	if (!chat) {
++		return _session->local().hasStoredSecretChat(id)
++			? InboundAdmission::Defer
++			: InboundAdmission::Accepted;
++	}
++	if (chat->state().state != State::Closed
++		&& (chat->state().state != State::Ready
++			|| _deferredInboundRetry.contains(id))) {
++		return InboundAdmission::Defer;
++	}
++	return DeliverEncrypted(chat, message);
++}
++
++bool Instance::advanceQts(
++	int32 qts,
++	const QVector<MTPEncryptedMessage> &deferred) {
++	const auto saved = deferred.empty()
++		? _session->local().writeSecretChatsQts(qts)
++		: saveDeferredInbound(deferred, qts);
++	if (!saved) {
++		return false;
++	}
++	_qts = qts;
++	if (!_receivedQueueTimer.isActive()) {
++		_receivedQueueTimer.callOnce(kReceivedQueueDelay);
++	}
++	return true;
++}
++
++bool Instance::admitLiveMessage(
++	const MTPEncryptedMessage &message,
++	int32 qts) {
++	switch (processMessage(message)) {
++	case InboundAdmission::Accepted: return advanceQts(qts);
++	case InboundAdmission::Defer: return advanceQts(qts, { message });
++	case InboundAdmission::RetryStorage: return false;
++	}
++	Unexpected("Inbound admission");
++}
++
++bool Instance::saveDeferredInbound(
++		const QVector<MTPEncryptedMessage> &messages,
++			std::optional<int32> qts) {
++	if (messages.empty()) {
++		return true;
++	}
++	using Record = Storage::Account::DeferredSecretMessage;
++	auto rows = std::vector<Record>();
++	rows.reserve(messages.size());
++	for (const auto &message : messages) {
++		auto buffer = mtpBuffer();
++		message.write(buffer);
++		rows.push_back(
++			message.match(
++			[&](const auto &data) {
++			return Record{
++				.chatId = secretChatIdFromRawId(data.vchat_id().v),
++				.randomId = data.vrandom_id().v,
++				.data = QByteArray(
++					reinterpret_cast<const char*>(buffer.constData()),
++					buffer.size() * sizeof(mtpPrime)),
++			};
++		}));
++	}
++	if (!_session->local().enqueueDeferredSecretMessages(rows, qts)) {
++		return false;
++	}
++	for (const auto &row : rows) {
++		const auto chat = chatByRawId(rawIdFromSecretChatId(row.chatId));
++		if (!chat || chat->state().state == State::Ready) {
++			scheduleDeferredInboundReplay(row.chatId);
++		}
++	}
++	return true;
++}
++
++void Instance::scheduleDeferredInboundReplay(SecretChatId id) {
++	_deferredInboundRetry.insert(id);
++	scheduleDeletionRetry();
++}
++
++void Instance::replayDeferredInbound(SecretChatId id) {
++	auto &local = _session->local();
++	if (!local.hasStoredSecretChat(id)) {
++		_deferredInboundRetry.remove(id);
++		return;
++	}
++	const auto rows = local.deferredSecretMessages(
++		id,
++		kDeferredReplayBatch);
++	if (!rows) {
++		scheduleDeferredInboundReplay(id);
++		return;
++	} else if (rows->empty()) {
++		_deferredInboundRetry.remove(id);
++		return;
++	}
++	const auto chat = loadStoredChat(id);
++	if (!chat) {
++		scheduleDeferredInboundReplay(id);
++		return;
++	} else if (chat->state().state == State::Closed) {
++		if (local.clearDeferredSecretMessages(id)) {
++			_deferredInboundRetry.remove(id);
++		} else {
++			scheduleDeferredInboundReplay(id);
++		}
++		return;
++	} else if (chat->state().state != State::Ready) {
++		_deferredInboundRetry.remove(id);
++		return;
++	}
++	scheduleDeferredInboundReplay(id);
++	for (const auto &row : *rows) {
++		if (row.value.isEmpty()
++			|| row.value.size() % sizeof(mtpPrime)) {
++			LOG(
++				("SecretChats Error: invalid deferred "
++					"message in chat %1.")
++					.arg(id.bare));
++			return;
++		}
++		const auto primes = PrimesView(row.value);
++		auto from = primes.data();
++		const auto end = from + primes.size();
++		auto message = MTPEncryptedMessage();
++		if (!message.read(
++			from,
++			end)
++			|| from != end
++			|| !message.match([&](const auto &data) {
++			return secretChatIdFromRawId(data.vchat_id().v) == id;
++		})) {
++			LOG(
++				("SecretChats Error: invalid deferred "
++					"message in chat %1.")
++					.arg(id.bare));
++			return;
++		}
++		const auto random = message.match([](const auto &data) {
++			return data.vrandom_id().v; });
++		if (DeliverEncrypted(
++			chat,
++			message) != InboundAdmission::Accepted
++			|| !local.removeDeferredSecretMessage(
++				id,
++				row.id,
++				random)) {
++			return;
++		}
++	}
++	if (rows->size() < kDeferredReplayBatch) {
++		_deferredInboundRetry.remove(id);
++	}
++}
++
++void Instance::retryDeferredInbound() {
++	for (
++		const auto id : base::flat_set<SecretChatId>(_deferredInboundRetry)) {
++		replayDeferredInbound(id);
++	}
++}
++
++void Instance::checkQtsGap() {
++	if (_inboundStorageRefused) {
++		_session->updates().getDifference();
++		return;
++	}
++	if (_pendingMessages.empty()) {
++		return;
++	}
++	_pendingMessages.clear();
++	_session->updates().getDifference();
++}
++
++void Instance::sendReceivedQueue() {
++	if (_qts < 0 || _qts == _ackedQts) {
++		return;
++	}
++	_ackedQts = _qts;
++	_session->api().request(
++		MTPmessages_ReceivedQueue(MTP_int(_qts))).send();
++}
++
++}
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound.h b/Telegram/SourceFiles/secret_chats/secret_chats_inbound.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++#include "scheme.h"
++
++namespace SecretChats {
++
++class Chat;
++enum class InboundAdmission;
++
++InboundAdmission DeliverEncrypted(
++	not_null<Chat*> chat,
++	const MTPEncryptedMessage &message);
++
++} // namespace SecretChats
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -50,2 +49,0 @@
+-constexpr auto kQtsGapWait = crl::time(700);
+-constexpr auto kReceivedQueueDelay = crl::time(1000);
+@@ -141,0 +140,1 @@
++	_qts = local.secretChatsQts();
+@@ -144,53 +143,2 @@
+-		const auto rawId = rawIdFromSecretChatId(id);
+-		auto stored = local.readSecretChatSession(id);
+-		if (!stored) {
+-			LOG(
+-				("SecretChats Error: could not read session "
+-					"%1.").arg(
+-				rawId));
+-			continue;
+-		}
+-		const auto wipe = gsl::finally([&] {
+-			WipeAndClear(stored->first);
+-			WipeAndClear(stored->second);
+-		});
+-		auto state = DeserializeState(stored->first);
+-		if (!state
+-			|| state->rawId != rawId
+-			|| !ApplyStateKeys(
+-			*state,
+-			stored->second)
+-			|| !HasRequiredKeyMaterial(*state)) {
+-			LOG(
+-				("SecretChats Error: invalid session "
+-					"%1.").arg(
+-				rawId));
+-			continue;
+-		}
+-		LOG(
+-			("SecretChats Info: loaded chat %1, state %2, "
+-				"fingerprint %3."
+-			).arg(
+-				state->rawId
+-			).arg(
+-				int(state->state)
+-			).arg(state->keyFingerprint));
+-		auto loaded = false;
+-		auto pending = local.readSecretChatOutbox(id, &loaded);
+-		if (!loaded) {
+-			LOG(
+-				("SecretChats Error: chat %1 has an "
+-					"unreadable outbox.").arg(
+-				rawId));
+-			continue;
+-		}
+-		state->outbox.clear();
+-		state->outbox.reserve(pending.size());
+-		for (auto &payload : pending) {
+-			state->outbox.push_back(
+-				*DeserializeOutboxOp(
+-				payload));
+-			WipeAndClear(payload);
+-		}
+-		ranges::sort(state->outbox, {}, &OutboxOp::seq);
+-		emplaceChat(std::move(*state))->resume();
++		(void)loadStoredChat(id);
++		replayDeferredInbound(id);
+@@ -348,0 +297,1 @@
++	_deferredInboundRetry.remove(id);
+@@ -536,0 +486,5 @@
++	for (auto &part : file->thumbparts) {
++		WipeAndClear(part);
++	}
++	file->thumbparts.clear();
++	file->thumbmd5.clear();
+@@ -743,1 +697,2 @@
+-	chat.match([&](const MTPDencryptedChatRequested &data) {
++	chat.match(
++		[&](const MTPDencryptedChatRequested &data) {
+@@ -745,3 +700,6 @@
+-	}, [&](const MTPDencryptedChatEmpty &data) {
+-	}, [&](const auto &data) {
+-		if (const auto existing = chatByRawId(data.vid().v)) {
++	},
++		[&](const MTPDencryptedChatEmpty &data) {
++	},
++		[&](const auto &data) {
++		if (const auto existing = loadStoredChat(
++			secretChatIdFromRawId(data.vid().v))) {
+@@ -748,0 +707,1 @@
++			replayDeferredInbound(secretChatIdFromRawId(data.vid().v));
+@@ -756,43 +714,0 @@
+-void Instance::handleUpdate(const MTPDupdateNewEncryptedMessage &data) {
+-	if (!updatesAllowed()) {
+-		return;
+-	}
+-	const auto qts = data.vqts().v;
+-	if (_qts >= 0 && qts <= _qts) {
+-		return;
+-	}
+-	if (_inboundStorageRefused) {
+-		_pendingMessages.emplace(qts, data.vmessage());
+-		scheduleDeletionRetry();
+-		return;
+-	}
+-	if (_qts >= 0 && qts != _qts + 1) {
+-		_pendingMessages.emplace(qts, data.vmessage());
+-		if (!_qtsGapTimer.isActive()) {
+-			_qtsGapTimer.callOnce(kQtsGapWait);
+-		}
+-		return;
+-	}
+-	if (processMessage(data.vmessage()) == InboundAdmission::RetryStorage
+-		|| !advanceQts(qts)) {
+-		_pendingMessages.emplace(qts, data.vmessage());
+-		_inboundStorageRefused = true;
+-		scheduleDeletionRetry();
+-		return;
+-	}
+-	while (!_pendingMessages.empty()
+-		&& _pendingMessages.begin()->first == _qts + 1) {
+-		if (processMessage(_pendingMessages.begin()->second)
+-			== InboundAdmission::RetryStorage
+-			|| !advanceQts(_pendingMessages.begin()->first)) {
+-			_inboundStorageRefused = true;
+-			scheduleDeletionRetry();
+-			break;
+-		}
+-		_pendingMessages.erase(_pendingMessages.begin());
+-	}
+-	if (_pendingMessages.empty()) {
+-		_qtsGapTimer.cancel();
+-	}
+-}
+-
+@@ -888,39 +803,0 @@
+-void Instance::applyDifference(
+-		const QVector<MTPEncryptedMessage> &messages,
+-		int32 stateQts) {
+-	if (!updatesAllowed()) {
+-		return;
+-	}
+-	auto refused = QVector<MTPEncryptedMessage>();
+-	for (const auto &message : messages) {
+-		if (processMessage(
+-			message) == InboundAdmission::RetryStorage) {
+-			refused.push_back(message);
+-		}
+-	}
+-	if (!refused.empty()) {
+-		retainRefusedDifference(refused, stateQts);
+-		_inboundStorageRefused = true;
+-		scheduleDeletionRetry();
+-		return;
+-	}
+-	if (_inboundStorageRefused) {
+-		retainRefusedDifference({}, stateQts);
+-		scheduleDeletionRetry();
+-		return;
+-	}
+-	if (stateQts > 0 && stateQts > _qts && !advanceQts(stateQts)) {
+-		retainRefusedDifference({}, stateQts);
+-		_inboundStorageRefused = true;
+-		scheduleDeletionRetry();
+-		return;
+-	}
+-	while (!_pendingMessages.empty()
+-		&& _pendingMessages.begin()->first <= _qts) {
+-		_pendingMessages.erase(_pendingMessages.begin());
+-	}
+-	if (_pendingMessages.empty()) {
+-		_qtsGapTimer.cancel();
+-	}
+-}
+-
+@@ -1008,63 +884,0 @@
+-bool Instance::writeSearchSlot(
+-		SecretChatId id,
+-		int64 msgId,
+-		const QByteArray &slot) {
+-	return _session->local().writeSecretChatSearchSlot(id, msgId, slot);
+-}
+-
+-std::vector<char> Instance::writeSearchSlots(
+-		SecretChatId id,
+-		const std::vector<SearchSlot> &slots) {
+-	auto converted
+-		= std::vector<Storage::Account::SecretChatSearchSlot>();
+-	converted.reserve(slots.size());
+-	for (const auto &slot : slots) {
+-		converted.push_back({
+-			.msgId = slot.msgId,
+-			.slot = slot.slot,
+-		});
+-	}
+-	return _session->local().writeSecretChatSearchSlots(id, converted);
+-}
+-
+-auto Instance::readSearchEntries(
+-	SecretChatId id,
+-	SearchLoadStats *stats)
+--> std::vector<Storage::details::SecretChatLogEntry> {
+-	auto load = Storage::Account::SecretChatSearchLoad();
+-	auto result = _session->local().readSecretChatSearchEntries(
+-		id,
+-		stats ? &load : nullptr);
+-	if (stats) {
+-		stats->keys = load.keys;
+-		stats->replay = load.replay;
+-		stats->entries = load.entries;
+-		stats->frames = load.frames;
+-		stats->records = load.records;
+-	}
+-	return result;
+-}
+-
+-int Instance::openSearchSlots(
+-		SecretChatId id,
+-		const std::vector<
+-			Storage::details::SecretChatLogEntry> &entries,
+-		int from,
+-		int count,
+-		std::vector<SearchSlot> *result) {
+-	auto opened = std::vector<Storage::Account::SecretChatSearchSlot>();
+-	const auto consumed = _session->local().openSecretChatSearchSlots(
+-		id,
+-		entries,
+-		from,
+-		count,
+-		&opened);
+-	for (auto &entry : opened) {
+-		result->push_back({
+-			.msgId = entry.msgId,
+-			.slot = std::move(entry.slot),
+-		});
+-	}
+-	return consumed;
+-}
+-
+@@ -1268,80 +1081,0 @@
+-InboundAdmission Instance::processMessage(
+-	const MTPEncryptedMessage &message) {
+-	const auto chatId = message.match([](const auto &data) {
+-		return data.vchat_id().v;
+-	});
+-	if (_testDropNext && _testDropNext == chatId) {
+-		_testDropNext = 0;
+-		LOG(("SecretChats Info: TEST dropped a message in chat %1."
+-			).arg(chatId));
+-		return InboundAdmission::Accepted;
+-	}
+-	const auto chat = chatByRawId(chatId);
+-	if (!chat) {
+-		LOG(("SecretChats Info: message for unknown chat %1, "
+-			"dropping."
+-			).arg(chatId));
+-		return InboundAdmission::Accepted;
+-	}
+-	return message.match(
+-		[&](const MTPDencryptedMessage &data) {
+-		const auto file = data.vfile().match([](
+-				const MTPDencryptedFile &data) {
+-			return EnvelopeFile{
+-				.id = data.vid().v,
+-				.accessHash = uint64(data.vaccess_hash().v),
+-				.size = int64(data.vsize().v),
+-				.dcId = data.vdc_id().v,
+-				.fingerprint = data.vkey_fingerprint().v,
+-			};
+-		}, [](const MTPDencryptedFileEmpty &) {
+-			return EnvelopeFile();
+-		});
+-		return chat->handleEncrypted(
+-			qba(data.vbytes()),
+-			data.vdate().v,
+-			file);
+-	},
+-		[&](const MTPDencryptedMessageService &data) {
+-		return chat->handleEncrypted(
+-			qba(
+-			data.vbytes()),
+-			data.vdate().v,
+-			{});
+-	});
+-}
+-
+-bool Instance::advanceQts(int32 qts) {
+-	if (!_session->local().writeSecretChatsQts(qts)) {
+-		return false;
+-	}
+-	_qts = qts;
+-	if (!_receivedQueueTimer.isActive()) {
+-		_receivedQueueTimer.callOnce(kReceivedQueueDelay);
+-	}
+-	return true;
+-}
+-
+-void Instance::checkQtsGap() {
+-	if (_inboundStorageRefused) {
+-		_session->updates().getDifference();
+-		return;
+-	}
+-	if (_pendingMessages.empty()) {
+-		return;
+-	}
+-	_pendingMessages.clear();
+-	_session->updates().getDifference();
+-}
+-
+-void Instance::sendReceivedQueue() {
+-	if (_qts < 0 || _qts == _ackedQts) {
+-		return;
+-	}
+-	_ackedQts = _qts;
+-	_session->api().request(
+-		MTPmessages_ReceivedQueue(
+-			MTP_int(_qts)
+-		)).send();
+-}
+-
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -178,29 +177,0 @@
+-	struct SearchSlot {
+-		int64 msgId = 0;
+-		QByteArray slot;
+-	};
+-	[[nodiscard]] bool writeSearchSlot(
+-		SecretChatId id,
+-		int64 msgId,
+-		const QByteArray &slot);
+-	[[nodiscard]] std::vector<char> writeSearchSlots(
+-		SecretChatId id,
+-		const std::vector<SearchSlot> &slots);
+-	struct SearchLoadStats {
+-		crl::time keys = 0;
+-		crl::time replay = 0;
+-		int entries = 0;
+-		int64 frames = 0;
+-		int64 records = 0;
+-	};
+-	[[nodiscard]] auto readSearchEntries(
+-		SecretChatId id,
+-		SearchLoadStats *stats = nullptr)
+-		-> std::vector<Storage::details::SecretChatLogEntry>;
+-	[[nodiscard]] int openSearchSlots(
+-		SecretChatId id,
+-		const std::vector<
+-			Storage::details::SecretChatLogEntry> &entries,
+-		int from,
+-		int count,
+-		std::vector<SearchSlot> *result);
+@@ -243,0 +215,1 @@
++	friend class Chat;
+@@ -258,2 +230,14 @@
+-	InboundAdmission processMessage(const MTPEncryptedMessage &message);
+-	[[nodiscard]] bool advanceQts(int32 qts);
++	[[nodiscard]] Chat *loadStoredChat(SecretChatId id);
++	[[nodiscard]] InboundAdmission processMessage(
++		const MTPEncryptedMessage &message);
++	[[nodiscard]] bool admitLiveMessage(
++		const MTPEncryptedMessage &message,
++		int32 qts);
++	[[nodiscard]] bool advanceQts(
++		int32 qts, const QVector<MTPEncryptedMessage> &deferred = {});
++	void replayDeferredInbound(SecretChatId id);
++	void scheduleDeferredInboundReplay(SecretChatId id);
++	void retryDeferredInbound();
++	[[nodiscard]] bool saveDeferredInbound(
++		const QVector<MTPEncryptedMessage> &messages,
++			std::optional<int32> qts);
+@@ -293,0 +278,1 @@
++	base::flat_set<SecretChatId> _deferredInboundRetry;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_search.h b/Telegram/SourceFiles/secret_chats/secret_chats_search.h
+@@ -10,0 +11,1 @@
++#include "secret_chats/secret_chats_search_text.h"
+@@ -58,4 +58,0 @@
+-[[nodiscard]] QString Fold(const QString &text);
+-
+-[[nodiscard]] bool Matches(const QString &text, const QString &query);
+-
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_search_text.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_search_text.cpp
+@@ -0,0 +1,33 @@
++#include "secret_chats/secret_chats_search_text.h"
++
++namespace SecretChats::Search {
++
++QString Fold(const QString &text) {
++	auto result = text;
++	auto data = result.data();
++	const auto count = int(result.size());
++	for (auto i = 0; i != count; ) {
++		const auto high = data[i].unicode();
++		if (QChar::isHighSurrogate(high)
++			&& i + 1 < count
++			&& QChar::isLowSurrogate(data[i + 1].unicode())) {
++			const auto folded = QChar::toCaseFolded(
++				QChar::surrogateToUcs4(
++					high,
++					data[i + 1].unicode()));
++			data[i] = QChar::highSurrogate(folded);
++			data[i + 1] = QChar::lowSurrogate(folded);
++			i += 2;
++		} else {
++			data[i] = data[i].toCaseFolded();
++			++i;
++		}
++	}
++	return result;
++}
++
++bool Matches(const QString &text, const QString &query) {
++	return Fold(text).contains(Fold(query));
++}
++
++} // namespace SecretChats::Search
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_search_text.h b/Telegram/SourceFiles/secret_chats/secret_chats_search_text.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++#include <QtCore/QString>
++
++namespace SecretChats::Search {
++
++[[nodiscard]] QString Fold(const QString &text);
++[[nodiscard]] bool Matches(const QString &text, const QString &query);
++
++} // namespace SecretChats::Search
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp
+@@ -12,0 +13,1 @@
++#include <limits>
+@@ -189,4 +190,1 @@
+-	return (kind != qint64(
+-		Kind::Payload))
+-		&& (kind != qint64(
+-		Kind::Search));
++	return kind != qint64(Kind::Payload);
+@@ -285,6 +283,2 @@
+-		= "SELECT chat,kind,id,value FROM main.records WHERE kind "
+-			"NOT IN ("
+-		+ QByteArray::number(int(Kind::Payload))
+-			+ ','
+-		+ QByteArray::number(int(Kind::Search))
+-			+ ')';
++		= "SELECT chat,kind,id,value FROM main.records WHERE kind<>"
++		+ QByteArray::number(int(Kind::Payload));
+@@ -451,2 +445,1 @@
+-	bool allowCreate,
+-	bool upgradePrototype)
++	bool allowCreate)
+@@ -478,2 +471,2 @@
+-		SQLITE_OPEN_READWRITE | ((allowCreate || upgradePrototype)
+-			? SQLITE_OPEN_CREATE : 0) | SQLITE_OPEN_NOFOLLOW,
++		SQLITE_OPEN_READWRITE | (allowCreate ? SQLITE_OPEN_CREATE
++			: 0) | SQLITE_OPEN_NOFOLLOW,
+@@ -515,1 +508,1 @@
+-	if (schema == 2 && !QFile::exists(QString::fromUtf8(witness))) {
++	if (schema == 3 && !QFile::exists(QString::fromUtf8(witness))) {
+@@ -521,3 +514,1 @@
+-	if ((schema != 2
+-		&& !(schema == 1 && upgradePrototype)
+-		&& !(schema == 0 && allowCreate))
++	if ((schema != 3 && !(schema == 0 && allowCreate))
+@@ -550,1 +541,1 @@
+-		return Scalar(handle, "PRAGMA witness.user_version") == 2
++		return Scalar(handle, "PRAGMA witness.user_version") == 3
+@@ -557,1 +548,18 @@
+-				"LIMIT 0"));
++				"LIMIT 0"))
++			&& bool(
++				Prepare(
++				handle,
++				"SELECT chat,msg FROM main.search_rows "
++				"LIMIT 0"))
++			&& Scalar(
++				handle,
++				"SELECT v FROM main.search_fts_config WHERE "
++				"k='secure-delete'"
++				) == 1
++			&& [&] {
++				const auto query = Prepare(
++					handle,
++					"SELECT rowid FROM main.search_fts "
++					"LIMIT 0");
++				return bool(query);
++			}();
+@@ -559,1 +567,1 @@
+-	if (schema == 2) {
++	if (schema == 3) {
+@@ -569,1 +577,1 @@
+-	if (current == 2) {
++	if (current == 3) {
+@@ -582,2 +590,1 @@
+-		|| (current == 0
+-			&& Scalar(
++		|| Scalar(
+@@ -585,1 +592,1 @@
+-			"SELECT count(*) FROM main.sqlite_schema") != 0)) {
++			"SELECT count(*) FROM main.sqlite_schema") != 0) {
+@@ -588,2 +595,1 @@
+-	if (!current
+-		&& !Execute(
++	if (!Execute(
+@@ -597,1 +603,9 @@
+-			"kind=1;")) {
++			"kind=1;"
++			"CREATE TABLE search_rows(id INTEGER PRIMARY KEY "
++				"AUTOINCREMENT,chat INTEGER NOT NULL,"
++			"msg INTEGER NOT NULL,UNIQUE(chat,msg));"
++			"CREATE VIRTUAL TABLE search_fts USING "
++				"fts5(text,tokenize='trigram case_sensitive "
++				"1');"
++			"INSERT INTO search_fts(search_fts,rank) "
++				"VALUES('secure-delete',1);")) {
+@@ -610,1 +624,1 @@
+-		"PRAGMA main.user_version=2; PRAGMA witness.user_version=2;")
++		"PRAGMA main.user_version=3; PRAGMA witness.user_version=3;")
+@@ -713,6 +727,169 @@
+-	return statement
+-		&& tdesktop_sqlite3_bind_int64(
+-		statement.get(),
+-		1,
+-		chat) == SQLITE_OK
+-		&& write(statement.get());
++	return transaction([&] {
++		return eraseIndexedMessages(chat)
++			&& statement
++			&& tdesktop_sqlite3_bind_int64(
++				statement.get(),
++				1,
++				chat) == SQLITE_OK
++			&& write(statement.get());
++	});
++}
++
++bool SecretChatDatabase::indexMessage(
++		quint64 chat,
++		qint64 id,
++		const QString &folded) {
++	if (folded.isEmpty()) {
++		return eraseIndexedMessages(chat, id);
++	}
++	auto text = folded.toUtf8();
++	const auto wipe = gsl::finally([&] { SecretChats::WipeAndClear(text); });
++	return transaction(
++		[&] {
++		auto map = Prepare(
++			_handle,
++			"INSERT INTO search_rows(chat,msg) VALUES(?1,?2)"
++			" ON CONFLICT(chat,msg) DO NOTHING");
++		auto index = Prepare(
++			_handle,
++			"INSERT OR REPLACE INTO search_fts(rowid,text)"
++			" SELECT id,?3 FROM search_rows "
++			"WHERE chat=?1 AND msg=?2");
++		const auto bind = [&](const Statement &statement) {
++			return statement
++				&& tdesktop_sqlite3_bind_int64(
++					statement.get(),
++					1,
++					chat) == SQLITE_OK
++				&& tdesktop_sqlite3_bind_int64(
++					statement.get(),
++					2,
++					id) == SQLITE_OK;
++		};
++		return bind(map)
++			&& bind(index)
++			&& tdesktop_sqlite3_bind_text(
++				index.get(),
++				3,
++				text.constData(),
++				text.size(),
++				SQLITE_STATIC) == SQLITE_OK
++			&& write(map.get())
++			&& write(index.get());
++	});
++}
++
++bool SecretChatDatabase::eraseIndexedMessages(
++		quint64 chat,
++		std::optional<qint64> id) {
++	return transaction(
++		[&] {
++		auto index = Prepare(
++			_handle,
++			id
++			? "DELETE FROM search_fts WHERE rowid IN"
++				" (SELECT id FROM search_rows "
++				"WHERE chat=?1 AND msg=?2)"
++			: "DELETE FROM search_fts WHERE rowid IN"
++				" (SELECT id FROM search_rows "
++				"WHERE chat=?1)");
++		auto map = Prepare(
++			_handle,
++			id
++			? "DELETE FROM search_rows WHERE chat=?1 AND msg=?2"
++			: "DELETE FROM search_rows WHERE chat=?1");
++		const auto bind = [&](const Statement &statement) {
++			return statement
++				&& tdesktop_sqlite3_bind_int64(
++					statement.get(),
++					1,
++					chat) == SQLITE_OK
++				&& (!id
++					|| tdesktop_sqlite3_bind_int64(
++					statement.get(),
++					2,
++					*id) == SQLITE_OK);
++		};
++		return bind(index)
++			&& bind(map)
++			&& write(index.get())
++			&& write(map.get());
++	});
++}
++
++auto SecretChatDatabase::searchMessages(
++	quint64 chat,
++	const QString &folded) const
++-> std::optional<std::vector<qint64>> {
++	if (folded.isEmpty()) {
++		return std::vector<qint64>();
++	}
++	auto text = folded.toUtf8();
++	const auto indexed = !text.contains(char(0))
++		&& (std::count_if(
++		text.cbegin(),
++		text.cend(),
++		[](unsigned char ch) { return (ch & 0xC0) != 0x80; }) >= 3);
++	auto phrase = QByteArray();
++	const auto wipe = gsl::finally([&] {
++		SecretChats::WipeAndClear(text);
++		SecretChats::WipeAndClear(phrase);
++	});
++	auto statement = Prepare(
++		_handle,
++		indexed
++		? "SELECT r.msg FROM search_fts CROSS JOIN search_rows r ON "
++			"r.id=search_fts.rowid"
++			" WHERE search_fts MATCH ?3 AND r.chat=?1 AND "
++				"instr(search_fts.text,?2)>0"
++			" ORDER BY r.msg DESC"
++		: "SELECT r.msg FROM search_rows r CROSS JOIN search_fts ON "
++			"search_fts.rowid=r.id"
++			" WHERE r.chat=?1 AND instr(search_fts.text,?2)>0 "
++			"ORDER BY "
++				"r.msg DESC");
++	if (!statement
++		|| tdesktop_sqlite3_bind_int64(
++			statement.get(),
++			1,
++			chat) != SQLITE_OK
++		|| tdesktop_sqlite3_bind_text(
++			statement.get(),
++			2,
++			text.constData(),
++			text.size(),
++			SQLITE_STATIC) != SQLITE_OK) {
++		return std::nullopt;
++	}
++	if (indexed) {
++		phrase.reserve(2 + text.size() + text.count('"'));
++		phrase.append('"');
++		for (auto ch : text) {
++			phrase.append(ch);
++			if (ch == '"') {
++				phrase.append(ch);
++			}
++		}
++		phrase.append('"');
++		if (tdesktop_sqlite3_bind_text(
++			statement.get(),
++			3,
++				phrase.constData(),
++			phrase.size(),
++					SQLITE_STATIC) != SQLITE_OK) {
++			return std::nullopt;
++		}
++	}
++	auto results = std::vector<qint64>();
++	while (true) {
++		const auto step = tdesktop_sqlite3_step(statement.get());
++		if (step == SQLITE_DONE) {
++			return results;
++		} else if (step != SQLITE_ROW) {
++			return std::nullopt;
++		}
++		results.push_back(
++			tdesktop_sqlite3_column_int64(
++			statement.get(),
++			0));
++	}
+@@ -743,1 +920,1 @@
+-auto SecretChatDatabase::list(quint64 chat, Collection kind) const
++auto SecretChatDatabase::list(quint64 chat, Collection kind, int limit) const
+@@ -748,2 +925,7 @@
+-		"BY id");
+-	if (!Bind(statement, chat, kind)) {
++		"BY "
++			"id LIMIT ?");
++	if (!Bind(statement, chat, kind)
++		|| tdesktop_sqlite3_bind_int(
++			statement.get(),
++			3,
++			limit) != SQLITE_OK) {
+@@ -767,0 +950,55 @@
++bool SecretChatDatabase::append(
++		quint64 chat, Collection kind, const QByteArray &value) {
++	auto last = Prepare(
++		_handle,
++		"SELECT COALESCE(MAX(id),0) FROM records WHERE chat=? AND "
++		"kind=?");
++	if (!Bind(last, chat, kind)
++		|| tdesktop_sqlite3_step(last.get()) != SQLITE_ROW) {
++		return false;
++	}
++	const auto id = tdesktop_sqlite3_column_int64(last.get(), 0);
++	last.reset();
++	return id < std::numeric_limits<qint64>::max()
++		&& put(chat, kind, id + 1, value);
++}
++
++bool SecretChatDatabase::enqueueDeferredInbound(
++		quint64 chat, quint64 randomId, const QByteArray &value) {
++	return !value.isEmpty()
++		&& transaction([&] {
++		const auto index = Collection::DeferredInboundIndex;
++		const auto key = qint64(randomId);
++		const auto existing = get(chat, index, key);
++		return existing
++			&& (!existing->isEmpty()
++				|| (append(
++					chat,
++					Collection::DeferredInbound,
++					value)
++					&& put(
++						chat,
++						index,
++						key,
++						QByteArray("1"))));
++	});
++}
++
++bool SecretChatDatabase::removeDeferredInbound(
++		quint64 chat, qint64 row, quint64 randomId) {
++	return transaction([&] {
++		return erase(chat, Collection::DeferredInbound, row)
++			&& erase(
++				chat,
++				Collection::DeferredInboundIndex,
++				qint64(randomId));
++	});
++}
++
++bool SecretChatDatabase::clearDeferredInbound(quint64 chat) {
++	return transaction([&] {
++		return clear(chat, Collection::DeferredInbound)
++			&& clear(chat, Collection::DeferredInboundIndex);
++	});
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -275,0 +276,16 @@
++	[[nodiscard]] bool hasStoredSecretChat(SecretChatId id) const;
++	struct DeferredSecretMessage {
++		SecretChatId chatId;
++		uint64 randomId = 0;
++		QByteArray data;
++	};
++	[[nodiscard]] bool enqueueDeferredSecretMessages(
++		const std::vector<DeferredSecretMessage> &messages,
++		std::optional<int32> qts);
++	[[nodiscard]] auto deferredSecretMessages(SecretChatId id, int limit)
++		-> std::optional<
++			std::vector<
++			details::SecretChatDatabase::Record>>;
++	[[nodiscard]] bool removeDeferredSecretMessage(
++		SecretChatId id, int64 row, uint64 randomId);
++	[[nodiscard]] bool clearDeferredSecretMessages(SecretChatId id);
+@@ -353,16 +369,1 @@
+-	struct SecretChatSearchSlot {
+-		int64 msgId = 0;
+-		QByteArray slot;
+-	};
+-
+-	using SecretChatSearchEntry = details::SecretChatLogEntry;
+-
+-	struct SecretChatSearchLoad {
+-		crl::time keys = 0;
+-		crl::time replay = 0;
+-		int entries = 0;
+-		int64 frames = 0;
+-		int64 records = 0;
+-	};
+-
+-	[[nodiscard]] bool writeSecretChatSearchSlot(
++	[[nodiscard]] bool indexSecretChatMessage(
+@@ -371,9 +372,4 @@
+-		const QByteArray &slot);
+-	[[nodiscard]] std::vector<char> writeSecretChatSearchSlots(
+-		SecretChatId id,
+-		const std::vector<SecretChatSearchSlot> &slots);
+-	[[nodiscard]] auto readSecretChatSearchEntries(
+-		SecretChatId id,
+-		SecretChatSearchLoad *load = nullptr)
+-		-> std::vector<details::SecretChatLogEntry>;
+-	[[nodiscard]] int openSecretChatSearchSlots(
++		const QString &folded);
++	[[nodiscard]] std::optional<
++		std::vector<
++		int64>> searchSecretChatMessages(
+@@ -381,5 +377,1 @@
+-		const std::vector<details::SecretChatLogEntry> &entries,
+-		int from,
+-		int count,
+-		std::vector<SecretChatSearchSlot> *result);
+-	void clearSecretChatSearch(SecretChatId id);
++		const QString &folded);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_database.cpp
+@@ -29,2 +29,1 @@
+-			!established,
+-			generation == QByteArray("1"));
++			!established);
+@@ -32,1 +31,1 @@
+-		if (_secretChatDatabase && generation != QByteArray("2")) {
++		if (_secretChatDatabase && generation != QByteArray("3")) {
+@@ -35,2 +34,1 @@
+-				QByteArray(
+-				"2"));
++				QByteArray("3"));
+@@ -108,0 +107,50 @@
++bool Account::hasStoredSecretChat(SecretChatId id) const {
++	return _secretChatsMap.contains(id);
++}
++
++bool Account::enqueueDeferredSecretMessages(
++		const std::vector<DeferredSecretMessage> &messages,
++		std::optional<int32> qts) {
++	const auto db = secretChatDatabase();
++	if (!db || _secretChatsIndexUnreadable) {
++		return false;
++	}
++	if (!db->transaction([&] {
++		for (const auto &message : messages) {
++			if (!db->enqueueDeferredInbound(
++					message.chatId.bare,
++				message.randomId,
++				message.data)) {
++				return false;
++			}
++		}
++		return !qts || writeSecretChatsIndex(*qts);
++	})) {
++		return false;
++	}
++	if (qts) {
++		_secretChatsQts = *qts;
++	}
++	return true;
++}
++
++auto Account::deferredSecretMessages(SecretChatId id, int limit)
++-> std::optional<std::vector<details::SecretChatDatabase::Record>> {
++	const auto db = secretChatDatabase();
++	return db ? db->list(
++		id.bare,
++		Collection::DeferredInbound,
++		limit) : std::nullopt;
++}
++
++bool Account::removeDeferredSecretMessage(
++		SecretChatId id, int64 row, uint64 randomId) {
++	const auto db = secretChatDatabase();
++	return db && db->removeDeferredInbound(id.bare, row, randomId);
++}
++
++bool Account::clearDeferredSecretMessages(SecretChatId id) {
++	const auto db = secretChatDatabase();
++	return db && db->clearDeferredInbound(id.bare);
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -4,1 +3,0 @@
+-#include "secret_chats/secret_chats_search.h"
+@@ -180,1 +179,1 @@
+-			&& db->clear(id.bare, Collection::Search);
++			&& db->eraseIndexedMessages(id.bare);
+@@ -184,11 +183,1 @@
+-bool Account::writeSecretChatSearchSlot(
+-	SecretChatId id,
+-	int64 msgId,
+-	const QByteArray &slot) {
+-	const auto result = writeSecretChatSearchSlots(
+-		id,
+-		{{ .msgId = msgId, .slot = slot }});
+-	return !result.empty() && result.front();
+-}
+-
+-std::vector<char> Account::writeSecretChatSearchSlots(
++bool Account::indexSecretChatMessage(
+@@ -196,2 +185,2 @@
+-		const std::vector<SecretChatSearchSlot> &slots) {
+-	auto result = std::vector<char>(slots.size(), 0);
++		int64 msgId,
++		const QString &folded) {
+@@ -199,51 +188,3 @@
+-	if (!db || slots.empty()) {
+-		return result;
+-	}
+-	const auto committed
+-		= db->transaction(
+-		[&] {
+-		for (auto index = size_t(0); index != slots.size(); ++index) {
+-			const auto &slot = slots[index];
+-			if (slot.slot.isEmpty()
+-				|| secretChatRecordDenied(
+-				id,
+-				slot.msgId)) {
+-				continue;
+-			}
+-			auto key = db->get(
+-				id.bare,
+-				Collection::RecordKey,
+-				slot.msgId);
+-			if (!key) {
+-				return false;
+-			} else if (key->isEmpty()) {
+-				continue;
+-			}
+-			const auto wipe
+-				= gsl::finally(
+-					[&] { SecretChats::WipeAndClear(
+-					*key); });
+-			if (key->size() != 32) {
+-				return false;
+-			}
+-			const auto sealed
+-				= SecretChats::Search::SealSlotPayload(
+-				slot.msgId,
+-				*key,
+-				slot.slot);
+-			if (sealed.isEmpty()
+-				|| !db->put(
+-				id.bare,
+-				Collection::Search,
+-				slot.msgId,
+-				sealed)) {
+-				return false;
+-			}
+-			result[index] = 1;
+-		}
+-		return true;
+-	});
+-	if (!committed) {
+-		std::fill(result.begin(), result.end(), 0);
+-	}
+-	return result;
++	return db
++		&& !secretChatRecordDenied(id, msgId)
++		&& db->indexMessage(id.bare, msgId, folded);
+@@ -252,6 +193,2 @@
+-auto Account::readSecretChatSearchEntries(
+-	SecretChatId id,
+-	SecretChatSearchLoad *load)
+--> std::vector<details::SecretChatLogEntry> {
+-	auto result = std::vector<details::SecretChatLogEntry>();
+-	const auto started = crl::now();
++auto Account::searchSecretChatMessages(SecretChatId id, const QString &folded)
++-> std::optional<std::vector<int64>> {
+@@ -259,15 +196,5 @@
+-	if (auto entries = db ? db->list(
+-		id.bare,
+-		Collection::Search) : std::nullopt) {
+-		result.reserve(entries->size());
+-		for (auto &entry : *entries) {
+-			result.push_back({
+-				.key = entry.id,
+-				.payload = std::move(entry.value)
+-			});
+-		}
+-	}
+-	if (load) {
+-		load->entries = load->frames = load->records = int(
+-			result.size());
+-		load->replay = crl::now() - started;
++	auto result = db ? db->searchMessages(id.bare, folded) : std::nullopt;
++	if (result) {
++		std::erase_if(
++			*result,
++			[&](int64 msgId) { return secretChatRecordDenied(id, msgId); });
+@@ -278,44 +204,0 @@
+-int Account::openSecretChatSearchSlots(
+-		SecretChatId id,
+-		const std::vector<details::SecretChatLogEntry> &entries,
+-		int from,
+-		int count,
+-		std::vector<SecretChatSearchSlot> *result) {
+-	const auto db = secretChatDatabase();
+-	if (!db) {
+-		return 0;
+-	}
+-	const auto till = std::min(from + count, int(entries.size()));
+-	for (auto index = from; index < till; ++index) {
+-		const auto &entry = entries[index];
+-		if (secretChatRecordDenied(id, entry.key)) {
+-			continue;
+-		}
+-		auto key = db->get(id.bare, Collection::RecordKey, entry.key);
+-		if (!key || key->size() != 32) {
+-			continue;
+-		}
+-		const auto wipe
+-			= gsl::finally(
+-				[&] { SecretChats::WipeAndClear(
+-				*key); });
+-		if (auto plain = SecretChats::Search::OpenSlotPayload(
+-			entry.key,
+-			*key,
+-			entry.payload)) {
+-			result->push_back({
+-				.msgId = entry.key,
+-				.slot = std::move(*plain)
+-			});
+-		}
+-	}
+-	return till - from;
+-}
+-
+-void Account::clearSecretChatSearch(SecretChatId id) {
+-	const auto db = secretChatDatabase();
+-	if (!db || !db->clear(id.bare, Collection::Search)) {
+-		LOG(("SecretChats Error: could not clear search slots."));
+-	}
+-}
+-
+@@ -381,0 +265,3 @@
++			if (!db->eraseIndexedMessages(id.bare, msgId)) {
++				return false;
++			}
+@@ -385,2 +271,1 @@
+-				Kind::Head,
+-				Kind::Search
++				Kind::Head
+

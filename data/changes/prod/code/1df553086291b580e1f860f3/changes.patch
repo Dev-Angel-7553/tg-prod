@@ -1,0 +1,184 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp
+@@ -15,1 +14,0 @@
+-constexpr auto kQtsGapWait = crl::time(700);
+@@ -66,1 +65,3 @@
+-		_pendingMessages.emplace(qts, data.vmessage());
++		if (_pendingMessages.size() < Instance::kMaxRefusedInbound) {
++			_pendingMessages.emplace(qts, data.vmessage());
++		}
+@@ -73,1 +74,3 @@
+-		_pendingMessages.emplace(qts, data.vmessage());
++		if (_pendingMessages.size() < Instance::kMaxRefusedInbound) {
++			_pendingMessages.emplace(qts, data.vmessage());
++		}
+@@ -371,0 +375,8 @@
++	auto budget = kDeferredReplayBatch;
++	replayDeferredInbound(id, budget);
++}
++
++void Instance::replayDeferredInbound(SecretChatId id, int &budget) {
++	if (budget <= 0) {
++		return;
++	}
+@@ -379,1 +390,1 @@
+-			replayDeferredInbound(id);
++			replayDeferredInbound(id, budget);
+@@ -388,3 +399,4 @@
+-	const auto rows = local.deferredSecretMessages(
+-		id,
+-		kDeferredReplayBatch);
++	const auto limit = budget < kDeferredReplayBatch
++		? budget
++		: kDeferredReplayBatch;
++	const auto rows = local.deferredSecretMessages(id, limit);
+@@ -443,0 +456,4 @@
++		if (budget <= 0) {
++			break;
++		}
++		--budget;
+@@ -462,1 +478,1 @@
+-	} else if (rows->size() < kDeferredReplayBatch) {
++	} else if (rows->size() < limit) {
+@@ -468,1 +484,1 @@
+-void Instance::retryDeferredInbound() {
++bool Instance::retryDeferredInbound() {
+@@ -472,0 +489,3 @@
++	constexpr auto kReplayPassBudget = 256;
++	auto budget = kReplayPassBudget;
++	auto advanced = false;
+@@ -474,1 +493,9 @@
+-		replayDeferredInbound(id);
++		if (budget <= 0) {
++			break;
++		}
++		const auto before = budget;
++		replayDeferredInbound(id, budget);
++		if (budget == before) {
++			--budget;
++		}
++		advanced = true;
+@@ -475,0 +503,1 @@
++	return advanced;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -251,0 +252,1 @@
++	void replayDeferredInbound(SecretChatId id, int &budget);
+@@ -254,1 +255,1 @@
+-	void retryDeferredInbound();
++	[[nodiscard]] bool retryDeferredInbound();
+@@ -306,0 +308,1 @@
++	static constexpr auto kQtsGapWait = crl::time(700);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp
+@@ -12,0 +13,1 @@
++#include "storage/details/storage_secret_chat_file.h"
+@@ -306,1 +307,1 @@
+-void SecretChatDatabase::DiscardOrphanWitness(const QString &path) {
++bool SecretChatDatabase::DiscardOrphanWitness(const QString &path) {
+@@ -309,2 +310,2 @@
+-	if (directory.isEmpty() || file.exists()) {
+-		return;
++	if (directory.isEmpty()) {
++		return false;
+@@ -312,2 +313,5 @@
+-	const auto witness = QDir(directory).filePath(file.fileName())
+-		+ QStringLiteral(".anchor");
++	if (file.exists()) {
++		return true;
++	}
++	const auto base = QDir(directory).filePath(file.fileName());
++	const auto witness = base + QStringLiteral(".anchor");
+@@ -315,1 +319,1 @@
+-		return;
++		return false;
+@@ -317,1 +321,4 @@
+-	for (const auto &name : {
++	auto names = QStringList{
++		base + QStringLiteral("-journal"),
++		base + QStringLiteral("-wal"),
++		base + QStringLiteral("-shm"),
+@@ -319,2 +326,13 @@
+-		witness
+-	}) {
++		witness + QStringLiteral("-wal"),
++		witness + QStringLiteral("-shm"),
++	};
++	for (const auto &name : QDir(directory).entryList(
++		{
++			file.fileName() + QStringLiteral("-mj*"),
++			file.fileName() + QStringLiteral(".anchor-mj*"),
++		},
++		QDir::Files)) {
++		names << QDir(directory).filePath(name);
++	}
++	names << witness;
++	for (const auto &name : names) {
+@@ -322,1 +340,1 @@
+-			return;
++			return false;
+@@ -324,0 +343,1 @@
++	return SyncDirectoryToDisk(base);
+@@ -509,1 +528,3 @@
+-		if (!valid() || !InstallContentTriggers(handle)) {
++		if (!valid()
++			|| !InstallContentTriggers(handle)
++			|| !SyncDirectoryToDisk(QString::fromUtf8(resolved))) {
+@@ -523,0 +545,1 @@
++			&& SyncDirectoryToDisk(QString::fromUtf8(resolved))
+@@ -574,1 +596,5 @@
+-	return initialized ? std::move(result) : nullptr;
++	if (!initialized
++		|| !SyncDirectoryToDisk(QString::fromUtf8(resolved))) {
++		return nullptr;
++	}
++	return std::move(result);
+@@ -738,0 +765,3 @@
++		const auto wipeOldText = gsl::finally([&] {
++			SecretChats::WipeAndClear(oldText);
++		});
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -669,1 +669,1 @@
+-	discardOrphanSecretChatWitness();
++	const auto discarded = discardOrphanSecretChatWitness();
+@@ -672,2 +672,3 @@
+-	_secretChatsIndexUnreadable = hasSecretChatDatabase()
+-		&& (!databaseExists || !readSecretChats());
++	_secretChatsIndexUnreadable = !discarded
++		|| (hasSecretChatDatabase()
++			&& (!databaseExists || !readSecretChats()));
+@@ -3575,9 +3576,12 @@
+-void Account::discardOrphanSecretChatWitness() {
+-	if (!QFile::exists(_basePath + u"scmk"_q)
+-		&& !QFile::exists(_basePath + u"scmkb"_q)) {
+-		details::SecretChatDatabase::DiscardOrphanWitness(
+-			_basePath + u"secret-chats.db"_q);
+-		if (!QFile::exists(_basePath + u"secret-chats.db"_q)
+-			&& !QFile::exists(_basePath + u"secret-chats.db.anchor"_q)) {
+-			clearPref("secret-chats-database");
+-		}
++bool Account::discardOrphanSecretChatWitness() {
++	if (QFile::exists(_basePath + u"scmk"_q)
++		|| QFile::exists(_basePath + u"scmkb"_q)) {
++		return true;
++	}
++	if (!details::SecretChatDatabase::DiscardOrphanWitness(
++		_basePath + u"secret-chats.db"_q)) {
++		return false;
++	}
++	if (!QFile::exists(_basePath + u"secret-chats.db"_q)
++		&& !QFile::exists(_basePath + u"secret-chats.db.anchor"_q)) {
++		clearPref("secret-chats-database");
+@@ -3584,0 +3589,1 @@
++	return true;
+@@ -3590,1 +3595,3 @@
+-		discardOrphanSecretChatWitness();
++		if (!discardOrphanSecretChatWitness()) {
++			return false;
++		}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -616,1 +616,1 @@
+-	void discardOrphanSecretChatWitness();
++	[[nodiscard]] bool discardOrphanSecretChatWitness();
+

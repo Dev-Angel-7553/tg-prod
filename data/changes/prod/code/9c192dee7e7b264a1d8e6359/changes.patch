@@ -1,0 +1,259 @@
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp
+@@ -276,9 +276,2 @@
+-			const auto &records = chat->records();
+-			const auto i = ranges::find(
+-				records,
+-				id.msg.bare,
+-				&SecretChats::HistoryRecord::msgId);
+-			if (i != end(
+-				records)
+-				&& chat->recordAccessible(
+-				id.msg)) {
++			const auto record = chat->recordHead(id.msg);
++			if (record && chat->recordAccessible(id.msg)) {
+@@ -286,3 +279,1 @@
+-				auto row
+-					= std::make_unique<
+-						SecretSearchRecordRow>(
++				auto row = std::make_unique<SecretSearchRecordRow>(
+@@ -290,1 +281,1 @@
+-					MsgId(i->msgId),
++					MsgId(record->msgId),
+@@ -292,2 +283,2 @@
+-					i->date,
+-					i->out);
++					record->date,
++					record->out);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp
+@@ -97,0 +98,1 @@
++	auto deferredChats = base::flat_set<SecretChatId>();
+@@ -101,1 +102,11 @@
+-		case InboundAdmission::Defer: deferred.push_back(message); break;
++		case InboundAdmission::Defer:
++			deferredChats.insert(
++				secretChatIdFromRawId(
++					message.match([](const auto &data) {
++						return data.vchat_id().v;
++					})));
++			deferred.push_back(message);
++			break;
++		case InboundAdmission::UnknownKey:
++			deferred.push_back(message);
++			break;
+@@ -111,2 +122,2 @@
+-		? advanceQts(stateQts, deferred)
+-		: saveDeferredInbound(deferred, std::nullopt);
++		? advanceQts(stateQts, deferred, deferredChats)
++		: saveDeferredInbound(deferred, std::nullopt, deferredChats);
+@@ -207,1 +218,2 @@
+-	const QVector<MTPEncryptedMessage> &deferred) {
++		const QVector<MTPEncryptedMessage> &deferred,
++		const base::flat_set<SecretChatId> &deferredChats) {
+@@ -210,1 +222,1 @@
+-		: saveDeferredInbound(deferred, qts);
++		: saveDeferredInbound(deferred, qts, deferredChats);
+@@ -226,1 +238,9 @@
+-	case InboundAdmission::Defer: return advanceQts(qts, { message });
++	case InboundAdmission::Defer:
++		return advanceQts(
++			qts,
++			{ message },
++			{ secretChatIdFromRawId(message.match([](const auto &data) {
++				return data.vchat_id().v;
++			})) });
++	case InboundAdmission::UnknownKey:
++		return advanceQts(qts, { message });
+@@ -234,1 +254,2 @@
+-			std::optional<int32> qts) {
++		std::optional<int32> qts,
++		const base::flat_set<SecretChatId> &deferredChats) {
+@@ -262,1 +283,5 @@
+-			scheduleDeferredInboundReplay(row.chatId);
++			if (deferredChats.contains(row.chatId)) {
++				scheduleDeferredInboundReplay(row.chatId);
++			} else {
++				scheduleUnknownKeyReplay(row.chatId);
++			}
+@@ -272,0 +298,5 @@
++void Instance::scheduleUnknownKeyReplay(SecretChatId id) {
++	_unknownKeyRetry.insert(id);
++	scheduleDeletionRetry();
++}
++
+@@ -273,0 +304,10 @@
++	if (!_replayingDeferred.insert(id).second) {
++		_replayDeferredAgain.insert(id);
++		return;
++	}
++	const auto guard = gsl::finally([&] {
++		_replayingDeferred.remove(id);
++		if (_replayDeferredAgain.remove(id)) {
++			replayDeferredInbound(id);
++		}
++	});
+@@ -276,0 +317,1 @@
++		_unknownKeyRetry.remove(id);
+@@ -286,0 +328,1 @@
++		_unknownKeyRetry.remove(id);
+@@ -295,0 +338,1 @@
++			_unknownKeyRetry.remove(id);
+@@ -301,0 +345,1 @@
++		_unknownKeyRetry.remove(id);
+@@ -304,0 +349,1 @@
++	auto keptUnknownKey = false;
+@@ -333,3 +378,6 @@
+-		if (DeliverEncrypted(
+-			chat,
+-			message) != InboundAdmission::Accepted
++		const auto admission = DeliverEncrypted(chat, message);
++		if (admission == InboundAdmission::UnknownKey) {
++			keptUnknownKey = true;
++			continue;
++		}
++		if (admission != InboundAdmission::Accepted
+@@ -343,1 +391,4 @@
+-	if (rows->size() < kDeferredReplayBatch) {
++	if (keptUnknownKey) {
++		_deferredInboundRetry.remove(id);
++		scheduleUnknownKeyReplay(id);
++	} else if (rows->size() < kDeferredReplayBatch) {
+@@ -344,0 +396,1 @@
++		_unknownKeyRetry.remove(id);
+@@ -349,2 +401,5 @@
+-	for (
+-		const auto id : base::flat_set<SecretChatId>(_deferredInboundRetry)) {
++	auto ids = base::flat_set<SecretChatId>(_deferredInboundRetry);
++	for (const auto id : _unknownKeyRetry) {
++		ids.insert(id);
++	}
++	for (const auto id : ids) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -297,0 +298,2 @@
++	_unknownKeyRetry.remove(id);
++	_replayDeferredAgain.remove(id);
+@@ -848,1 +850,1 @@
+-std::vector<QByteArray> Instance::loadHistoryPayloads(
++auto Instance::loadHistoryPayloads(
+@@ -852,1 +854,2 @@
+-		Storage::details::SecretChatLogLocation>> &requests) {
++		Storage::details::SecretChatLogLocation>> &requests)
++			-> std::optional<std::vector<QByteArray>> {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -163,1 +163,1 @@
+-	[[nodiscard]] std::vector<QByteArray> loadHistoryPayloads(
++	[[nodiscard]] auto loadHistoryPayloads(
+@@ -167,1 +167,2 @@
+-		Storage::details::SecretChatLogLocation>> &requests);
++		Storage::details::SecretChatLogLocation>> &requests)
++		-> std::optional<std::vector<QByteArray>>;
+@@ -232,1 +233,3 @@
+-		int32 qts, const QVector<MTPEncryptedMessage> &deferred = {});
++		int32 qts,
++		const QVector<MTPEncryptedMessage> &deferred = {},
++		const base::flat_set<SecretChatId> &deferredChats = {});
+@@ -234,0 +238,1 @@
++	void scheduleUnknownKeyReplay(SecretChatId id);
+@@ -238,1 +242,2 @@
+-			std::optional<int32> qts);
++		std::optional<int32> qts,
++		const base::flat_set<SecretChatId> &deferredChats = {});
+@@ -273,0 +279,3 @@
++	base::flat_set<SecretChatId> _unknownKeyRetry;
++	base::flat_set<SecretChatId> _replayingDeferred;
++	base::flat_set<SecretChatId> _replayDeferredAgain;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_ttl.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_ttl.cpp
+@@ -73,1 +73,11 @@
+-	{
++	for (const auto index : indexes) {
++		const auto &record = _history[index];
++		targets.push_back({ record.msgId, record.randomId });
++		expired.push_back(record.msgId);
++	}
++	const auto result = session().local().beginSecretChatDeletion({
++		.chatId = id().bare,
++		.origin = Storage::details::DeletionOrigin::Expired,
++		.targets = std::move(targets),
++	});
++	if (result.accepted()) {
+@@ -83,2 +92,0 @@
+-			targets.push_back({ record.msgId, record.randomId });
+-			expired.push_back(record.msgId);
+@@ -95,0 +104,1 @@
++		invalidateSearchCache();
+@@ -97,6 +105,0 @@
+-	invalidateSearchCache();
+-	const auto result = session().local().beginSecretChatDeletion({
+-		.chatId = id().bare,
+-		.origin = Storage::details::DeletionOrigin::Expired,
+-		.targets = std::move(targets),
+-	});
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -354,1 +354,1 @@
+-	[[nodiscard]] std::vector<QByteArray> readSecretChatHistoryPayloads(
++	[[nodiscard]] auto readSecretChatHistoryPayloads(
+@@ -359,1 +359,2 @@
+-				details::SecretChatLogLocation>> &requests);
++		details::SecretChatLogLocation>> &requests)
++		-> std::optional<std::vector<QByteArray>>;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -15,0 +16,5 @@
++[[nodiscard]] bool SearchInjectPoint(const char *point) {
++	const auto value = qEnvironmentVariable("TDESKTOP_SEARCH_INJECT");
++	return value == QLatin1String(point);
++}
++
+@@ -194,1 +199,1 @@
+-std::vector<QByteArray> Account::readSecretChatHistoryPayloads(
++auto Account::readSecretChatHistoryPayloads(
+@@ -197,1 +202,2 @@
+-			details::SecretChatLogLocation>> &requests) {
++		details::SecretChatLogLocation>> &requests)
++			-> std::optional<std::vector<QByteArray>> {
+@@ -201,1 +207,1 @@
+-		return result;
++		return std::nullopt;
+@@ -238,1 +244,1 @@
+-	if (!read) {
++	if (!read || SearchInjectPoint("payload-read")) {
+@@ -241,0 +248,1 @@
++		return std::nullopt;
+@@ -322,4 +329,1 @@
+-	if (!db
+-		|| !db->visitOutbox(
+-			id.bare,
+-			[&](qint64 row, QByteArray value, int size) {
++	const auto restore = [&](qint64 row, QByteArray value, int size) {
+@@ -337,1 +341,3 @@
+-			if (op) SecretChats::WipeAndClear(op->wrapper);
++			if (op) {
++				SecretChats::WipeAndClear(op->wrapper);
++			}
+@@ -340,1 +346,1 @@
+-		if (op->sent && op->wireEncrypted) {
++		if (op->wireEncrypted) {
+@@ -346,1 +352,2 @@
+-	})) {
++	};
++	if (!db || !db->visitOutbox(id.bare, restore)) {
+@@ -388,1 +395,1 @@
+-		const auto op = SecretChats::DeserializeOutboxOp(row.value);
++		auto op = SecretChats::DeserializeOutboxOp(row.value);
+@@ -389,0 +397,9 @@
++			if (op) {
++				SecretChats::WipeAndClear(op->wrapper);
++			}
++			for (auto &value : result) {
++				SecretChats::WipeAndClear(value);
++			}
++			for (auto &rest : *rows) {
++				SecretChats::WipeAndClear(rest.value);
++			}
+@@ -391,0 +408,1 @@
++		SecretChats::WipeAndClear(op->wrapper);
+

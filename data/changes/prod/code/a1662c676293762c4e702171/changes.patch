@@ -1,0 +1,367 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -393,1 +393,1 @@
+-	_session->data().removeSecretChatMediaCache(id);
++	wipeChatMedia(id);
+@@ -1174,0 +1175,14 @@
++void Instance::wipeChatMedia(SecretChatId id) {
++	(void)_session->data().secretChatCache(id);
++	_session->data().removeSecretChatMediaCache(id);
++	auto files = std::vector<uint64>();
++	for (const auto &[fileId, chatId] : _mediaChats) {
++		if (chatId == id) {
++			files.push_back(fileId);
++		}
++	}
++	for (const auto fileId : files) {
++		releaseFileSecret(fileId);
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -236,0 +237,1 @@
++	void wipeChatMedia(SecretChatId id);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_file.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_file.cpp
+@@ -9,0 +10,2 @@
++#include "secret_chats/secret_chats_encryption.h"
++
+@@ -27,0 +30,26 @@
++FileReadResult::FileReadResult(
++	FileReadStatus status,
++	QByteArray data)
++: status(status)
++, data(std::move(data)) {
++}
++
++FileReadResult::FileReadResult(FileReadResult &&other) noexcept
++: status(other.status)
++, data(std::move(other.data)) {
++}
++
++FileReadResult &FileReadResult::operator=(
++		FileReadResult &&other) noexcept {
++	if (this != &other) {
++		SecretChats::WipeAndClear(data);
++		status = other.status;
++		data = std::move(other.data);
++	}
++	return *this;
++}
++
++FileReadResult::~FileReadResult() {
++	SecretChats::WipeAndClear(data);
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -53,0 +54,1 @@
++constexpr auto kCatalogMaxEntries = int64(1) << 16;
+@@ -100,0 +102,6 @@
++void WipePayloads(std::vector<SecretChatLogEntry> &entries) {
++	for (auto &entry : entries) {
++		SecretChats::WipeAndClear(entry.payload);
++	}
++}
++
+@@ -344,0 +352,1 @@
++	auto compacted = true;
+@@ -421,2 +429,4 @@
+-	} else if (cleared || (_autoCompact && compactRequired())) {
+-		compactFromDisk();
++	} else if (cleared) {
++		compacted = compactFromDisk(true);
++	} else if (_autoCompact && compactRequired()) {
++		compacted = compactFromDisk();
+@@ -428,1 +438,4 @@
+-		*ok = appended && flushed && (!_durable || reachedDisk);
++		*ok = appended
++			&& flushed
++			&& (!_durable || reachedDisk)
++			&& (!cleared || compacted);
+@@ -439,0 +453,3 @@
++	const auto wipeReplay = gsl::finally([&] {
++		WipePayloads(replayed->live);
++	});
+@@ -505,0 +522,3 @@
++	const auto wipeReplay = gsl::finally([&] {
++		WipePayloads(replayed->live);
++	});
+@@ -538,0 +558,3 @@
++	const auto wipeReplay = gsl::finally([&] {
++		WipePayloads(replayed->live);
++	});
+@@ -572,1 +594,6 @@
+-		return openAndReplay().has_value();
++		auto replayed = openAndReplay();
++		if (!replayed) {
++			return false;
++		}
++		WipePayloads(replayed->live);
++		return true;
+@@ -655,0 +683,1 @@
++		WipePayloads(replayed->live);
+@@ -668,0 +697,1 @@
++		WipePayloads(replayed->live);
+@@ -777,0 +807,3 @@
++	const auto wipeBody = gsl::finally([&] {
++		SecretChats::WipeAndClear(body);
++	});
+@@ -852,0 +885,1 @@
++		SecretChats::WipeAndClear(body);
+@@ -861,0 +895,3 @@
++		const auto wipePayload = gsl::finally([&] {
++			SecretChats::WipeAndClear(payload);
++		});
+@@ -939,0 +976,2 @@
++				SecretChats::WipeAndClear(
++					result.live[i->second].payload);
+@@ -982,1 +1020,2 @@
+-				result.live[i->second].payload = QByteArray();
++				SecretChats::WipeAndClear(
++					result.live[i->second].payload);
+@@ -987,0 +1027,1 @@
++			WipePayloads(result.live);
+@@ -1002,0 +1043,1 @@
++		WipePayloads(result.live);
+@@ -1410,0 +1452,3 @@
++		const auto wipeOp = gsl::finally([&] {
++			SecretChats::WipeAndClear(op.payload);
++		});
+@@ -1485,1 +1529,3 @@
+-	(void)openAndReplay();
++	if (auto replayed = openAndReplay()) {
++		WipePayloads(replayed->live);
++	}
+@@ -1492,1 +1538,1 @@
+-void SecretChatLog::compactFromDisk() {
++bool SecretChatLog::compactFromDisk(bool force) {
+@@ -1494,2 +1540,8 @@
+-	if (!replayed || replayed->records == replayed->liveCount()) {
+-		return;
++	if (!replayed) {
++		return false;
++	}
++	const auto wipeReplay = gsl::finally([&] {
++		WipePayloads(replayed->live);
++	});
++	if (!force && (replayed->records == replayed->liveCount())) {
++		return true;
+@@ -1497,1 +1549,1 @@
+-	compact(std::move(*replayed));
++	return compact(std::move(*replayed));
+@@ -1502,1 +1554,7 @@
+-	if (!replayed || _tornTail) {
++	if (!replayed) {
++		return false;
++	}
++	const auto wipeReplay = gsl::finally([&] {
++		WipePayloads(replayed->live);
++	});
++	if (_tornTail) {
+@@ -1671,1 +1729,6 @@
+-	(void)SyncDirectoryToDisk(_path);
++	if (!SyncDirectoryToDisk(_path)) {
++		LOG(("SecretChats Error: could not sync the journal "
++			"directory "
++			"of '%1'.").arg(_path));
++		return false;
++	}
+@@ -1710,1 +1773,5 @@
+-	(void)SyncDirectoryToDisk(_path);
++	if (!SyncDirectoryToDisk(_path)) {
++		LOG(("SecretChats Error: could not sync the anchor directory "
++			"of '%1'.").arg(_path));
++		return false;
++	}
+@@ -1737,0 +1805,4 @@
++	if ((size % kCatalogEntrySize) != 0
++		|| (size > kCatalogMaxEntries * kCatalogEntrySize)) {
++		return result;
++	}
+@@ -1909,1 +1980,6 @@
+-	(void)SyncDirectoryToDisk(_path);
++	if (!SyncDirectoryToDisk(_path)) {
++		LOG(("SecretChats Error: could not sync the catalog "
++			"directory "
++			"of '%1'.").arg(_path));
++		return false;
++	}
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -1487,0 +1488,18 @@
++bool SecretChatMasterKey::dropOsKeystoreWrapper() {
++	if (_mode == SecretChatMasterMode::Locked || _key.isEmpty()) {
++		return false;
++	}
++	auto candidate = std::vector<Wrapper>();
++	for (const auto &wrapper : _wrappers) {
++		if (wrapper.type != kWrapOsKeystore) {
++			candidate.push_back(wrapper);
++		}
++	}
++	if (candidate.empty() || !writeWrappers(candidate)) {
++		return false;
++	}
++	SecretChats::WipeAndClear(_osSecret);
++	_mode = SecretChatMasterMode::Passcode;
++	return true;
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -3684,10 +3684,16 @@
+-	if (i != _secretChatKeysWritten.cend() && i->second == keys) {
+-		const auto generation = _secretChatKeysGeneration.find(id);
+-		return (generation != _secretChatKeysGeneration.cend())
+-			? std::make_optional(generation->second)
+-			: std::make_optional(quint64(0));
+-	}
+-	const auto previous = _secretChatKeysGeneration.find(id);
+-	const auto generation = (previous != _secretChatKeysGeneration.cend())
+-		? (previous->second + 1)
+-		: quint64(1);
++	const auto keysUnchanged = (i != _secretChatKeysWritten.cend())
++		&& (i->second == keys);
++	const auto cached = _secretChatKeysGeneration.find(id);
++	const auto cachedGeneration
++		= (cached != _secretChatKeysGeneration.cend())
++		? cached->second
++		: quint64(0);
++	const auto snapshot = _secretChatKeysSnapshot.find(id);
++	if (keysUnchanged
++		&& snapshot != _secretChatKeysSnapshot.cend()
++		&& snapshot->second == stateSnapshot) {
++		return cachedGeneration;
++	}
++	const auto generation = keysUnchanged
++		? cachedGeneration
++		: (cachedGeneration + 1);
+@@ -3882,1 +3888,2 @@
+-		const QByteArray &currentSecret) {
++		const QByteArray &currentSecret,
++		bool &added) {
+@@ -3898,0 +3906,2 @@
++	const auto already = (master.mode()
++		== details::SecretChatMasterMode::OsKeystore);
+@@ -3903,0 +3913,24 @@
++	added = !already;
++	retrySecretChatMaster();
++	return true;
++}
++
++bool Account::secretChatsDropOsKeystoreWrapper(
++		const QByteArray &currentSecret) {
++	if (!QFile::exists(_basePath + u"scmk"_q)) {
++		return true;
++	}
++	auto master = details::SecretChatMasterKey(
++		_basePath,
++		CreateAccountKeystore(_basePath),
++		true);
++	if (!master.loadOrCreate(currentSecret, false)) {
++		LOG(("SecretChats Error: could not open the master key to "
++			"drop the "
++			"OS keystore wrapper."));
++		return false;
++	} else if (!master.dropOsKeystoreWrapper()) {
++		LOG(("SecretChats Error: could not drop the OS keystore "
++			"wrapper."));
++		return false;
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -285,0 +286,3 @@
++		const QByteArray &currentSecret,
++		bool &added);
++	[[nodiscard]] bool secretChatsDropOsKeystoreWrapper(
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -1017,5 +1017,2 @@
+-	if (!secretChatsAddOsKeystoreWrapper()
+-		|| secretChatsRequirePasscode()) {
+-		LOG(("SecretChats Error: refusing to remove the passcode "
+-			"because "
+-			"the secret chats would be locked."));
++	auto added = std::vector<not_null<Account*>>();
++	if (!secretChatsAddOsKeystoreWrappers(added)) {
+@@ -1030,0 +1028,1 @@
++		secretChatsDropOsKeystoreWrappers(added);
+@@ -1146,8 +1144,1 @@
+-	if (!enabled
+-		&& (!secretChatsAddOsKeystoreWrapper()
+-			|| secretChatsRequirePasscode())) {
+-		LOG(("SecretChats Error: refusing to turn the app lock off "
+-			"while "
+-			"secret chats need the passcode."));
+-		return SetPasscodeResult::Failed;
+-	}
++	auto added = std::vector<not_null<Account*>>();
+@@ -1168,0 +1160,3 @@
++		if (!secretChatsAddOsKeystoreWrappers(added)) {
++			return SetPasscodeResult::Failed;
++		}
+@@ -1171,0 +1166,1 @@
++		secretChatsDropOsKeystoreWrappers(added);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.h b/Telegram/SourceFiles/storage/storage_domain.h
+@@ -22,0 +23,2 @@
++class Account;
++
+@@ -224,2 +226,4 @@
+-	[[nodiscard]] bool secretChatsAddOsKeystoreWrapper();
+-	[[nodiscard]] bool secretChatsRequirePasscode() const;
++	[[nodiscard]] bool secretChatsAddOsKeystoreWrappers(
++		std::vector<not_null<Account*>> &added);
++	void secretChatsDropOsKeystoreWrappers(
++		const std::vector<not_null<Account*>> &added);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp
+@@ -42,1 +42,2 @@
+-bool Domain::secretChatsAddOsKeystoreWrapper() {
++bool Domain::secretChatsAddOsKeystoreWrappers(
++		std::vector<not_null<Account*>> &added) {
+@@ -44,2 +45,24 @@
+-		if (!entry.account->local().secretChatsAddOsKeystoreWrapper(
+-				_secretChatsPasscodeSecret)) {
++		auto &local = entry.account->local();
++		auto addedWrapper = false;
++		if (!local.secretChatsAddOsKeystoreWrapper(
++				_secretChatsPasscodeSecret,
++				addedWrapper)) {
++			local.secretChatsDropOsKeystoreWrapper(
++				_secretChatsPasscodeSecret);
++			secretChatsDropOsKeystoreWrappers(added);
++			LOG(("SecretChats Error: refusing to make the secret "
++				"chats "
++				"openable without the passcode, because a "
++				"master key could "
++				"not take the OS keystore wrapper."));
++			return false;
++		} else if (addedWrapper) {
++			added.push_back(&local);
++		}
++		if (local.secretChatsRequiresPasscode()) {
++			secretChatsDropOsKeystoreWrappers(added);
++			LOG(("SecretChats Error: refusing to make the secret "
++				"chats "
++				"openable without the passcode, because a "
++				"master key still "
++				"requires it."));
+@@ -52,4 +75,9 @@
+-bool Domain::secretChatsRequirePasscode() const {
+-	for (const auto &entry : _owner->accounts()) {
+-		if (entry.account->local().secretChatsRequiresPasscode()) {
+-			return true;
++void Domain::secretChatsDropOsKeystoreWrappers(
++		const std::vector<not_null<Account*>> &added) {
++	for (const auto &account : added) {
++		if (!account->secretChatsDropOsKeystoreWrapper(
++				_secretChatsPasscodeSecret)) {
++			LOG(("SecretChats Error: could not restore a secret "
++				"chat "
++				"master key after the passcode change "
++				"failed."));
+@@ -58,1 +85,0 @@
+-	return false;
+

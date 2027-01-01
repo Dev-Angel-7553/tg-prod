@@ -1,0 +1,82 @@
+diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
+@@ -6282,2 +6282,2 @@
+-  auto message_ids =
+-      find_dialog_messages(d, [](const Message *m) { return m->reactions != nullptr && !m->reactions->are_empty(); });
++  auto message_ids = find_dialog_messages(
++      d, false, [](const Message *m) { return m->reactions != nullptr && !m->reactions->are_empty(); });
+@@ -8710,1 +8710,1 @@
+-vector<MessageId> MessagesManager::find_dialog_messages(const Dialog *d,
++vector<MessageId> MessagesManager::find_dialog_messages(const Dialog *d, bool return_last_message_at_the_end,
+@@ -8718,0 +8719,3 @@
++  if (return_last_message_at_the_end && !message_ids.empty()) {
++    std::swap(*std::max_element(message_ids.begin(), message_ids.end()), message_ids.back());
++  }
+@@ -8763,1 +8766,1 @@
+-      d,
++      d, true,
+@@ -9059,1 +9062,1 @@
+-  auto message_ids = find_dialog_messages(d, [](const Message *m) { return m->contains_unread_mention; });
++  auto message_ids = find_dialog_messages(d, false, [](const Message *m) { return m->contains_unread_mention; });
+@@ -9100,1 +9103,1 @@
+-      find_dialog_messages(d, [this, dialog_id, forum_topic_id, saved_messages_topic_id](const Message *m) {
++      find_dialog_messages(d, false, [this, dialog_id, forum_topic_id, saved_messages_topic_id](const Message *m) {
+@@ -9170,1 +9173,1 @@
+-      find_dialog_messages(d, [&](const Message *m) { return can_delete_message_reactions(dialog_id, m); });
++      find_dialog_messages(d, false, [&](const Message *m) { return can_delete_message_reactions(dialog_id, m); });
+@@ -9227,1 +9230,1 @@
+-  auto message_ids = find_dialog_messages(d, [this, dialog_id, forum_topic_id](const Message *m) {
++  auto message_ids = find_dialog_messages(d, false, [this, dialog_id, forum_topic_id](const Message *m) {
+@@ -12582,1 +12585,1 @@
+-  auto message_ids = find_dialog_messages(d, [](const Message *m) { return m->contains_unread_mention; });
++  auto message_ids = find_dialog_messages(d, false, [](const Message *m) { return m->contains_unread_mention; });
+@@ -14117,10 +14120,5 @@
+-      td::remove_if(list.pinned_dialogs_, [this, &list](const DialogDate &dialog_date) {
+-        auto dialog_id = dialog_date.get_dialog_id();
+-        if (dialog_id.get_type() != DialogType::SecretChat) {
+-          return false;
+-        }
+-        auto pinned_dialog_count = list.pinned_dialogs_.size();
+-        auto have_dialog = have_dialog_force(dialog_id, "get_dialogs 2");
+-        // the list of pinned chats must not be changed while it is traversed
+-        CHECK(list.pinned_dialogs_.size() == pinned_dialog_count);
+-        if (!have_dialog) {
++      FlatHashSet<DialogId, DialogIdHash> unknown_dialog_ids;
++      for (auto &pinned_dialog : pinned_dialogs) {
++        auto dialog_id = pinned_dialog.get_dialog_id();
++        if (dialog_id.get_type() == DialogType::SecretChat && !have_dialog_force(dialog_id, "get_dialogs 2")) {
++          unknown_dialog_ids.insert(dialog_id);
+@@ -14128,1 +14125,0 @@
+-          return true;
+@@ -14130,1 +14127,3 @@
+-        return false;
++      }
++      td::remove_if(list.pinned_dialogs_, [&unknown_dialog_ids](const DialogDate &dialog_date) {
++        return unknown_dialog_ids.count(dialog_date.get_dialog_id()) != 0;
+@@ -14624,1 +14623,1 @@
+-    message_ids = find_dialog_messages(d, [sender_dialog_id](const Message *m) {
++    message_ids = find_dialog_messages(d, true, [sender_dialog_id](const Message *m) {
+@@ -29836,1 +29835,1 @@
+-  auto message_ids = find_dialog_messages(d, [old_linked_channel_id, new_linked_channel_id](const Message *m) {
++  auto message_ids = find_dialog_messages(d, false, [old_linked_channel_id, new_linked_channel_id](const Message *m) {
+@@ -30277,0 +30277,2 @@
++  new_list.unique_id_ = old_list.unique_id_;
++
+@@ -30280,0 +30282,8 @@
++  // the last loaded date can decrease after the change
++  for (auto &it : get_dialogs_tasks_) {
++    auto &task = it.second;
++    if (task.dialog_list_id == dialog_list_id && old_list.list_last_dialog_date_ < task.last_dialog_date) {
++      task.last_dialog_date = old_list.list_last_dialog_date_;
++    }
++  }
++
+@@ -30479,0 +30489,5 @@
++  for (const auto &reaction_type : available_reactions.reaction_types_) {
++    if (reaction_type.is_empty()) {
++      return promise.set_error(400, "Invalid reactions specified");
++    }
++  }
+@@ -30670,1 +30684,1 @@
+-      find_dialog_messages(d, [this, dialog_id, forum_topic_id, saved_messages_topic_id](const Message *m) {
++      find_dialog_messages(d, false, [this, dialog_id, forum_topic_id, saved_messages_topic_id](const Message *m) {
+

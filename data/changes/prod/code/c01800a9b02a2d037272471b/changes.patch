@@ -1,0 +1,157 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_delete.cpp
+@@ -45,2 +45,1 @@
+-		std::optional<
+-			Storage::details::InboundDeletionWitness> witness) {
++		Storage::details::InboundDeletionWitness witness) {
+@@ -68,22 +66,0 @@
+-	if (!witness) {
+-		const auto &storage = session().local();
+-		const auto deletions = storage.secretChatDeletions(id());
+-		for (const auto &pending : deletions) {
+-			if (pending.origin
+-				== Storage::details::DeletionOrigin::Peer
+-				&& ranges::all_of(
+-					pending.targets,
+-					[&](const auto &target) {
+-					return matches(target.randomId);
+-				})) {
+-				witness = pending.inbound;
+-				break;
+-			}
+-		}
+-		if (!witness) {
+-			witness = Storage::details::InboundDeletionWitness{
+-				allocateRandomId(),
+-				0
+-			};
+-		}
+-	}
+@@ -104,0 +82,1 @@
++	ensureExpiredMediaPayloads();
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp
+@@ -11,0 +12,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -42,5 +43,3 @@
+-	auto random = bytes::vector(size);
+-	bytes::set_random(random);
+-	return QByteArray(
+-		reinterpret_cast<const char*>(random.data()),
+-		size);
++	auto random = QByteArray(int(size), Qt::Uninitialized);
++	bytes::set_random(bytes::make_detached_span(random));
++	return random;
+@@ -92,1 +91,1 @@
+-	const auto fresh = RandomBytes(kKeySize);
++	auto fresh = RandomBytes(kKeySize);
+@@ -104,0 +104,1 @@
++		SecretChats::WipeAndClear(fresh);
+@@ -214,0 +215,1 @@
++		SecretChats::WipeAndClear(fresh);
+@@ -230,0 +232,1 @@
++		SecretChats::WipeAndClear(fresh);
+@@ -293,0 +296,1 @@
++	SecureZeroMemory(out.pbData, out.cbData);
+@@ -631,1 +634,1 @@
+-	const auto fresh = RandomBytes(kKeySize);
++	auto fresh = RandomBytes(kKeySize);
+@@ -636,0 +640,1 @@
++		SecretChats::WipeAndClear(fresh);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -125,1 +125,1 @@
+-		for (const auto &name : { path, path + u"t"_q }) {
++		for (const auto &name : { path, TempFileName(path) }) {
+@@ -363,5 +363,22 @@
+-				LOG(("SecretChats Error: the master key file "
+-					"is gone while "
+-					"its OS keystore element remains, "
+-					"secret chats are "
+-					"locked."));
++				if (!CreationWasInterrupted(
++					_basePath,
++					element)) {
++					LOG(
++						("SecretChats Error: the "
++							"master key file is "
++							"gone "
++						"while its OS keystore "
++						"element remains, secret "
++						"chats are locked."));
++					return false;
++				}
++				LOG(
++					("SecretChats Warning: a master key "
++						"creation was "
++					"interrupted, recreating its OS "
++					"keystore element."));
++				SecretChats::WipeAndClear(*osSecret);
++				osSecret = std::nullopt;
++				_keystore->remove(element);
++			}
++			if (!WriteCreationMarker(_basePath, element)) {
+@@ -902,7 +919,18 @@
+-	auto missing = false;
+-	const auto parsed = ReadMasterFile(
+-		MasterFileName(basePath, false),
+-		missing);
+-	if (!parsed) {
+-		// A damaged file may still hold a type-3 record; fail closed.
+-		return !missing;
++	for (const auto mirror : { false, true }) {
++		auto missing = false;
++		const auto parsed = ReadMasterFile(
++			MasterFileName(basePath, mirror),
++			missing);
++		if (!parsed) {
++			if (!missing) {
++				return true;
++			}
++			continue;
++		}
++		if (ranges::any_of(
++				parsed->wrappers,
++				[](const RawWrapper &wrapper) {
++					return wrapper.type == kWrapPasscode;
++				})) {
++			return true;
++		}
+@@ -910,5 +938,1 @@
+-	return ranges::any_of(
+-		parsed->wrappers,
+-		[](const RawWrapper &wrapper) {
+-			return wrapper.type == kWrapPasscode;
+-		});
++	return false;
+@@ -921,3 +945,1 @@
+-	const auto parsed = ReadMasterFile(
+-		MasterFileName(basePath, false),
+-		missing);
++	const auto parsed = ReadNewestMasterFile(basePath, missing);
+
+diff --git a/Telegram/SourceFiles/storage/file_download_mtproto.cpp b/Telegram/SourceFiles/storage/file_download_mtproto.cpp
+@@ -198,1 +198,1 @@
+-	const auto encrypted = _fileIsOpen
++	auto data = _fileIsOpen
+@@ -201,1 +201,1 @@
+-	if (encrypted.isEmpty()) {
++	if (data.isEmpty()) {
+@@ -204,4 +204,1 @@
+-	auto decrypted = SecretChats::DecryptFileContents(
+-		*secret,
+-		bytes::make_span(encrypted));
+-	if (!decrypted) {
++	if (!SecretChats::DecryptFileContentsInPlace(*secret, data)) {
+@@ -209,1 +206,1 @@
+-			.arg(encrypted.size())
++			.arg(data.size())
+@@ -213,1 +210,1 @@
+-		if (!_file.resize(decrypted->size())
++		if (!_file.resize(data.size())
+@@ -215,1 +212,1 @@
+-			|| _file.write(*decrypted) != decrypted->size()) {
++			|| _file.write(data) != data.size()) {
+@@ -220,1 +217,1 @@
+-		_data = std::move(*decrypted);
++		_data = std::move(data);
+

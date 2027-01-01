@@ -1,0 +1,331 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_rekey.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_rekey.cpp
+@@ -39,0 +40,1 @@
++	const auto generation = _rekeyConfigGeneration;
+@@ -46,1 +47,1 @@
+-			chat->continueRekeyInitiation(config, random);
++			chat->continueRekeyInitiation(config, random, generation);
+@@ -57,4 +58,6 @@
+-			chat->_rekeyConfigPending = false;
+-			if (chat->_state.state == State::Ready
+-				&& chat->_state.rekeyState == RekeyState::Accepting) {
+-				chat->continueRekeyAccept();
++			if (generation == chat->_rekeyConfigGeneration) {
++				chat->_rekeyConfigPending = false;
++				if (chat->_state.state == State::Ready
++					&& chat->_state.rekeyState == RekeyState::Accepting) {
++					chat->continueRekeyAccept();
++				}
+@@ -68,1 +71,5 @@
+-		bytes::const_span random) {
++		bytes::const_span random,
++		uint64 generation) {
++	if (generation != _rekeyConfigGeneration) {
++		return;
++	}
+@@ -70,1 +77,1 @@
+-		acceptRekeyWith(config, random);
++		acceptRekeyWith(config, random, generation);
+@@ -75,1 +82,11 @@
+-		|| _state.rekeyState != RekeyState::None) {
++		|| _state.rekeyState != RekeyState::None
++		|| !_state.oldKey.isEmpty()
++		|| !(_state.hisLayer >= kRekeyMinLayer)) {
++		return;
++	}
++	const auto used = _state.keyOutCount + _state.keyInCount;
++	const auto age = base::unixtime::now() - _state.keyCreatedAt;
++	const auto due = (_state.keyOutCount > 0
++			&& (used > kRekeyAfterUses || age > kRekeyAfterAge))
++		|| (_state.keyInCount >= kRekeyInboundFallback);
++	if (!due) {
+@@ -92,1 +109,6 @@
+-	if (prepared->prime.isEmpty()) {
++	if (prepared->prime.size() != kKeySize
++		|| prepared->g < 2
++		|| prepared->g > 7
++		|| !MTP::IsPrimeAndGood(
++			bytes::make_span(prepared->prime),
++			prepared->g)) {
+@@ -319,10 +341,21 @@
+-		LOG(
+-			("SecretChats Info: "
+-			"requestKey %1 during exchange %2 in chat %3, "
+-			"ignoring."
+-			).arg(
+-				exchangeId
+-			).arg(
+-				_state.rekeyExchangeId
+-			).arg(_state.rawId));
+-		return;
++		if (_state.rekeyState == RekeyState::Accepted
++			&& exchangeId != _state.rekeyExchangeId) {
++			LOG(("SecretChats Info: "
++				"requestKey %1 supersedes accepted "
++				"exchange %2 in chat %3."
++				).arg(
++					exchangeId)
++				.arg(_state.rekeyExchangeId)
++				.arg(_state.rawId));
++			abortRekey(u"Superseded by new requestKey."_q);
++		} else {
++			LOG(
++				("SecretChats Info: "
++				"requestKey %1 during exchange %2 in chat %3, "
++				"ignoring."
++				).arg(
++					exchangeId)
++					.arg(_state.rekeyExchangeId)
++					.arg(_state.rawId));
++			return;
++		}
+@@ -421,0 +455,1 @@
++	const auto generation = _rekeyConfigGeneration;
+@@ -428,1 +462,1 @@
+-			chat->acceptRekeyWith(config, random);
++			chat->acceptRekeyWith(config, random, generation);
+@@ -439,1 +473,3 @@
+-			chat->retryRekeyConfig();
++			if (generation == chat->_rekeyConfigGeneration) {
++				chat->retryRekeyConfig();
++			}
+@@ -453,0 +490,1 @@
++	const auto generation = _rekeyConfigGeneration;
+@@ -456,2 +493,2 @@
+-		[weak = base::make_weak(this)] {
+-			if (!weak) {
++		[weak = base::make_weak(this), generation] {
++			if (!weak || generation != weak->_rekeyConfigGeneration) {
+@@ -468,1 +505,7 @@
+-void Chat::acceptRekeyWith(const DhConfig &config, bytes::const_span random) {
++void Chat::acceptRekeyWith(
++		const DhConfig &config,
++		bytes::const_span random,
++		uint64 generation) {
++	if (generation != _rekeyConfigGeneration) {
++		return;
++	}
+@@ -512,0 +556,1 @@
++	_rekeyConfigPending = false;
+@@ -513,0 +558,1 @@
++	++_rekeyConfigGeneration;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_outbox_revoke.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_outbox_revoke.cpp
+@@ -76,0 +77,5 @@
++	struct Pending {
++		uint64 randomId = 0;
++		int32 seq = 0;
++		bool send = false;
++	};
+@@ -77,0 +83,1 @@
++	auto pending = std::vector<Pending>();
+@@ -80,1 +86,5 @@
+-		cancelSendRequests(next.randomId);
++		pending.push_back({
++			next.randomId,
++			next.seq,
++			send && !next.wrapper.isEmpty(),
++		});
+@@ -95,3 +104,0 @@
+-			if (send) {
+-				sendOp(*i);
+-			}
+@@ -104,0 +112,18 @@
++	if (!pending.empty()) {
++		afterProtocolCommit([this, pending = std::move(pending)] {
++			for (const auto &action : pending) {
++				cancelSendRequests(action.randomId);
++				if (!action.send) {
++					continue;
++				}
++				const auto i = ranges::lower_bound(
++					_state.outbox,
++					action.seq,
++					ranges::less(),
++					&OutboxOp::seq);
++				if (i != end(_state.outbox) && i->seq == action.seq) {
++					sendOp(*i);
++				}
++			}
++		});
++	}
+@@ -137,1 +161,0 @@
+-	cancelSendRequests(randomId);
+@@ -141,0 +166,11 @@
++	const auto markSendFailed = [&] {
++		if (const auto cached = cachedHead(msgId)) {
++			cached->sendFailed = true;
++		}
++		if (const auto item = session().data().message(
++			_peer->id,
++			MsgId(msgId))
++			; item && item->isSending()) {
++			item->sendFailed();
++		}
++	};
+@@ -149,0 +185,4 @@
++		} else {
++			LOG(("SecretChats Error: unrecoverable send failure in chat %1."
++				).arg(rawId()));
++			markSendFailed();
+@@ -177,0 +217,1 @@
++			markSendFailed();
+@@ -183,7 +223,1 @@
+-	if (const auto cached = cachedHead(msgId)) {
+-		cached->sendFailed = true;
+-	}
+-	if (const auto item = session().data().message(_peer->id, MsgId(msgId))
+-		; item && item->isSending()) {
+-		item->sendFailed();
+-	}
++	markSendFailed();
+@@ -196,11 +230,22 @@
+-	revokeOutgoing([&](const OutboxOp &op) {
+-		return ranges::binary_search(
+-			request.targets,
+-			Storage::details::DeletionTarget{ op.msgId, op.randomId });
+-	}, [&](Fn<bool()> rewrite) {
+-		result = session().local().beginSecretChatDeletion(
+-			std::move(request),
+-			notifyPeer,
+-			std::move(rewrite));
+-		return result.accepted();
+-	});
++	auto committed = false;
++	const auto revoked = revokeOutgoing(
++		[&](const OutboxOp &op) {
++			return ranges::binary_search(
++				request.targets,
++				Storage::details::DeletionTarget{ op.msgId, op.randomId });
++		},
++		[&](Fn<bool()> rewrite) {
++			committed = true;
++			result = session().local().beginSecretChatDeletion(
++				std::move(request),
++				notifyPeer,
++				std::move(rewrite));
++			return result.accepted();
++		});
++	if (!revoked
++		&& !committed
++		&& revoked.error() == OutboxError::Invalid) {
++		LOG(("SecretChats Error: unrecoverable deletion in chat %1."
++			).arg(rawId()));
++		result.progress = Storage::DeletionProgress::Invalid;
++	}
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_sticker_sets.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_sticker_sets.cpp
+@@ -20,0 +21,4 @@
++constexpr auto kMaxPendingStickerSets = 256;
++constexpr auto kMaxPendingCallbacks = 1024;
++constexpr auto kMaxResolveAttempts = 3;
++
+@@ -65,3 +69,11 @@
+-	auto &callbacks = _pending[key];
+-	callbacks.push_back(std::move(done));
+-	if (callbacks.size() > 1) {
++	const auto existing = _pending.find(key);
++	if (existing != end(_pending)) {
++		if (existing->second.size() >= kMaxPendingCallbacks) {
++			done(nullptr, false);
++			return;
++		}
++		existing->second.push_back(std::move(done));
++		return;
++	}
++	if (_pending.size() >= kMaxPendingStickerSets) {
++		done(nullptr, false);
+@@ -70,1 +82,2 @@
+-	const auto finish = [=](Data::StickersSet *result) {
++	_pending[key].push_back(std::move(done));
++	const auto finish = [=](Data::StickersSet *result, bool loaded) {
+@@ -73,1 +86,1 @@
+-			callback(result);
++			callback(result, loaded);
+@@ -89,1 +102,1 @@
+-				finish(_session->data().stickers().feedSetFull(data));
++				finish(_session->data().stickers().feedSetFull(data), true);
+@@ -93,4 +106,2 @@
+-		finish(nullptr);
+-	}).fail([=] {
+-		finish(nullptr);
+-	}).send();
++		finish(nullptr, false);
++	}).fail([=] { finish(nullptr, false); }).send();
+@@ -130,1 +141,1 @@
+-	request(set, [=](Data::StickersSet *result) {
++	request(set, [=](Data::StickersSet *result, bool) {
+@@ -155,1 +166,14 @@
+-	request({ .shortName = shortName }, [=](Data::StickersSet *set) {
++	resolveRequest(shortName, id, dcId, chatId, target, 0);
++	return nullptr;
++}
++
++void StickerSets::resolveRequest(
++		const QString &shortName,
++		DocumentId id,
++		int32 dcId,
++		SecretChatId chatId,
++		Storage::details::DeletionTarget target,
++		int attempt) {
++	request(
++		{ .shortName = shortName },
++		[=](Data::StickersSet *set, bool loaded) {
+@@ -160,1 +184,1 @@
+-		if (!document || !chat || !owner.updatesAllowed()
++		if (!chat
+@@ -164,0 +189,18 @@
++		const auto retry = [&] {
++			if (attempt + 1 < kMaxResolveAttempts) {
++				resolveRequest(
++					shortName,
++					id,
++					dcId,
++					chatId,
++					target,
++					attempt + 1);
++			}
++		};
++		if (!loaded || !owner.updatesAllowed()) {
++			retry();
++			return;
++		}
++		if (!document) {
++			return;
++		}
+@@ -185,1 +226,0 @@
+-	return nullptr;
+@@ -208,9 +249,11 @@
+-	request(sticker->set, crl::guard(task, [=](Data::StickersSet *set) {
+-		auto updates = Data::UpdatedFileReferences();
+-		if (const auto verified = FindSticker(set, id, dc)) {
+-			updates.data.emplace(
+-				Data::DocumentFileLocationId{ id },
+-				verified->fileReference());
+-		}
+-		task->refreshFileReferenceFrom(updates, requestId, current);
+-	}));
++	request(
++		sticker->set,
++		crl::guard(task, [=](Data::StickersSet *set, bool) {
++			auto updates = Data::UpdatedFileReferences();
++			if (const auto verified = FindSticker(set, id, dc)) {
++				updates.data.emplace(
++					Data::DocumentFileLocationId{ id },
++					verified->fileReference());
++			}
++			task->refreshFileReferenceFrom(updates, requestId, current);
++		}));
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_sticker_sets.h b/Telegram/SourceFiles/secret_chats/secret_chats_sticker_sets.h
+@@ -47,1 +47,1 @@
+-	using Done = Fn<void(Data::StickersSet*)>;
++	using Done = Fn<void(Data::StickersSet*, bool)>;
+@@ -50,0 +51,7 @@
++	void resolveRequest(
++		const QString &shortName,
++		DocumentId id,
++		int32 dcId,
++		SecretChatId chatId,
++		Storage::details::DeletionTarget target,
++		int attempt);
+

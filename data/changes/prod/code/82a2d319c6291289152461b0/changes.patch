@@ -1,0 +1,162 @@
+diff --git a/Telegram/SourceFiles/data/notify/data_notify_settings.cpp b/Telegram/SourceFiles/data/notify/data_notify_settings.cpp
+@@ -27,1 +27,1 @@
+-#include "main/main_session.h"
++#include "storage/storage_account.h"
+@@ -453,1 +453,9 @@
+-	case DefaultNotify::User: _owner->enumerateUsers(callback); break;
++	case DefaultNotify::User:
++		_owner->enumerateUsers(callback);
++		for (const auto id : _owner->session().local().secretChatsIds()) {
++			const auto peerId = peerFromSecretChat(id);
++			if (const auto peer = _owner->peerLoaded(peerId)) {
++				callback(peer);
++			}
++		}
++		break;
+@@ -547,1 +555,1 @@
+-			&& soundUnknown(topic->peer()));
++			&& soundUnknown(thread->peer()));
+
+diff --git a/Telegram/SourceFiles/media/system_media_controls_manager.cpp b/Telegram/SourceFiles/media/system_media_controls_manager.cpp
+@@ -31,0 +32,6 @@
++
++bool AllowSystemMediaControls(const DocumentData *document, PeerId context) {
++	return !peerIsSecretChat(context)
++		&& (!document || !document->isSecretFile());
++}
++
+@@ -33,0 +40,4 @@
++[[nodiscard]] bool AllowTrack(const AudioMsgId &id) {
++	return AllowSystemMediaControls(id.audio(), id.contextId().peer);
++}
++
+@@ -60,3 +70,3 @@
+-		if (player->current(type)
+-			&& !IsStoppedOrStopping(player->getState(type).state)) {
+-			return type;
++		const auto current = player->current(type);
++		if (current && !IsStoppedOrStopping(player->getState(type).state)) {
++			return AllowTrack(current) ? std::optional(type) : std::nullopt;
+@@ -126,0 +137,3 @@
++	} else if (!AllowTrack(current)) {
++		clearAudioTrack(true);
++		return;
+@@ -348,0 +362,4 @@
++		if (!AllowTrack(mediaPlayer->current(type))) {
++			clearAudioTrack(true);
++			return;
++		}
+
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -2716,1 +2716,4 @@
+-	if (_instantViewMediaData) {
++	if (_instantViewMediaData
++		|| (_history && _history->peer->isSecretChat())
++		|| (_photo && _photo->isSecret())
++		|| (_document && _document->isSecretFile())) {
+@@ -6565,2 +6568,6 @@
+-	if (!_streamed || !_streamed->withSound) {
+-		_smtcSink->videoFinish(self);
++	const auto context = _history ? _history->peer->id : PeerId();
++	if (!_streamed
++		|| !_streamed->withSound
++		|| !AllowSystemMediaControls(_document, context)
++		|| (_photo && _photo->isSecret())) {
++		finishSystemMediaControls();
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.cpp
+@@ -11,0 +12,2 @@
++#include <QtCore/QLockFile>
++
+@@ -13,0 +16,10 @@
++std::unique_ptr<QLockFile> LockSecretChatStore(const QString &basePath) {
++	auto lock = std::make_unique<QLockFile>(
++		basePath + u"secret-chats.db.lock"_q);
++	lock->setStaleLockTime(0);
++	if (!lock->tryLock()) {
++		return nullptr;
++	}
++	return lock;
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_keystore.h
+@@ -13,0 +14,2 @@
++class QLockFile;
++
+@@ -17,0 +20,3 @@
++[[nodiscard]] std::unique_ptr<QLockFile> LockSecretChatStore(
++	const QString &basePath);
++
+
+diff --git a/Telegram/SourceFiles/storage/localimageloader.cpp b/Telegram/SourceFiles/storage/localimageloader.cpp
+@@ -35,0 +36,1 @@
++#include "secret_chats/secret_chats_media.h"
+@@ -169,1 +170,1 @@
+-		QImage &full,
++		const QImage &full,
+@@ -171,1 +172,5 @@
+-		const QByteArray &format) {
++		const QByteArray &format,
++		bool secret) {
++	if (secret) {
++		return SecretChats::EncodePhotoJpeg(full, 87, true);
++	}
+@@ -1241,1 +1246,5 @@
+-				filedata = ComputePhotoJpegBytes(full, fullimagebytes, fullimageformat);
++				filedata = ComputePhotoJpegBytes(
++					full,
++					fullimagebytes,
++					fullimageformat,
++					peerIsSecretChat(_to.peer));
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -3591,5 +3591,2 @@
+-	if (_secretChatWriterLock) {
+-		return true;
+-	}
+-	if (!QDir().mkpath(_basePath)) {
+-		return false;
++	if (!_secretChatWriterLock && QDir().mkpath(_basePath)) {
++		_secretChatWriterLock = details::LockSecretChatStore(_basePath);
+@@ -3597,8 +3594,1 @@
+-	auto lock = std::make_unique<QLockFile>(
+-		_basePath + u"secret-chats.db.lock"_q);
+-	lock->setStaleLockTime(0);
+-	if (!lock->tryLock()) {
+-		return false;
+-	}
+-	_secretChatWriterLock = std::move(lock);
+-	return true;
++	return _secretChatWriterLock != nullptr;
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp b/Telegram/SourceFiles/storage/storage_domain_secret_chats.cpp
+@@ -17,0 +18,1 @@
++#include <QtCore/QLockFile>
+@@ -32,0 +34,4 @@
++	const auto lock = details::LockSecretChatStore(path);
++	if (!lock) {
++		return false;
++	}
+
+diff --git a/Telegram/SourceFiles/window/window_session_controller.cpp b/Telegram/SourceFiles/window/window_session_controller.cpp
+@@ -1987,0 +1988,1 @@
++			&& !document->isSecretFile()
+@@ -1998,1 +1999,3 @@
+-		if (_pendingOpenPhoto.media->saveToFile(_pendingOpenPhoto.filepath)) {
++		if (!_pendingOpenPhoto.data->isSecret()
++			&& _pendingOpenPhoto.media->saveToFile(
++				_pendingOpenPhoto.filepath)) {
+@@ -3826,0 +3830,1 @@
++		|| photo->isSecret()
+@@ -3872,1 +3876,2 @@
+-	if (openPhotoExternal(photo, origin, item)) {
++	if (!peerIsSecretChat(message.id.peer)
++		&& openPhotoExternal(photo, origin, item)) {
+@@ -3892,1 +3897,1 @@
+-	if (openPhotoExternal(photo, origin, nullptr)) {
++	if (!peer->isSecretChat() && openPhotoExternal(photo, origin, nullptr)) {
+@@ -3909,0 +3915,2 @@
++			&& !peerIsSecretChat(message.id.peer)
++			&& !document->isSecretFile()
+

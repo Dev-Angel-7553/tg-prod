@@ -1,0 +1,571 @@
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+@@ -209,1 +209,1 @@
+-		static constexpr auto kInvalid = 0;
++		static constexpr auto kInvalid = int64(0);
+@@ -217,1 +217,1 @@
+-			return (data.vw().v * data.vh().v);
++			return (int64(data.vw().v) * data.vh().v);
+@@ -235,1 +235,1 @@
+-			return (data.vw().v * data.vh().v);
++			return (int64(data.vw().v) * data.vh().v);
+@@ -237,4 +237,2 @@
+-			return 0;
+-		}, [](const MTPDvideoSizeStickerMarkup &) {
+-			return 0;
+-		});
++			return int64(0);
++		}, [](const MTPDvideoSizeStickerMarkup &) { return int64(0); });
+@@ -1939,1 +1936,0 @@
+-	entry.database->open(std::move(key));
+@@ -1940,0 +1938,16 @@
++	const auto generation = entry.generation;
++	const auto weakSession = base::make_weak(_session);
++	database->open(std::move(key), [=](Storage::Cache::Error error) {
++		if (error.type == Storage::Cache::Error::Type::None) {
++			return;
++		}
++		crl::on_main(weakSession, [this, database, id, generation] {
++			const auto current = _secretChatCaches.find(id);
++			if (current == _secretChatCaches.cend()
++				|| current->second.generation != generation) {
++				return;
++			}
++			_secretChatCaches.erase(current);
++			recomputeSecretChatCacheStats();
++		});
++	});
+@@ -2042,3 +2055,24 @@
+-	for (const auto id : _session->local().secretChatsIds()) {
+-		if (const auto database = secretChatCache(id)) {
+-			database->clear();
++	auto &local = _session->local();
++	for (const auto id : local.secretChatsIds()) {
++		const auto i = _secretChatCaches.find(id);
++		if (i != _secretChatCaches.cend()) {
++			const auto database = i->second.database;
++			const auto cachePath = i->second.path;
++			const auto generation = i->second.generation;
++			const auto weakSession = base::make_weak(_session);
++			database->clear([this, weakSession, id, generation, cachePath](
++					Storage::Cache::Error error) {
++				if (error.type == Storage::Cache::Error::Type::None) {
++					return;
++				}
++				crl::on_main(weakSession, [this, id, generation, cachePath] {
++					LOG(("App Error: secret chat media cache clear failed."));
++					const auto current = _secretChatCaches.find(id);
++					if (current != _secretChatCaches.cend()
++						&& current->second.generation != generation) {
++						return;
++					}
++					removeSecretChatMediaCache(id, cachePath);
++				});
++			});
++			continue;
+@@ -2045,0 +2080,9 @@
++		const auto path = local.secretChatMediaCachePath(id);
++		if (!path.isEmpty() && QDir(path).exists()) {
++			QDir(path).removeRecursively();
++		}
++	}
++	auto except = std::vector<QString>();
++	except.reserve(_secretChatCaches.size());
++	for (const auto &[id, cache] : _secretChatCaches) {
++		except.push_back(cache.path);
+@@ -2046,0 +2090,1 @@
++	local.removeSecretChatMediaCacheDirsExcept(except);
+@@ -2050,2 +2094,5 @@
+-	for (const auto id : _session->local().secretChatsIds()) {
+-		if (const auto database = secretChatCache(id)) {
++	auto clearByTag = [this, tag](
++			SecretChatId id,
++			Storage::Cache::Database *database) {
++		const auto i = _secretChatCaches.find(id);
++		if (i == _secretChatCaches.cend()) {
+@@ -2052,0 +2100,35 @@
++			return;
++		}
++		const auto cachePath = i->second.path;
++		const auto generation = i->second.generation;
++		const auto weakSession = base::make_weak(_session);
++		database->clearByTag(
++			tag,
++			[this, weakSession, id, generation, cachePath](
++				Storage::Cache::Error error) {
++			if (error.type == Storage::Cache::Error::Type::None) {
++				return;
++			}
++			crl::on_main(weakSession, [this, id, generation, cachePath] {
++				LOG(("App Error: secret chat media cache clear failed."));
++				const auto current = _secretChatCaches.find(id);
++				if (current != _secretChatCaches.cend()
++					&& current->second.generation != generation) {
++					return;
++				}
++				removeSecretChatMediaCache(id, cachePath);
++			});
++		});
++	};
++	for (const auto id : _session->local().secretChatsIds()) {
++		const auto i = _secretChatCaches.find(id);
++		if (i != _secretChatCaches.cend()) {
++			clearByTag(id, i->second.database.get());
++			continue;
++		}
++		const auto path = _session->local().secretChatMediaCachePath(id);
++		if (path.isEmpty() || !QDir(path).exists()) {
++			continue;
++		}
++		if (_session->local().secretChatMediaCacheKey(id).empty()) {
++			QDir(path).removeRecursively();
+@@ -4239,4 +4321,2 @@
+-				return data.vw().v * data.vh().v;
+-			}, [](const auto &) {
+-				return 0;
+-			});
++				return int64(data.vw().v) * data.vh().v;
++			}, [](const auto &) { return int64(0); });
+@@ -4284,2 +4364,2 @@
+-					? (data.vw().v * data.vh().v)
+-					: 0;
++					? (int64(data.vw().v) * data.vh().v)
++					: int64(0);
+@@ -4287,4 +4367,2 @@
+-				return 0;
+-			}, [](const MTPDvideoSizeStickerMarkup &) {
+-				return 0;
+-			});
++				return int64(0);
++			}, [](const MTPDvideoSizeStickerMarkup &) { return int64(0); });
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp
+@@ -10,0 +11,1 @@
++#include "storage/details/storage_secret_chat_database_triggers.h"
+@@ -281,1 +282,2 @@
+-		bool hasQueue) {
++		bool hasQueue,
++		bool hasSearch) {
+@@ -289,0 +292,6 @@
++	if (hasSearch) {
++		sql += " UNION ALL SELECT chat,11,id,CAST(msg AS BLOB)"
++			" FROM search_rows"
++			" UNION ALL SELECT 0,14,rowid,CAST(text AS BLOB)"
++			" FROM search_fts";
++	}
+@@ -315,2 +323,4 @@
+-		const QByteArray &key) {
+-	const auto digest = ScanContent(handle, key, true);
++		const QByteArray &key,
++		bool hasQueue,
++		bool hasSearch) {
++	const auto digest = ScanContent(handle, key, hasQueue, hasSearch);
+@@ -334,2 +344,3 @@
+-		bool hasQueue) {
+-	const auto digest = ScanContent(handle, key, hasQueue);
++		bool hasQueue,
++		bool hasSearch) {
++	const auto digest = ScanContent(handle, key, hasQueue, hasSearch);
+@@ -356,31 +366,0 @@
+-[[nodiscard]] bool InstallContentTriggers(tdesktop_sqlite3 *handle) {
+-	return Execute(
+-		handle,
+-		"CREATE TEMP TRIGGER content_insert AFTER INSERT ON "
+-			"main.records BEGIN"
+-		" UPDATE witness.generation SET content=secret_chats_fold("
+-		"content,new.chat,new.kind,new.id,new.value) WHERE id=1; END;"
+-		"CREATE TEMP TRIGGER content_delete AFTER DELETE ON "
+-			"main.records BEGIN"
+-		" UPDATE witness.generation SET content=secret_chats_fold("
+-		"content,old.chat,old.kind,old.id,old.value) WHERE id=1; END;"
+-		"CREATE TEMP TRIGGER content_update AFTER UPDATE ON "
+-			"main.records BEGIN"
+-		" UPDATE witness.generation SET "
+-			"content=secret_chats_fold(secret_chats_fold("
+-		"content,old.chat,old.kind,old.id,old.value),"
+-		"new.chat,new.kind,new.id,new.value) WHERE id=1; END;"
+-		"CREATE TEMP TRIGGER inbound_insert AFTER "
+-		"INSERT ON main.deferred_inbound BEGIN "
+-		"UPDATE witness.generation SET "
+-		"content=secret_chats_fold(content,new.chat,10,new.id,"
+-		"CAST(printf('%016llx',new.random_id)||new.value "
+-		"AS BLOB)) WHERE id=1; END;"
+-		"CREATE TEMP TRIGGER inbound_delete AFTER "
+-		"DELETE ON main.deferred_inbound BEGIN "
+-		"UPDATE witness.generation SET "
+-		"content=secret_chats_fold(content,old.chat,10,old.id,"
+-		"CAST(printf('%016llx',old.random_id)||old.value "
+-		"AS BLOB)) WHERE id=1; END;");
+-}
+-
+@@ -533,1 +513,1 @@
+-	if ((schema >= 3 && schema <= 7)
++	if ((schema >= 3 && schema <= 8)
+@@ -540,1 +520,1 @@
+-	if ((schema < 3 || schema > 7) && !(schema == 0 && allowCreate)) {
++	if ((schema < 3 || schema > 8) && !(schema == 0 && allowCreate)) {
+@@ -587,1 +567,5 @@
+-			&& ContentMatches(handle, result->_contentKey, version >= 6)
++			&& ContentMatches(
++				handle,
++				result->_contentKey,
++				version >= 6,
++				version == 8)
+@@ -627,3 +611,3 @@
+-	if (schema == 7) {
+-		if (!valid(7) || !InstallContentTriggers(handle)) {
+-			LOG(("SecretChats Error: database schema 7 validation or "
++	if (schema == 8) {
++		if (!valid(8) || !InstallContentTriggers(handle, true)) {
++			LOG(("SecretChats Error: database schema 8 validation or "
+@@ -639,3 +623,3 @@
+-	if (current == 7) {
+-		return valid(7)
+-			&& InstallContentTriggers(handle)
++	if (current == 8) {
++		return valid(8)
++			&& InstallContentTriggers(handle, true)
+@@ -646,1 +630,1 @@
+-	if (current >= 3 && current <= 6) {
++	if (current >= 3 && current <= 7) {
+@@ -651,1 +634,0 @@
+-			&& InstallContentTriggers(handle)
+@@ -652,0 +636,2 @@
++			&& StoreContent(handle, result->_contentKey, true, true)
++			&& InstallContentTriggers(handle, true)
+@@ -655,2 +640,2 @@
+-				"PRAGMA main.user_version=7; "
+-				"PRAGMA witness.user_version=7;"
++				"PRAGMA main.user_version=8; "
++				"PRAGMA witness.user_version=8;"
+@@ -707,2 +692,2 @@
+-		"PRAGMA main.user_version=7; "
+-				"PRAGMA witness.user_version=7;")
++		"PRAGMA main.user_version=8; "
++				"PRAGMA witness.user_version=8;")
+@@ -710,1 +695,1 @@
+-		&& StoreContent(handle, result->_contentKey)
++		&& StoreContent(handle, result->_contentKey, true, true)
+@@ -713,2 +698,2 @@
+-		&& valid(7)
+-		&& InstallContentTriggers(handle)
++		&& valid(8)
++		&& InstallContentTriggers(handle, true)
+@@ -862,0 +848,35 @@
++		auto existing = Prepare(
++			_handle,
++			"SELECT r.id,f.text FROM search_rows r "
++			"LEFT JOIN search_fts f ON f.rowid=r.id "
++			"WHERE r.chat=?1 AND r.msg=?2");
++		if (!existing
++			|| tdesktop_sqlite3_bind_int64(
++				existing.get(),
++				1,
++				chat) != SQLITE_OK
++			|| tdesktop_sqlite3_bind_int64(
++				existing.get(),
++				2,
++				id) != SQLITE_OK) {
++			return false;
++		}
++		auto rowid = qint64(0);
++		auto oldText = QByteArray();
++		auto hasOld = false;
++		const auto existingStep = tdesktop_sqlite3_step(existing.get());
++		if (existingStep == SQLITE_ROW) {
++			rowid = tdesktop_sqlite3_column_int64(existing.get(), 0);
++			hasOld = tdesktop_sqlite3_column_type(
++				existing.get(),
++				1) != SQLITE_NULL;
++			if (hasOld) {
++				oldText = Blob(existing, 1);
++			}
++			if (tdesktop_sqlite3_step(existing.get())
++				!= SQLITE_DONE) {
++				return false;
++			}
++		} else if (existingStep != SQLITE_DONE) {
++			return false;
++		}
+@@ -883,3 +903,3 @@
+-		return bind(map)
+-			&& bind(index)
+-			&& tdesktop_sqlite3_bind_text(
++		if (!bind(map)
++			|| !bind(index)
++			|| tdesktop_sqlite3_bind_text(
+@@ -890,3 +910,29 @@
+-				SQLITE_STATIC) == SQLITE_OK
+-			&& write(map.get())
+-			&& write(index.get());
++				SQLITE_STATIC) != SQLITE_OK
++			|| !write(map.get())
++			|| !write(index.get())) {
++			return false;
++		}
++		if (!rowid) {
++			auto lookup = Prepare(
++				_handle,
++				"SELECT id FROM search_rows "
++				"WHERE chat=?1 AND msg=?2");
++			if (!lookup
++				|| tdesktop_sqlite3_bind_int64(
++					lookup.get(),
++					1,
++					chat) != SQLITE_OK
++				|| tdesktop_sqlite3_bind_int64(
++					lookup.get(),
++					2,
++					id) != SQLITE_OK
++				|| tdesktop_sqlite3_step(lookup.get())
++					!= SQLITE_ROW) {
++				return false;
++			}
++			rowid = tdesktop_sqlite3_column_int64(lookup.get(), 0);
++		}
++		const auto foldedOld = !hasOld
++			|| FoldSearchText(_handle, rowid, oldText);
++		SecretChats::WipeAndClear(oldText);
++		return foldedOld && FoldSearchText(_handle, rowid, text);
+@@ -900,0 +947,38 @@
++		auto entries = Prepare(
++			_handle,
++			id
++			? "SELECT r.id,f.text FROM search_rows r "
++				"JOIN search_fts f ON f.rowid=r.id "
++				"WHERE r.chat=?1 AND r.msg=?2"
++			: "SELECT r.id,f.text FROM search_rows r "
++				"JOIN search_fts f ON f.rowid=r.id "
++				"WHERE r.chat=?1");
++		if (!entries
++			|| tdesktop_sqlite3_bind_int64(
++				entries.get(),
++				1,
++				chat) != SQLITE_OK
++			|| (id
++				&& tdesktop_sqlite3_bind_int64(
++					entries.get(),
++					2,
++					*id) != SQLITE_OK)) {
++			return false;
++		}
++		while (true) {
++			const auto step = tdesktop_sqlite3_step(entries.get());
++			if (step == SQLITE_DONE) {
++				break;
++			} else if (step != SQLITE_ROW) {
++				return false;
++			}
++			auto text = Blob(entries, 1);
++			const auto folded = FoldSearchText(
++				_handle,
++				tdesktop_sqlite3_column_int64(entries.get(), 0),
++				text);
++			SecretChats::WipeAndClear(text);
++			if (!folded) {
++				return false;
++			}
++		}
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database_triggers.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database_triggers.cpp
+@@ -0,0 +1,78 @@
++#include "storage/details/storage_secret_chat_database_triggers.h"
++
++#include "storage/details/storage_secret_chat_database_sql.h"
++
++namespace Storage::details {
++
++bool InstallContentTriggers(
++		tdesktop_sqlite3 *handle,
++		bool hasSearch) {
++	auto sql = QByteArray(
++		"CREATE TEMP TRIGGER content_insert AFTER INSERT ON "
++			"main.records BEGIN"
++		" UPDATE witness.generation SET content=secret_chats_fold("
++		"content,new.chat,new.kind,new.id,new.value) WHERE id=1; END;"
++		"CREATE TEMP TRIGGER content_delete AFTER DELETE ON "
++			"main.records BEGIN"
++		" UPDATE witness.generation SET content=secret_chats_fold("
++		"content,old.chat,old.kind,old.id,old.value) WHERE id=1; END;"
++		"CREATE TEMP TRIGGER content_update AFTER UPDATE ON "
++			"main.records BEGIN"
++		" UPDATE witness.generation SET "
++			"content=secret_chats_fold(secret_chats_fold("
++		"content,old.chat,old.kind,old.id,old.value),"
++		"new.chat,new.kind,new.id,new.value) WHERE id=1; END;"
++		"CREATE TEMP TRIGGER inbound_insert AFTER "
++		"INSERT ON main.deferred_inbound BEGIN "
++		"UPDATE witness.generation SET "
++		"content=secret_chats_fold(content,new.chat,10,new.id,"
++		"CAST(printf('%016llx',new.random_id)||new.value "
++		"AS BLOB)) WHERE id=1; END;"
++		"CREATE TEMP TRIGGER inbound_delete AFTER "
++		"DELETE ON main.deferred_inbound BEGIN "
++		"UPDATE witness.generation SET "
++		"content=secret_chats_fold(content,old.chat,10,old.id,"
++		"CAST(printf('%016llx',old.random_id)||old.value "
++		"AS BLOB)) WHERE id=1; END;");
++	if (hasSearch) {
++		sql += "CREATE TEMP TRIGGER search_row_insert AFTER "
++			"INSERT ON main.search_rows BEGIN "
++			"UPDATE witness.generation SET "
++			"content=secret_chats_fold(content,new.chat,11,new.id,"
++			"CAST(new.msg AS BLOB)) WHERE id=1; END;"
++			"CREATE TEMP TRIGGER search_row_delete AFTER "
++			"DELETE ON main.search_rows BEGIN "
++			"UPDATE witness.generation SET "
++			"content=secret_chats_fold(content,old.chat,11,old.id,"
++			"CAST(old.msg AS BLOB)) WHERE id=1; END;"
++			"CREATE TEMP TRIGGER search_row_update AFTER "
++			"UPDATE ON main.search_rows BEGIN "
++			"UPDATE witness.generation SET "
++			"content=secret_chats_fold(secret_chats_fold("
++			"content,old.chat,11,old.id,CAST(old.msg AS BLOB)),"
++			"new.chat,11,new.id,CAST(new.msg AS BLOB)) "
++			"WHERE id=1; END;";
++	}
++	return sql::Execute(handle, sql.constData());
++}
++
++bool FoldSearchText(
++		tdesktop_sqlite3 *handle,
++		qint64 rowid,
++		const QByteArray &text) {
++	auto statement = sql::Prepare(
++		handle,
++		"UPDATE witness.generation SET "
++		"content=secret_chats_fold(content,0,14,?1,?2) WHERE id=1");
++	return statement
++		&& tdesktop_sqlite3_bind_int64(statement.get(), 1, rowid) == SQLITE_OK
++		&& tdesktop_sqlite3_bind_blob(
++			statement.get(),
++			2,
++			text.constData(),
++			text.size(),
++			SQLITE_STATIC) == SQLITE_OK
++		&& tdesktop_sqlite3_step(statement.get()) == SQLITE_DONE;
++}
++
++} // namespace Storage::details
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -3600,2 +3600,3 @@
+-				!QFile::exists(
+-					_basePath + u"secret-chats.db"_q))) {
++				!QFile::exists(_basePath + u"secret-chats.db"_q),
++			passcodeSecret.isEmpty()
++				&& !_owner->domainLocal().hasPasscode())) {
+@@ -3799,0 +3801,18 @@
++void Account::removeSecretChatMediaCacheDirsExcept(
++		const std::vector<QString> &except) {
++	auto good = base::flat_set<QString>();
++	good.reserve(except.size());
++	for (const auto &path : except) {
++		good.emplace(QDir(path).dirName());
++	}
++	const auto entries = QDir(_basePath).entryInfoList(
++		QDir::Dirs | QDir::NoDotAndDotDot);
++	for (const auto &entry : entries) {
++		const auto name = entry.fileName();
++		if (name.startsWith(SecretChatMediaCacheFolder())
++			&& !good.contains(name)) {
++			QDir(entry.absoluteFilePath()).removeRecursively();
++		}
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -434,0 +435,2 @@
++	void removeSecretChatMediaCacheDirsExcept(
++		const std::vector<QString> &except);
+
+diff --git a/Telegram/SourceFiles/storage/storage_domain.cpp b/Telegram/SourceFiles/storage/storage_domain.cpp
+@@ -118,0 +119,13 @@
++void RestoreQuarantinedKeyData(const QString &name, const QString &path) {
++	for (const auto suffix : { 's', '0', '1' }) {
++		const auto to = path + name + suffix;
++		const auto from = to + u".corrupt"_q;
++		if (!QFileInfo::exists(from) || QFileInfo::exists(to)) {
++			continue;
++		}
++		if (!QFile::rename(from, to)) {
++			LOG(("App Error: could not restore '%1'.").arg(from));
++		}
++	}
++}
++
+@@ -580,1 +593,3 @@
+-	if (!ReadFile(file, name, path)) {
++	RestoreQuarantinedKeyData(name, path);
++	const auto readFile = ReadFileClassified(file, name, path);
++	if (readFile != FileReadOutcome::Success) {
+@@ -581,0 +597,2 @@
++			*_keyData = KeyData();
++			_keyDataDirty = false;
+@@ -582,0 +600,4 @@
++		} else if (readFile == FileReadOutcome::Corrupt) {
++			LOG(("App Error: the accounts key file is damaged."));
++			QuarantineKeyData(name, path);
++			return StartModernResult::Damaged;
+@@ -584,3 +605,1 @@
+-		LOG(("App Error: the accounts key file is damaged."));
+-		QuarantineKeyData(name, path);
+-		return StartModernResult::Damaged;
++		return StartModernResult::Failed;
+@@ -694,0 +714,5 @@
++	auto withdraw = [&]() {
++		_localKey = nullptr;
++		_keyData->openKeyVerified = false;
++		setSecretChatsPasscodeSecret({});
++	};
+@@ -718,2 +742,1 @@
+-			_localKey = nullptr;
+-			_keyData->openKeyVerified = false;
++			withdraw();
+@@ -722,0 +746,1 @@
++		withdraw();
+@@ -729,3 +753,5 @@
+-		return finishResetFromScratch()
+-			? StartModernResult::Success
+-			: StartModernResult::Failed;
++		if (!finishResetFromScratch()) {
++			withdraw();
++			return StartModernResult::Failed;
++		}
++		return StartModernResult::Success;
+@@ -734,0 +761,1 @@
++		withdraw();
+@@ -771,0 +799,1 @@
++		withdraw();
+@@ -1154,0 +1183,5 @@
++	if (!secretChatsRefreshWrappers(QByteArray())) {
++		retrySecretChatMasters();
++		return SetPasscodeResult::Failed;
++	}
++	setSecretChatsPasscodeSecret({});
+@@ -1156,1 +1189,3 @@
+-		secretChatsDropOsKeystoreWrappers(added);
++		LOG(("SecretChats Error: could not commit the passcode "
++			"removal after dropping the passcode wrappers."));
++		retrySecretChatMasters();
+@@ -1161,8 +1195,0 @@
+-
+-	if (!secretChatsRefreshWrappers(QByteArray())) {
+-		LOG(("SecretChats Warning: could not drop the passcode "
+-			"wrapper "
+-			"after removing the passcode, the next open will "
+-			"retry."));
+-	}
+-	setSecretChatsPasscodeSecret({});
+@@ -1331,0 +1359,3 @@
++	if (!secretChatsRefreshWrappers(QByteArray())) {
++		return;
++	}
+@@ -1340,7 +1369,0 @@
+-	if (!secretChatsRefreshWrappers(QByteArray())) {
+-		LOG(("SecretChats Warning: could not drop the passcode "
+-			"wrappers "
+-			"after the passcode was dropped, the next removal "
+-			"will retry."));
+-	}
+-
+

@@ -1,0 +1,459 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -23,0 +24,4 @@
++namespace Core::SecretChatsSelftests {
++struct Access;
++} // namespace Core::SecretChatsSelftests
++
+@@ -214,0 +219,2 @@
++	friend struct Core::SecretChatsSelftests::Access;
++
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -303,0 +304,5 @@
++		if (!saveState(state)) {
++			WipeState(state);
++			fail(u"could not save the secret chat"_q);
++			return;
++		}
+@@ -524,1 +529,1 @@
+-	auto encrypted = EncryptFile(secret, bytes::make_span(plain));
++	auto encrypted = EncryptFileContents(secret, bytes::make_span(plain));
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -16,0 +17,4 @@
++namespace Core::SecretChatsSelftests {
++struct Access;
++} // namespace Core::SecretChatsSelftests
++
+@@ -238,0 +243,2 @@
++	friend struct Core::SecretChatsSelftests::Access;
++
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_database.cpp
+@@ -3,0 +4,1 @@
++#include "base/openssl_help.h"
+@@ -8,0 +10,4 @@
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <string_view>
+@@ -12,0 +18,104 @@
++constexpr auto kZeroingVfsName = "secret_chats_zeroing";
++constexpr auto kFoldFunctionName = "secret_chats_fold";
++constexpr auto kContentKeyLabel = std::string_view(
++	"secret_chats.content_set.v1");
++constexpr auto kDigestSize = 32;
++
++using Digest = std::array<unsigned char, kDigestSize>;
++using Kind = SecretChatDatabase::Collection;
++
++auto PlatformVfs = (tdesktop_sqlite3_vfs*)nullptr;
++tdesktop_sqlite3_vfs ZeroingVfs;
++
++[[nodiscard]] int JournalOpenFlag(const char *path) {
++	const auto view = std::string_view(path);
++	const auto separator = view.find_last_of("/\\");
++	const auto name = (separator == std::string_view::npos)
++		? view
++		: view.substr(separator + 1);
++	if (name.ends_with("-journal")) {
++		return SQLITE_OPEN_MAIN_JOURNAL;
++	}
++	constexpr auto kSuperJournalTail = std::string_view::size_type(12);
++	const auto super = name.rfind("-mj");
++	return (super != std::string_view::npos
++		&& name.size() - super == kSuperJournalTail)
++		? SQLITE_OPEN_SUPER_JOURNAL
++		: 0;
++}
++
++[[nodiscard]] bool ZeroFile(const char *path, int openFlag) {
++	auto storage = std::make_unique<char[]>(PlatformVfs->szOsFile);
++	const auto file = reinterpret_cast<tdesktop_sqlite3_file*>(
++		storage.get());
++	const auto opened = PlatformVfs->xOpen(
++		PlatformVfs,
++		path,
++		file,
++		SQLITE_OPEN_READWRITE | openFlag,
++		nullptr);
++	if (!file->pMethods) {
++		return false;
++	}
++	const auto close = gsl::finally(
++		[&] { file->pMethods->xClose(
++		file); });
++	auto size = tdesktop_sqlite3_int64(0);
++	if (opened != SQLITE_OK
++		|| file->pMethods->xFileSize(file, &size) != SQLITE_OK) {
++		return false;
++	}
++	static const auto zeros = std::array<char, 65536>();
++	for (auto offset = tdesktop_sqlite3_int64(0); offset < size;) {
++		const auto chunk = int(
++			std::min<tdesktop_sqlite3_int64>(
++				size - offset,
++				zeros.size()));
++		if (file->pMethods->xWrite(
++			file,
++			zeros.data(),
++			chunk,
++			offset) != SQLITE_OK) {
++			return false;
++		}
++		offset += chunk;
++	}
++	return file->pMethods->xSync(file, SQLITE_SYNC_FULL) == SQLITE_OK;
++}
++
++int DeleteZeroingJournal(
++		tdesktop_sqlite3_vfs*,
++		const char *path,
++		int syncDirectory) {
++	if (const auto openFlag = JournalOpenFlag(path)) {
++		auto exists = 0;
++		if (PlatformVfs->xAccess(
++			PlatformVfs,
++			path,
++			SQLITE_ACCESS_EXISTS,
++			&exists) != SQLITE_OK
++			|| (exists && !ZeroFile(path, openFlag))) {
++			return SQLITE_IOERR_DELETE;
++		}
++	}
++	return PlatformVfs->xDelete(PlatformVfs, path, syncDirectory);
++}
++
++[[nodiscard]] const char *RegisterZeroingVfs() {
++	static const auto name = []() -> const char* {
++		PlatformVfs = tdesktop_sqlite3_vfs_find(nullptr);
++		if (!PlatformVfs) {
++			return nullptr;
++		}
++		ZeroingVfs = *PlatformVfs;
++		ZeroingVfs.zName = kZeroingVfsName;
++		ZeroingVfs.xDelete = &DeleteZeroingJournal;
++		return (tdesktop_sqlite3_vfs_register(
++			&ZeroingVfs,
++			0) == SQLITE_OK)
++			? kZeroingVfsName
++			: nullptr;
++	}();
++	return name;
++}
++
+@@ -78,0 +188,187 @@
++[[nodiscard]] bool ContentKind(qint64 kind) {
++	return (kind != qint64(
++		Kind::Payload))
++		&& (kind != qint64(
++		Kind::Search));
++}
++
++[[nodiscard]] QByteArray DeriveContentKey(const QByteArray &subkey) {
++	auto mac = openssl::HmacSha256(
++		bytes::make_span(subkey.constData() + 32, 32),
++		bytes::make_span(
++			kContentKeyLabel.data(),
++			kContentKeyLabel.size()));
++	const auto wipe = gsl::finally([&] {
++		OPENSSL_cleanse(mac.data(), mac.size());
++	});
++	return QByteArray(
++		reinterpret_cast<const char*>(
++		mac.data()),
++		mac.size());
++}
++
++void FoldRow(
++		const QByteArray &key,
++		Digest &digest,
++		qint64 chat,
++		qint64 kind,
++		qint64 id,
++		const void *value,
++		int size) {
++	if (!ContentKind(kind)) {
++		return;
++	}
++	auto data = QByteArray();
++	data.reserve(3 * sizeof(quint64) + size);
++	for (const auto number : { quint64(
++		chat), quint64(
++		kind), quint64(
++		id) }) {
++		for (auto shift = 56; shift >= 0; shift -= 8) {
++			data.append(char((number >> shift) & 0xFF));
++		}
++	}
++	if (size > 0) {
++		data.append(static_cast<const char*>(value), size);
++	}
++	const auto mac = openssl::HmacSha256(
++		bytes::make_span(key.constData(), key.size()),
++		bytes::make_span(data.constData(), data.size()));
++	SecretChats::WipeAndClear(data);
++	for (auto i = 0; i != kDigestSize; ++i) {
++		digest[i] ^= static_cast<unsigned char>(mac[i]);
++	}
++}
++
++void FoldContent(
++		tdesktop_sqlite3_context *context,
++		int count,
++		tdesktop_sqlite3_value **arguments) {
++	const auto key = static_cast<const QByteArray*>(
++		tdesktop_sqlite3_user_data(context));
++	if (count != 5
++		|| tdesktop_sqlite3_value_type(arguments[0]) != SQLITE_BLOB
++		|| tdesktop_sqlite3_value_type(arguments[4]) != SQLITE_BLOB
++		|| tdesktop_sqlite3_value_bytes(
++			arguments[0]) != kDigestSize) {
++		tdesktop_sqlite3_result_error(
++			context,
++			"invalid content fold",
++			-1);
++		return;
++	}
++	auto digest = Digest();
++	std::memcpy(
++		digest.data(),
++		tdesktop_sqlite3_value_blob(arguments[0]),
++		kDigestSize);
++	const auto value = tdesktop_sqlite3_value_blob(arguments[4]);
++	FoldRow(
++		*key,
++		digest,
++		tdesktop_sqlite3_value_int64(arguments[1]),
++		tdesktop_sqlite3_value_int64(arguments[2]),
++		tdesktop_sqlite3_value_int64(arguments[3]),
++		value,
++		tdesktop_sqlite3_value_bytes(arguments[4]));
++	tdesktop_sqlite3_result_blob(
++		context,
++		digest.data(),
++		kDigestSize,
++		SQLITE_TRANSIENT);
++}
++
++[[nodiscard]] std::optional<Digest> ScanContent(
++		tdesktop_sqlite3 *handle,
++		const QByteArray &key) {
++	const auto sql
++		= "SELECT chat,kind,id,value FROM main.records WHERE kind "
++			"NOT IN ("
++		+ QByteArray::number(int(Kind::Payload))
++			+ ','
++		+ QByteArray::number(int(Kind::Search))
++			+ ')';
++	auto statement = Prepare(handle, sql.constData());
++	if (!statement) {
++		return std::nullopt;
++	}
++	auto digest = Digest();
++	while (true) {
++		const auto step = tdesktop_sqlite3_step(statement.get());
++		if (step == SQLITE_DONE) {
++			return digest;
++		} else if (step != SQLITE_ROW) {
++			return std::nullopt;
++		}
++		FoldRow(
++			key,
++			digest,
++			tdesktop_sqlite3_column_int64(statement.get(), 0),
++			tdesktop_sqlite3_column_int64(statement.get(), 1),
++			tdesktop_sqlite3_column_int64(statement.get(), 2),
++			tdesktop_sqlite3_column_blob(statement.get(), 3),
++			tdesktop_sqlite3_column_bytes(statement.get(), 3));
++	}
++}
++
++[[nodiscard]] bool StoreContent(
++		tdesktop_sqlite3 *handle,
++		const QByteArray &key) {
++	const auto digest = ScanContent(handle, key);
++	auto statement = Prepare(
++		handle,
++		"UPDATE witness.generation SET content=? WHERE id=1");
++	return digest
++		&& statement
++		&& tdesktop_sqlite3_bind_blob(
++			statement.get(),
++			1,
++			digest->data(),
++			kDigestSize,
++			SQLITE_TRANSIENT) == SQLITE_OK
++		&& tdesktop_sqlite3_step(statement.get()) == SQLITE_DONE;
++}
++
++[[nodiscard]] bool ContentMatches(
++		tdesktop_sqlite3 *handle,
++		const QByteArray &key) {
++	const auto digest = ScanContent(handle, key);
++	auto statement = Prepare(
++		handle,
++		"SELECT content FROM witness.generation WHERE id=1"
++		" AND typeof(content)='blob' AND length(content)=32");
++	const auto match = digest
++		&& statement
++		&& tdesktop_sqlite3_step(statement.get()) == SQLITE_ROW
++		&& std::memcmp(
++			tdesktop_sqlite3_column_blob(statement.get(), 0),
++			digest->data(),
++			kDigestSize) == 0;
++	if (!match) {
++		LOG(
++			("SecretChats Error: the database content differs "
++				"from its "
++			"witness."));
++	}
++	return match;
++}
++
++[[nodiscard]] bool InstallContentTriggers(tdesktop_sqlite3 *handle) {
++	return Execute(
++		handle,
++		"CREATE TEMP TRIGGER content_insert AFTER INSERT ON "
++			"main.records BEGIN"
++		" UPDATE witness.generation SET content=secret_chats_fold("
++		"content,new.chat,new.kind,new.id,new.value) WHERE id=1; END;"
++		"CREATE TEMP TRIGGER content_delete AFTER DELETE ON "
++			"main.records BEGIN"
++		" UPDATE witness.generation SET content=secret_chats_fold("
++		"content,old.chat,old.kind,old.id,old.value) WHERE id=1; END;"
++		"CREATE TEMP TRIGGER content_update AFTER UPDATE ON "
++			"main.records BEGIN"
++		" UPDATE witness.generation SET "
++			"content=secret_chats_fold(secret_chats_fold("
++		"content,old.chat,old.kind,old.id,old.value),"
++		"new.chat,new.kind,new.id,new.value) WHERE id=1; END;");
++}
++
+@@ -127,0 +424,22 @@
++	SecretChats::WipeAndClear(_contentKey);
++}
++
++void SecretChatDatabase::DiscardOrphanWitness(const QString &path) {
++	const auto file = QFileInfo(path);
++	const auto directory = file.dir().canonicalPath();
++	if (directory.isEmpty() || file.exists()) {
++		return;
++	}
++	const auto witness = QDir(directory).filePath(file.fileName())
++		+ QStringLiteral(".anchor");
++	if (QFileInfo(witness).isSymLink()) {
++		return;
++	}
++	for (const auto &name : {
++		witness + QStringLiteral("-journal"),
++		witness
++	}) {
++		if (QFile::exists(name) && !QFile::remove(name)) {
++			return;
++		}
++	}
+@@ -139,0 +458,4 @@
++	const auto vfs = RegisterZeroingVfs();
++	if (!vfs) {
++		return nullptr;
++	}
+@@ -158,1 +480,1 @@
+-		nullptr);
++		vfs);
+@@ -163,0 +486,3 @@
++	if (!Execute(handle, "PRAGMA cipher_memory_security=ON")) {
++		return nullptr;
++	}
+@@ -172,0 +498,16 @@
++	if (Scalar(handle, "PRAGMA cipher_memory_security") != 1) {
++		return nullptr;
++	}
++	result->_contentKey = DeriveContentKey(subkey);
++	if (tdesktop_sqlite3_create_function_v2(
++			handle,
++			kFoldFunctionName,
++			5,
++			SQLITE_UTF8 | SQLITE_INNOCUOUS,
++			&result->_contentKey,
++			&FoldContent,
++			nullptr,
++			nullptr,
++			nullptr) != SQLITE_OK) {
++		return nullptr;
++	}
+@@ -199,2 +540,2 @@
+-		"PRAGMA main.synchronous=FULL; PRAGMA "
+-		"witness.synchronous=FULL;"
++		"PRAGMA main.synchronous=EXTRA; PRAGMA "
++		"witness.synchronous=EXTRA;"
+@@ -203,1 +544,3 @@
+-				"trusted_schema=OFF;")) {
++				"trusted_schema=OFF;")
++		|| Scalar(handle, "PRAGMA main.synchronous") != 3
++		|| Scalar(handle, "PRAGMA witness.synchronous") != 3) {
+@@ -208,0 +552,1 @@
++			&& ContentMatches(handle, result->_contentKey)
+@@ -216,1 +560,4 @@
+-		return valid() ? std::move(result) : nullptr;
++		return valid()
++			&& InstallContentTriggers(
++				handle) ? std::move(
++				result) : nullptr;
+@@ -223,0 +571,1 @@
++			&& InstallContentTriggers(handle)
+@@ -226,1 +574,3 @@
+-			"COMMIT") ? std::move(result) : nullptr;
++			"COMMIT")
++				? std::move(result)
++				: nullptr;
+@@ -255,1 +605,2 @@
+-			"CHECK(id=1),stamp BLOB NOT NULL);"
++			"CHECK(id=1),stamp BLOB NOT NULL,"
++		"content BLOB NOT NULL);"
+@@ -257,2 +608,2 @@
+-		"INSERT INTO witness.generation SELECT * FROM "
+-		"main.generation;"
++		"INSERT INTO witness.generation SELECT id,stamp,zeroblob(32) "
++			"FROM main.generation;"
+@@ -259,0 +611,1 @@
++		&& StoreContent(handle, result->_contentKey)
+@@ -261,1 +613,4 @@
+-		&& Execute(handle, "COMMIT");
++		&& InstallContentTriggers(handle)
++		&& Execute(
++			handle,
++			"COMMIT");
+
+diff --git a/Telegram/SourceFiles/storage/file_download_mtproto.cpp b/Telegram/SourceFiles/storage/file_download_mtproto.cpp
+@@ -204,1 +204,1 @@
+-	auto decrypted = SecretChats::DecryptFile(
++	auto decrypted = SecretChats::DecryptFileContents(
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -666,0 +667,1 @@
++	discardOrphanSecretChatWitness();
+@@ -3592,0 +3594,9 @@
++void Account::discardOrphanSecretChatWitness() {
++	if (!readPrefGeneric("secret-chats-database").has_value()
++		&& !QFile::exists(_basePath + u"scmk"_q)
++		&& !QFile::exists(_basePath + u"scmkb"_q)) {
++		details::SecretChatDatabase::DiscardOrphanWitness(
++			_basePath + u"secret-chats.db"_q);
++	}
++}
++
+@@ -3595,0 +3606,1 @@
++		discardOrphanSecretChatWitness();
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -23,0 +24,4 @@
++namespace Core::SecretChatsSelftests {
++struct Access;
++} // namespace Core::SecretChatsSelftests
++
+@@ -427,0 +432,1 @@
++	friend struct Core::SecretChatsSelftests::Access;
+@@ -554,0 +560,1 @@
++	void discardOrphanSecretChatWitness();
+

@@ -1,0 +1,215 @@
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_instance.cpp
+@@ -431,1 +431,1 @@
+-void Instance::clearHistory(not_null<SecretChatData*> peer, bool revoke) {
++bool Instance::clearHistory(not_null<SecretChatData*> peer, bool revoke) {
+@@ -433,1 +433,1 @@
+-		chat->flushHistory(revoke);
++		return chat->flushHistory(revoke);
+@@ -434,0 +435,1 @@
++	return true;
+@@ -504,1 +505,1 @@
+-		plain = file->content;
++		plain = std::move(file->content);
+@@ -724,1 +725,1 @@
+-			plain,
++			std::move(plain),
+@@ -1029,2 +1030,2 @@
+-void Instance::clearHistory(SecretChatId id) {
+-	_session->local().clearSecretChatHistory(id);
++bool Instance::clearHistory(SecretChatId id) {
++	return _session->local().clearSecretChatHistory(id);
+@@ -1121,1 +1122,1 @@
+-void Instance::logOutbox(
++bool Instance::logOutbox(
+@@ -1124,1 +1125,1 @@
+-	_session->local().writeSecretChatOutbox(id, op);
++	return _session->local().writeSecretChatOutbox(id, op);
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_instance.h b/Telegram/SourceFiles/secret_chats/secret_chats_instance.h
+@@ -106,1 +106,1 @@
+-	void clearHistory(not_null<SecretChatData*> peer, bool revoke);
++	bool clearHistory(not_null<SecretChatData*> peer, bool revoke);
+@@ -173,1 +173,1 @@
+-	void clearHistory(SecretChatId id);
++	[[nodiscard]] bool clearHistory(SecretChatId id);
+@@ -212,1 +212,1 @@
+-	void logOutbox(
++	[[nodiscard]] bool logOutbox(
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.cpp
+@@ -307,1 +307,2 @@
+-		const std::vector<SecretChatLogOp> &ops) {
++		const std::vector<SecretChatLogOp> &ops,
++		bool *ok) {
+@@ -308,0 +310,3 @@
++	if (ok) {
++		*ok = false;
++	}
+@@ -340,0 +345,1 @@
++	auto appended = true;
+@@ -350,0 +356,1 @@
++			appended = false;
+@@ -373,0 +380,1 @@
++			appended = false;
+@@ -419,0 +427,3 @@
++	if (ok) {
++		*ok = appended && flushed && (!_durable || reachedDisk);
++	}
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_log.h
+@@ -79,1 +79,2 @@
+-		const std::vector<SecretChatLogOp> &ops);
++		const std::vector<SecretChatLogOp> &ops,
++		bool *ok = nullptr);
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.cpp
+@@ -12,0 +13,1 @@
++#include "secret_chats/secret_chats_encryption.h"
+@@ -813,0 +815,27 @@
++SecretChatMasterKey::~SecretChatMasterKey() {
++	wipeSecrets();
++}
++
++SecretChatMasterKey &SecretChatMasterKey::operator=(
++		SecretChatMasterKey &&other) noexcept {
++	if (this != &other) {
++		wipeSecrets();
++		_basePath = std::move(other._basePath);
++		_keystore = std::move(other._keystore);
++		_osKeystore = other._osKeystore;
++		_mode = other._mode;
++		_generation = other._generation;
++		_key = std::move(other._key);
++		_osSecret = std::move(other._osSecret);
++		_passcodeSecret = std::move(other._passcodeSecret);
++		_wrappers = std::move(other._wrappers);
++	}
++	return *this;
++}
++
++void SecretChatMasterKey::wipeSecrets() {
++	SecretChats::WipeAndClear(_key);
++	SecretChats::WipeAndClear(_osSecret);
++	SecretChats::WipeAndClear(_passcodeSecret);
++}
++
+
+diff --git a/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h b/Telegram/SourceFiles/storage/details/storage_secret_chat_master.h
+@@ -50,0 +51,4 @@
++	~SecretChatMasterKey();
++
++	SecretChatMasterKey(SecretChatMasterKey &&other) = default;
++	SecretChatMasterKey &operator=(SecretChatMasterKey &&other) noexcept;
+@@ -104,0 +109,1 @@
++	void wipeSecrets();
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -964,0 +965,3 @@
++	_secretChatHeadsLogs.clear();
++	_secretChatRecordKeysLogs.clear();
++	_secretChatSearchLogs.clear();
+@@ -971,0 +975,9 @@
++	for (auto &[id, keys] : _secretChatRecordKeys) {
++		for (auto &[msgId, key] : keys) {
++			SecretChats::WipeAndClear(key);
++		}
++	}
++	_secretChatRecordKeys.clear();
++	_secretChatRecordKeysLoaded.clear();
++	_secretChatsTombstones.clear();
++	_secretChatsDhVerified = QByteArray();
+@@ -3905,1 +3917,1 @@
+-void Account::writeSecretChatOutbox(
++bool Account::writeSecretChatOutbox(
+@@ -3910,1 +3922,1 @@
+-		return;
++		return false;
+@@ -3912,2 +3924,3 @@
+-	if (const auto log = secretChatOutboxLog(id, i->second)) {
+-		log->write({ op });
++	const auto log = secretChatOutboxLog(id, i->second);
++	if (!log) {
++		return false;
+@@ -3914,0 +3928,3 @@
++	auto ok = false;
++	(void)log->write({ op }, &ok);
++	return ok;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -344,1 +344,1 @@
+-	void clearSecretChatHistory(SecretChatId id);
++	[[nodiscard]] bool clearSecretChatHistory(SecretChatId id);
+@@ -387,1 +387,1 @@
+-	void writeSecretChatOutbox(
++	[[nodiscard]] bool writeSecretChatOutbox(
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_file_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_file_history.cpp
+@@ -464,1 +464,1 @@
+-		auto shredded = true;
++		auto shredded = false;
+@@ -468,1 +468,3 @@
+-			keyLog->write({{
++			auto written = false;
++			(void)keyLog->write(
++				{{
+@@ -475,2 +477,5 @@
+-			}});
+-			keyLog->compactNow(true, &shredded);
++			}},
++				&written);
++			auto compacted = false;
++			(void)keyLog->compactNow(true, &compacted);
++			shredded = written && compacted;
+@@ -524,1 +529,1 @@
+-void Account::clearSecretChatHistory(SecretChatId id) {
++bool Account::clearSecretChatHistory(SecretChatId id) {
+@@ -527,1 +532,1 @@
+-		return;
++		return true;
+@@ -528,0 +534,1 @@
++	auto result = true;
+@@ -529,0 +536,1 @@
++	auto cleared = false;
+@@ -531,1 +538,2 @@
+-		(void)keyLog->write({{
++		(void)keyLog->write(
++			{{
+@@ -535,1 +543,2 @@
+-		}});
++		}},
++			&cleared);
+@@ -537,2 +546,9 @@
+-	for (auto &[msgId, key] : keys) {
+-		SecretChats::WipeAndClear(key);
++	result = result && cleared;
++	if (cleared) {
++		for (auto &[msgId, key] : keys) {
++			SecretChats::WipeAndClear(key);
++		}
++		keys.clear();
++	} else {
++		LOG(("SecretChats Error: could not clear record keys "
++			"of chat %1.").arg(id.bare));
+@@ -540,1 +555,0 @@
+-	keys.clear();
+@@ -545,0 +561,1 @@
++				auto ok = false;
+@@ -554,1 +570,5 @@
+-				}});
++				}},
++					&ok);
++				result = result && ok;
++			} else {
++				result = false;
+@@ -559,0 +580,1 @@
++					auto ok = false;
+@@ -568,1 +589,5 @@
+-					}});
++					}},
++						&ok);
++					result = result && ok;
++				} else {
++					result = false;
+@@ -573,0 +599,1 @@
++	return result;
+

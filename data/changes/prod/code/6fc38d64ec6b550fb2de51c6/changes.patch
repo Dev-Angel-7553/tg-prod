@@ -1,0 +1,347 @@
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -560,0 +561,1 @@
++	session().secretChats().finishInitialDifference(d.vqts().v);
+@@ -603,0 +605,1 @@
++		session().secretChats().finishInitialDifference(_updatesQts);
+@@ -611,1 +613,1 @@
+-		feedDifference(
++		const auto discards = feedDifference(
+@@ -621,1 +623,2 @@
+-			s.vqts().v);
++			s.vqts().v,
++			discards);
+@@ -640,1 +643,1 @@
+-		feedDifference(
++		const auto discards = feedDifference(
+@@ -649,1 +652,2 @@
+-			d.vstate().c_updates_state().vqts().v);
++			d.vstate().c_updates_state().vqts().v,
++			discards);
+@@ -740,1 +744,1 @@
+-void Updates::feedDifference(
++base::flat_map<int32, bool> Updates::feedDifference(
+@@ -753,1 +757,18 @@
+-	feedUpdateVector(other, SkipUpdatePolicy::SkipMessageIds);
++	auto discards = base::flat_map<int32, bool>();
++	auto updates = other;
++	auto &list = updates.v;
++	const auto discardUpdate = [&](const MTPUpdate &entry) {
++		if (entry.type() != mtpc_updateEncryption) {
++			return false;
++		}
++		const auto &chat = entry.c_updateEncryption().vchat();
++		if (chat.type() != mtpc_encryptedChatDiscarded) {
++			return false;
++		}
++		const auto &discard = chat.c_encryptedChatDiscarded();
++		discards[discard.vid().v] |= discard.is_history_deleted();
++		return true;
++	};
++	list.erase(std::remove_if(
++		list.begin(), list.end(), discardUpdate), list.end());
++	feedUpdateVector(updates, SkipUpdatePolicy::SkipMessageIds);
+@@ -757,0 +779,1 @@
++	return discards;
+
+diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+@@ -432,1 +432,2 @@
+-void FieldAutocomplete::showStickers(EmojiPtr emoji) {
++void FieldAutocomplete::showStickers(EmojiPtr emoji, bool localOnly) {
++	_localStickersOnly = localOnly;
+@@ -468,1 +469,6 @@
+-	const auto list = data->getListByEmoji({ _emoji }, _stickersSeed);
++	const auto list = data->getListByEmoji(
++		{ _emoji },
++		_stickersSeed,
++		_localStickersOnly
++			? Data::Stickers::EmojiSuggestions::Local
++			: Data::Stickers::EmojiSuggestions::Default);
+@@ -2123,1 +2129,1 @@
+-					raw->showStickers(emoji);
++					raw->showStickers(emoji, peer->isSecretChat());
+@@ -2128,1 +2134,1 @@
+-		raw->showStickers(nullptr);
++		raw->showStickers(nullptr, peer->isSecretChat());
+
+diff --git a/Telegram/SourceFiles/media/player/media_player_listen_tracker.cpp b/Telegram/SourceFiles/media/player/media_player_listen_tracker.cpp
+@@ -29,1 +29,4 @@
+-	if (!document || !document->isSong()) {
++	if (!document
++		|| !document->isSong()
++		|| document->isSecretFile()
++		|| peerIsSecretChat(state.id.contextId().peer)) {
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_inbound.cpp
+@@ -96,0 +97,21 @@
++void Instance::applyClosedRpcError(not_null<Chat*> chat) {
++	if (_initialDifferenceComplete) {
++		chat->applyDiscarded(false);
++	} else {
++		_earlyClosedChats.emplace(chat->rawId());
++	}
++}
++
++void Instance::finishInitialDifference(int32 serverQts) {
++	if (_initialDifferenceComplete || _inboundStorageRefused
++		|| !updatesAllowed() || (serverQts > 0 && qts() < serverQts)) {
++		return;
++	}
++	_initialDifferenceComplete = true;
++	for (const auto rawId : base::take(_earlyClosedChats)) {
++		if (const auto chat = chatByRawId(rawId)) {
++			chat->applyDiscarded(false);
++		}
++	}
++}
++
+@@ -99,2 +120,6 @@
+-		int32 stateQts) {
+-	if (!_started && messages.empty()) {
++		int32 stateQts,
++		const base::flat_map<int32, bool> &discards) {
++	for (const auto &[rawId, revoke] : discards) {
++		_differenceDiscards[rawId] |= revoke;
++	}
++	if (!_started && messages.empty() && _differenceDiscards.empty()) {
+@@ -130,0 +156,24 @@
++	if (!_differenceDiscards.empty() && refused.empty()
++		&& !_inboundStorageRefused) {
++		if (!saveDeferredInbound(deferred, std::nullopt, deferredChats)) {
++			refused += deferred;
++		} else {
++			for (auto i = _differenceDiscards.begin();
++					i != _differenceDiscards.end();) {
++				const auto id = secretChatIdFromRawId(i->first);
++				if (_deferredInboundRetry.contains(id)) {
++					replayDeferredInbound(id);
++				}
++				const auto chat = loadStoredChat(id);
++				if ((chat && (_deferredInboundRetry.contains(id)
++						|| !chat->applyDiscarded(i->second)))
++					|| (!chat && _session->local().hasStoredSecretChat(id))) {
++					_inboundStorageRefused = true;
++					++i;
++				} else {
++					i = _differenceDiscards.erase(i);
++				}
++			}
++		}
++		deferred.clear();
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.cpp b/Telegram/SourceFiles/storage/storage_account.cpp
+@@ -1490,6 +1490,1 @@
+-		auto i = _draftsMap.find(peerId);
+-		if (i != _draftsMap.cend()) {
+-			ClearKey(i->second, _basePath);
+-			_draftsMap.erase(i);
+-			writeMapDelayed();
+-		}
++		clearDraftFile(peerId, DraftPart::Text);
+@@ -1501,6 +1495,0 @@
+-	auto i = _draftsMap.find(peerId);
+-	if (i == _draftsMap.cend()) {
+-		i = _draftsMap.emplace(peerId, GenerateKey(_basePath)).first;
+-		writeMapQueued();
+-	}
+-
+@@ -1577,2 +1566,1 @@
+-	FileWriteDescriptor file(i->second, _basePath);
+-	file.writeEncrypted(data, _localKey);
++	writeDraftFile(peerId, DraftPart::Text, data);
+@@ -1601,6 +1588,0 @@
+-	auto i = _draftCursorsMap.find(peerId);
+-	if (i == _draftCursorsMap.cend()) {
+-		i = _draftCursorsMap.emplace(peerId, GenerateKey(_basePath)).first;
+-		writeMapQueued();
+-	}
+-
+@@ -1636,2 +1618,1 @@
+-	FileWriteDescriptor file(i->second, _basePath);
+-	file.writeEncrypted(data, _localKey);
++	writeDraftFile(peerId, DraftPart::Cursor, data);
+@@ -1641,6 +1622,1 @@
+-	const auto i = _draftCursorsMap.find(peerId);
+-	if (i != _draftCursorsMap.cend()) {
+-		ClearKey(i->second, _basePath);
+-		_draftCursorsMap.erase(i);
+-		writeMapDelayed();
+-	}
++	clearDraftFile(peerId, DraftPart::Cursor);
+@@ -1650,5 +1625,0 @@
+-	const auto j = _draftCursorsMap.find(peerId);
+-	if (j == _draftCursorsMap.cend()) {
+-		return;
+-	}
+-
+@@ -1656,2 +1627,1 @@
+-	if (!ReadEncryptedFile(draft, j->second, _basePath, _localKey)) {
+-		clearDraftCursors(peerId);
++	if (!readDraftFile(peerId, DraftPart::Cursor, draft)) {
+@@ -1744,1 +1714,3 @@
+-		clearDraftCursors(peerId);
++		if (!peerIsSecretChat(peerId)) {
++			clearDraftCursors(peerId);
++		}
+@@ -1748,5 +1719,0 @@
+-	const auto j = _draftsMap.find(peerId);
+-	if (j == _draftsMap.cend()) {
+-		clearDraftCursors(peerId);
+-		return;
+-	}
+@@ -1754,4 +1721,4 @@
+-	if (!ReadEncryptedFile(draft, j->second, _basePath, _localKey)) {
+-		ClearKey(j->second, _basePath);
+-		_draftsMap.erase(j);
+-		clearDraftCursors(peerId);
++	if (!readDraftFile(peerId, DraftPart::Text, draft)) {
++		if (!peerIsSecretChat(peerId)) {
++			clearDraftCursors(peerId);
++		}
+@@ -1775,2 +1742,1 @@
+-		ClearKey(j->second, _basePath);
+-		_draftsMap.erase(j);
++		clearDraftFile(peerId, DraftPart::Text);
+@@ -1865,2 +1831,1 @@
+-		ClearKey(j->second, _basePath);
+-		_draftsMap.erase(j);
++		clearDraftFile(peerId, DraftPart::Text);
+@@ -1950,1 +1915,11 @@
+-	return _draftCursorsMap.contains(peer);
++	if (!peerIsSecretChat(peer)) {
++		return _draftCursorsMap.contains(peer);
++	}
++	const auto id = peerToSecretChat(peer);
++	const auto db = hasStoredSecretChat(id) && !_secretChatsIndexUnreadable
++		? secretChatDatabase()
++		: nullptr;
++	const auto bytes = db ? db->get(id.bare,
++		details::SecretChatDatabase::Collection::Draft,
++		int(DraftPart::Cursor)) : std::nullopt;
++	return bytes && !bytes->isEmpty();
+@@ -3899,0 +3875,4 @@
++	const auto peer = peerFromSecretChat(id);
++	_draftsNotReadMap.remove(peer);
++	clearDraftFile(peer, DraftPart::Text);
++	clearDraftFile(peer, DraftPart::Cursor);
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -20,0 +21,1 @@
++#include "storage/storage_account_secret_chat_drafts.h"
+@@ -61,0 +63,1 @@
++struct EncryptedDescriptor;
+@@ -514,0 +517,11 @@
++	using DraftPart = Storage::DraftPart;
++	void writeDraftFile(
++		PeerId peer,
++		DraftPart part,
++		details::EncryptedDescriptor &data);
++	[[nodiscard]] bool readDraftFile(
++		PeerId peer,
++		DraftPart part,
++		details::FileReadDescriptor &data);
++	void clearDraftFile(PeerId peer, DraftPart part);
++	bool migrateSecretDrafts();
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_drafts.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_drafts.cpp
+@@ -0,0 +1,100 @@
++#include "storage/storage_account_secret_chat_drafts.h"
++
++#include "core/version.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/storage_account.h"
++
++namespace Storage {
++namespace {
++
++using Collection = details::SecretChatDatabase::Collection;
++
++} // namespace
++
++void Account::writeDraftFile(
++		PeerId peer,
++		DraftPart part,
++		details::EncryptedDescriptor &data) {
++	if (peerIsSecretChat(peer)) {
++		const auto id = peerToSecretChat(peer);
++		if (hasStoredSecretChat(id) && !_secretChatsIndexUnreadable) {
++			const auto db = secretChatDatabase();
++			if (!db || !db->put(id.bare, Collection::Draft, int(part),
++					data.data.mid(sizeof(quint32)))) {
++				LOG(("SecretChats Error: could not save local draft."));
++			}
++		}
++		return;
++	}
++	auto &map = (part == DraftPart::Text) ? _draftsMap : _draftCursorsMap;
++	auto i = map.find(peer);
++	if (i == map.end()) {
++		i = map.emplace(peer, details::GenerateKey(_basePath)).first;
++		writeMapQueued();
++	}
++	auto file = details::FileWriteDescriptor(i->second, _basePath);
++	file.writeEncrypted(data, _localKey);
++}
++
++void Account::clearDraftFile(PeerId peer, DraftPart part) {
++	if (peerIsSecretChat(peer)) {
++		const auto id = peerToSecretChat(peer);
++		if (hasStoredSecretChat(id) && !_secretChatsIndexUnreadable) {
++			const auto db = secretChatDatabase();
++			if (!db || !db->erase(id.bare, Collection::Draft, int(part))) {
++				LOG(("SecretChats Error: could not clear local draft."));
++			}
++		}
++	}
++	auto &map = (part == DraftPart::Text) ? _draftsMap : _draftCursorsMap;
++	if (const auto i = map.find(peer); i != map.end()) {
++		details::ClearKey(i->second, _basePath);
++		map.erase(i);
++		writeMapDelayed();
++	}
++}
++
++bool Account::readDraftFile(
++		PeerId peer,
++		DraftPart part,
++		details::FileReadDescriptor &data) {
++	if (!peerIsSecretChat(peer)) {
++		const auto &map = (part == DraftPart::Text)
++			? _draftsMap
++			: _draftCursorsMap;
++		const auto i = map.find(peer);
++		if (i == map.end()) {
++			return false;
++		} else if (ReadEncryptedFile(data, i->second, _basePath, _localKey)) {
++			return true;
++		}
++		clearDraftFile(peer, part);
++		return false;
++	}
++	const auto id = peerToSecretChat(peer);
++	const auto db = hasStoredSecretChat(id) && !_secretChatsIndexUnreadable
++		? secretChatDatabase()
++		: nullptr;
++	auto bytes = db
++		? db->get(id.bare, Collection::Draft, int(part))
++		: std::nullopt;
++	if (!bytes || bytes->isEmpty()) {
++		return false;
++	}
++	data.version = AppVersion;
++	data.data = std::move(*bytes);
++	data.buffer.setBuffer(&data.data);
++	data.buffer.open(QIODevice::ReadOnly);
++	data.stream.setDevice(&data.buffer);
++	data.stream.setVersion(QDataStream::Qt_5_1);
++	return true;
++}
++
++bool Account::migrateSecretDrafts() {
++	for (const auto &[id, entry] : _secretChatsMap) {
++		_draftsNotReadMap.emplace(peerFromSecretChat(id), true);
++	}
++	return true;
++}
++
++} // namespace Storage

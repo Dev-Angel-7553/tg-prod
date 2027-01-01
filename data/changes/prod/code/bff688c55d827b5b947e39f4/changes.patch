@@ -1,0 +1,369 @@
+diff --git a/src/file.rs b/src/file.rs
+@@ -18,1 +18,1 @@
+-use crate::text::{W, balance_quotes, cap, end_mark, heard_until, is_end, show_quotes, spans, trim_trail, units, words};
++use crate::text::{W, balance_quotes, cap, end_mark, heard_until, is_end, show_quotes, since, spans, trim_trail, units, words};
+@@ -23,0 +24,3 @@
++/// Frames of silence (1 s) kept before speech the VAD has not flagged yet: what `compress` keeps before a piece's first
++/// speech when the audio is given whole.
++const LEAD: usize = 25;
+@@ -274,2 +277,2 @@
+-                if !self.audio_eof && self.ctx == 0 {
+-                    // Discard pure silence behind `open0` so long silent stretches don't grow the buffer.
++                if self.audio_eof {
++                    // No more speech can follow, so the trailing silence counts toward progress.
+@@ -276,0 +280,4 @@
++                } else if self.ctx == 0 {
++                    // Discard pure silence behind `open0` so long silent stretches don't grow the buffer, but not its
++                    // last second: the VAD flags speech late, and speech that has just begun would be cut off.
++                    self.open0 = self.open0.max(n.saturating_sub(LEAD));
+@@ -349,1 +356,1 @@
+-            let mut ws: Vec<W> = words(&self.m.asr.pieces, &tk, 0.0).into_iter().filter(|w| w.t >= o0).collect();
++            let mut ws = since(words(&self.m.asr.pieces, &tk, 0.0), o0);
+
+diff --git a/src/model.rs b/src/model.rs
+@@ -1241,0 +1242,11 @@
++/// The decoder context before the first token: a zero row, as training pads it (`F.pad`).
++const NO_TOKEN: u32 = u32::MAX;
++
++fn start_context(context: usize) -> Vec<u32> {
++    let mut ctx = vec![NO_TOKEN; context];
++    if context > 0 {
++        ctx[context - 1] = 0;
++    }
++    ctx
++}
++
+@@ -1260,0 +1272,7 @@
++        if id == NO_TOKEN {
++            let d = match self {
++                Emb::F32(_, d) | Emb::I8 { d, .. } => *d,
++            };
++            out[..d].fill(0.0);
++            return;
++        }
+@@ -2432,1 +2450,7 @@
+-                    return self.beam_tdt(dur, enc, te, lang, beam, ctx);
++                    let best = self.beam_tdt(dur, enc, te, lang, beam, ctx);
++                    // The beam compares whole texts. On a short or cut-off clip the words are spread over many
++                    // spellings, each less likely than writing nothing, so its best can be empty where most of the
++                    // probability is on words. Greedy is cheap next to the beam: its text stays if the beam lost most.
++                    let mut dec = Decoding::new(self, lang);
++                    let greedy = self.greedy_tdt(dur, enc, te, lang, &mut dec, 0);
++                    return if lost_text(&best, &greedy) { greedy } else { best };
+@@ -2441,1 +2465,6 @@
+-                return Model::best(&hyps);
++                let best = Model::best(&hyps);
++                // The one-token-per-frame RNN-T beam can end on the all-blank hypothesis for a whole sentence of
++                // fast speech (seen on 8-28 s pieces of dictation). Greedy is cheap: keep it when the beam lost most.
++                let mut dec = Decoding::new(self, lang);
++                let g = self.greedy(enc, te, lang, &mut dec, 0);
++                return if best.len() * 2 < g.len() { g } else { best };
+@@ -2476,1 +2505,1 @@
+-            let mut ctx = vec![0u32; self.context];
++            let mut ctx = start_context(self.context);
+@@ -2501,0 +2531,5 @@
++/// Whether a beam search wrote less than half the tokens greedy did.
++fn lost_text(beam: &[Token], greedy: &[Token]) -> bool {
++    beam.len() * 2 < greedy.len()
++}
++
+@@ -2516,1 +2550,1 @@
+-        let ctx = vec![0; m.context];
++        let ctx = start_context(m.context);
+@@ -2731,0 +2766,11 @@
++    #[test]
++    fn beam_that_lost_most_text() {
++        let toks = |n: u32| (0..n).map(|id| Token { id, frame: id, logp: 0.0 }).collect::<Vec<_>>();
++        let lost = |beam, greedy| lost_text(&toks(beam), &toks(greedy));
++        assert!(lost(0, 1)); // nothing where greedy wrote a word
++        assert!(lost(1, 8)); // a lone quote mark for a sentence
++        assert!(!lost(4, 8));
++        assert!(!lost(8, 6)); // the beam's own text otherwise, also when shorter
++        assert!(!lost(0, 0));
++    }
++
+@@ -2783,0 +2829,20 @@
++
++    #[test]
++    fn start_context_pads_leading_slots_with_zero_embedding() {
++        assert_eq!(start_context(0), Vec::<u32>::new());
++        assert_eq!(start_context(1), vec![0]);
++        assert_eq!(start_context(2), vec![NO_TOKEN, 0]);
++        assert_eq!(start_context(3), vec![NO_TOKEN, NO_TOKEN, 0]);
++
++        let f32_emb = Emb::F32(vec![1.0, 2.0, 3.0, 4.0], 2);
++        let mut out = vec![9.0, 9.0, 9.0];
++        f32_emb.row_into(NO_TOKEN, &mut out);
++        assert_eq!(out, vec![0.0, 0.0, 9.0]);
++        assert_eq!(f32_emb.row(0), vec![1.0, 2.0]);
++
++        let i8_emb = Emb::I8 { q: vec![2, -4, 6, 8], s: vec![0.5, 1.0], d: 2 };
++        let mut out = vec![7.0, 7.0];
++        i8_emb.row_into(NO_TOKEN, &mut out);
++        assert_eq!(out, vec![0.0, 0.0]);
++        assert_eq!(i8_emb.row(0), vec![1.0, -2.0]);
++    }
+
+diff --git a/src/session.rs b/src/session.rs
+@@ -19,1 +19,1 @@
+-use crate::text::{W, balance_quotes, cap, end_mark, is_end, norm, show_quotes, spans, trim_trail, units, words};
++use crate::text::{W, balance_quotes, cap, end_mark, is_end, norm, show_quotes, since, spans, trim_trail, units, words};
+@@ -41,0 +42,2 @@
++/// Small timing skew allowed for the first word after a committed sentence.
++const CUT_SKEW: f64 = 0.25;
+@@ -45,0 +48,10 @@
++/// Minimum leading silence frames (0.32 s) before the first speech of a full pass (unpadded starts and tight
++/// post-EOU cuts otherwise drop leading words or return empty).
++const LEAD_MIN: usize = 8;
++
++/// A re-decoded region that has passed the bound with no word written on it: the VAD hears speech the model writes
++/// nothing on (a language the model does not have, a noise it takes for speech), so no cut ever comes and the region
++/// would grow for the whole session.
++fn silent_past_bound(dec_len: i64, words: usize) -> bool {
++    dec_len > CAP && words == 0
++}
+@@ -386,1 +398,8 @@
+-        let mut open: Vec<W> = all.into_iter().filter(|w| w.t >= o0).collect();
++        let mut open = Vec::new();
++        for w in all {
++            if keep_open_word(&w, o0, &self.last_frozen) {
++                open.push(w);
++            } else {
++                open.extend(since(vec![w], o0));
++            }
++        }
+@@ -442,0 +462,1 @@
++        let words = ws.len();
+@@ -448,8 +468,1 @@
+-        // a sentence end that the next sentence has already followed, once the re-decode heard SURE of audio after it
+-        // and the one before wrote it there too (one over a short stretch can end a sentence at a pause that more
+-        // audio shows to go on; the open text is on screen either way)
+-        if let Some(j) = (0..ws.len().saturating_sub(1)).rev().find(|&j| is_end(&ws[j].w, &self.m.asr.langs[self.lang])) {
+-            let heard = (self.full_at as f64 / SR as f64 - ws[j].te) >= SURE;
+-            if !heard || !self.prev_ends.iter().any(|(te, w)| (te - ws[j].te).abs() < 0.12 && *w == norm(&ws[j].w)) {
+-                return;
+-            }
++        if let Some(j) = sentence_cut(ws, &self.prev_ends, self.full_at as f64 / SR as f64, self.dec_len > CAP, &self.m.asr.langs[self.lang]) {
+@@ -466,0 +480,8 @@
++        // a region past the bound that the model wrote no words on is dropped, as end_sentence drops a noise the VAD
++        // took for speech: left open, every re-decode would cover all the audio since the session started
++        let silent = silent_past_bound(self.dec_len, words);
++        if silent {
++            self.open0 = self.pos - FR;
++            self.ctx_len = 0;
++            self.trim();
++        }
+@@ -613,5 +634,9 @@
+-        if self.full_dirty
+-            && !onset
+-            && (self.pos - self.full_at) as f64 >= self.gap
+-            && (self.quiet >= PAUSE || self.pos - self.full_at >= refresh)
+-        {
++        if should_redecode(
++            self.full_dirty,
++            onset,
++            self.pos - self.open0,
++            self.pos - self.full_at,
++            self.gap,
++            self.quiet,
++            refresh,
++        ) {
+@@ -623,0 +649,15 @@
++/// Whether `frame` should trigger a live re-decode. Once the open region reaches `CAP`, stop waiting for an
++/// unbounded adaptive `gap` after `CAP / 4` of new audio so a slow device keeps committing instead of growing memory.
++fn should_redecode(
++    full_dirty: bool,
++    onset: bool,
++    open_len: i64,
++    since_full: i64,
++    gap: f64,
++    quiet: i64,
++    refresh: i64,
++) -> bool {
++    let overdue = open_len >= CAP && since_full >= CAP / 4;
++    full_dirty && !onset && (overdue || since_full as f64 >= gap) && (quiet >= PAUSE || since_full >= refresh)
++}
++
+@@ -652,1 +692,8 @@
+-    let mut x = Vec::with_capacity(keep.len() * FR as usize + TAIL);
++    // Guarantee at least LEAD_MIN frames of quiet before the first voiced frame; clamp padded frame indices to the
++    // first kept real frame so `map` never goes negative (which would wrap `as u32`) or before `open0`.
++    let pad = match first {
++        Some(f) => LEAD_MIN.saturating_sub(keep.iter().position(|&k| k >= f).unwrap_or(keep.len())),
++        None => 0,
++    };
++    let mut x = Vec::with_capacity((pad + keep.len()) * FR as usize + TAIL);
++    x.resize(pad * FR as usize, 0.0);
+@@ -657,1 +704,13 @@
+-    (x, keep.into_iter().map(|k| a + k as i64).collect())
++    let first_frame = a + keep.first().copied().unwrap_or(0) as i64;
++    let map = core::iter::repeat(first_frame).take(pad).chain(keep.into_iter().map(|k| a + k as i64)).collect();
++    (x, map)
++}
++
++/// The sentence end to cut at. It must be sure: the next sentence has started, the re-decode heard SURE of audio after it
++/// (up to `heard`, s), and the re-decode before wrote it there too (`prev`). One over a short stretch can end a sentence
++/// at a pause that more audio shows to go on; the open text is on screen either way. Normally only the last end is tried,
++/// `past_cap` the earlier ones too: in a lively talk the last one changes with every re-decode, and nothing would be cut.
++fn sentence_cut(ws: &[W], prev: &[(f64, String)], heard: f64, past_cap: bool, lang: &crate::model::LangInfo) -> Option<usize> {
++    let sure = |&j: &usize| heard - ws[j].te >= SURE && prev.iter().any(|(te, w)| (te - ws[j].te).abs() < 0.12 && *w == norm(&ws[j].w));
++    let mut ends = (0..ws.len().saturating_sub(1)).rev().filter(|&j| is_end(&ws[j].w, lang));
++    if past_cap { ends.find(sure) } else { ends.next().filter(sure) }
+@@ -685,0 +745,5 @@
++fn keep_open_word(w: &W, cut: f64, last_frozen: &[(f64, String)]) -> bool {
++    w.t >= cut
++        || (w.t >= cut - CUT_SKEW && !last_frozen.iter().any(|(_, f)| *f == norm(&w.w)))
++}
++
+@@ -691,0 +756,51 @@
++    /// An unsure last sentence end holds the cut back, but not past CAP: then the last sure one is taken.
++    #[test]
++    fn sentence_cut_past_cap() {
++        let en = LangInfo::new("en");
++        let ws: Vec<W> = [("One.", 2.0), ("two", 4.0), ("three.", 6.0), ("Four.", 21.0), ("five", 22.0)].map(|(w, te)| W { w: w.into(), t: te - 0.2, te, ..W::default() }).into();
++        let prev = |l: &[(f64, &str)]| l.iter().map(|&(te, w)| (te, norm(w))).collect::<Vec<_>>();
++        let cut = |p: &[(f64, &str)], heard, past_cap| sentence_cut(&ws, &prev(p), heard, past_cap, &en);
++        let all = [(2.0, "One."), (6.05, "three."), (21.0, "Four.")];
++        assert_eq!((cut(&all, 23.0, false), cut(&all, 23.0, true)), (Some(3), Some(3)));
++        assert_eq!((cut(&all, 22.0, false), cut(&all, 22.0, true)), (None, Some(2))); // the last one not heard out
++        assert_eq!((cut(&all[..2], 23.0, false), cut(&all[..2], 23.0, true)), (None, Some(2))); // or new
++        assert_eq!(cut(&[(6.5, "three."), (2.0, "On.")], 23.0, true), None); // moved, another word
++        assert_eq!(cut(&[], 23.0, true), None);
++    }
++
++    /// The bound on a region the model writes nothing on: it fires only past CAP and only with no words at all, so a
++    /// region that has words keeps the pause cut above it.
++    #[test]
++    fn silent_region_bound() {
++        assert!(!silent_past_bound(0, 0));
++        assert!(!silent_past_bound(CAP, 0));
++        assert!(silent_past_bound(CAP + FR, 0));
++        assert!(!silent_past_bound(CAP + FR, 1));
++        assert!(!silent_past_bound(CAP + FR, 5));
++    }
++
++    #[test]
++    fn compress_pads_short_lead_without_negative_frames() {
++        let fr = vec![0.0; 20 * FR as usize];
++        let mut v = vec![true; 20];
++        let (x, map) = compress(&fr, &v, 0);
++        assert_eq!(x.len(), (LEAD_MIN + 20) * FR as usize + TAIL);
++        assert_eq!(map.len(), LEAD_MIN + 20);
++        assert!(map[..LEAD_MIN].iter().all(|&f| f == 0));
++        assert_eq!(map[LEAD_MIN], 0);
++        assert_eq!(map[LEAD_MIN + 1], 1);
++        v[..2].fill(false);
++        let (x, map) = compress(&fr, &v, 174);
++        assert_eq!(x.len(), (6 + 20) * FR as usize + TAIL);
++        assert!(map[..6].iter().all(|&f| f == 174));
++        assert_eq!(map[6], 174);
++        assert_eq!(map[8], 176);
++        v[..10].fill(false);
++        let (x, map) = compress(&fr, &v, 100);
++        assert_eq!(x.len(), 20 * FR as usize + TAIL);
++        assert_eq!(map[0], 100);
++        let (x, map) = compress(&fr, &vec![false; 20], 0);
++        assert_eq!(x.len(), 20 * FR as usize + TAIL);
++        assert_eq!(map.len(), 20);
++    }
++
+@@ -708,0 +824,36 @@
++
++    #[test]
++    fn overdue_redecode_does_not_wait_for_unbounded_gap() {
++        let huge_gap = (80 * SR) as f64;
++        // Below CAP, still honors adaptive gap.
++        assert!(!should_redecode(true, false, CAP - 1, CAP / 4, huge_gap, 0, REFRESH));
++        // At CAP, waits until CAP / 4 of new audio arrives since the last full pass.
++        assert!(!should_redecode(true, false, CAP, CAP / 4 - 1, huge_gap, 0, REFRESH));
++        assert!(should_redecode(true, false, CAP, CAP / 4, huge_gap, 0, REFRESH));
++        // Still respects dirty and onset guards.
++        assert!(!should_redecode(false, false, CAP, CAP / 4, huge_gap, 0, REFRESH));
++        assert!(!should_redecode(true, true, CAP, CAP / 4, huge_gap, 0, REFRESH));
++    }
++
++    fn sample_word(w: &str, t: f64) -> W {
++        W {
++            w: w.into(),
++            t,
++            te: t,
++            ..W::default()
++        }
++    }
++
++    #[test]
++    fn keeps_first_word_slightly_before_sentence_cut() {
++        let frozen = vec![(5.0, norm("sentence."))];
++        assert!(keep_open_word(&sample_word("Am", 5.08), 5.10, &frozen));
++        assert!(keep_open_word(&sample_word("next", 5.10), 5.10, &frozen));
++        assert!(!keep_open_word(&sample_word("old", 4.80), 5.10, &frozen));
++    }
++
++    #[test]
++    fn does_not_reintroduce_recent_frozen_word() {
++        let frozen = vec![(5.0, norm("Am"))];
++        assert!(!keep_open_word(&sample_word("Am", 5.08), 5.10, &frozen));
++    }
+
+diff --git a/src/text.rs b/src/text.rs
+@@ -50,0 +51,33 @@
++/// A letter of a script written without spaces between words: Thai, Lao, Myanmar, Khmer, and [`wide`] without Hangul.
++fn unspaced(c: char) -> bool {
++    let spaced = matches!(c, '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}');
++    c.is_alphabetic() && (matches!(c, '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}') || wide(c) && !spaced)
++}
++
++/// A vowel or tone sign of such a script: written after its consonant, never first.
++fn sign(c: char) -> bool {
++    matches!(c, '\u{0E30}'..='\u{0E3A}' | '\u{0E45}'..='\u{0E4E}' | '\u{0EB0}'..='\u{0EBD}' | '\u{0EC6}'..='\u{0ECE}'
++        | '\u{102B}'..='\u{103E}' | '\u{1056}'..='\u{1059}' | '\u{105E}'..='\u{1060}' | '\u{1062}'..='\u{1064}'
++        | '\u{1067}'..='\u{106D}' | '\u{1071}'..='\u{1074}' | '\u{1082}'..='\u{108D}' | '\u{17B4}'..='\u{17D3}')
++}
++
++/// The words that start at `t0` (s) or later: what is left of a re-decode without its left context. In a script
++/// written without spaces a "word" can be a whole phrase that starts in the left context and goes on after it: that
++/// one is cut at its first token from `t0` on, instead of being dropped with everything it says after `t0`.
++pub fn since(ws: Vec<W>, t0: f64) -> Vec<W> {
++    let cut = |w: W| {
++        if w.t >= t0 {
++            return Some(w);
++        }
++        let &(b, t) = w.ts.iter().find(|&&(b, t)| {
++            let (p, c) = (w.w[..b].chars().next_back(), w.w[b..].chars().next());
++            t >= t0
++                && c.is_some_and(|c| c.is_alphanumeric() && !sign(c) && (unspaced(c) || p.is_some_and(unspaced)))
++                && p != Some('\u{17D2}') // a Khmer subscript follows
++        })?;
++        let ts = w.ts.iter().filter(|x| x.0 >= b).map(|x| (x.0 - b, x.1)).collect();
++        Some(W { w: w.w[b..].into(), t, ts, join: true, ..w })
++    };
++    ws.into_iter().filter_map(cut).collect()
++}
++
+@@ -325,0 +359,25 @@
++    #[test]
++    fn since_cuts_an_unspaced_phrase() {
++        // token starts at 1.0, 1.6, 2.0 s
++        let w = |p: [&str; 3]| W {
++            w: p.concat(), t: 1.0, te: 2.0, tw: 2.0,
++            ts: alloc::vec![(0, 1.0), (p[0].len(), 1.6), (p[0].len() + p[1].len(), 2.0)], ..W::default()
++        };
++        let left = |p, t0| since(alloc::vec![w(p)], t0).pop().map(|w| (w.w, w.t, w.join));
++        // the phrase goes on after the cut: only what was said before it goes
++        assert_eq!(left(["แล้ว", "ลูก", "เห็บ"], 1.5), Some(("ลูกเห็บ".into(), 1.6, true)));
++        assert_eq!(left(["我", "哋", "去"], 1.9), Some(("去".into(), 2.0, true)));
++        // whole, or all of it before the cut
++        assert_eq!(left(["我", "哋", "去"], 0.9), Some(("我哋去".into(), 1.0, false)));
++        assert_eq!(left(["我", "哋", "去"], 2.1), None);
++        // never starts with a vowel sign or punctuation
++        assert_eq!(left(["ก", "ิน", "ข้าว"], 1.5), Some(("ข้าว".into(), 2.0, true)));
++        assert_eq!(left(["我", "哋", "。"], 1.9), None);
++        // words written with spaces are dropped whole, as before
++        assert_eq!(left(["spa", "zier", "en"], 1.5), None);
++        assert_eq!(left(["안", "녕", "하"], 1.5), None);
++        // the kept tokens still time the units
++        let u = units(since(alloc::vec![w(["我", "哋", "去"])], 1.5), Units::Char);
++        assert_eq!(u.iter().map(|w| (w.w.as_str(), w.t)).collect::<Vec<_>>(), [("哋", 1.6), ("去", 2.0)]);
++    }
++
+

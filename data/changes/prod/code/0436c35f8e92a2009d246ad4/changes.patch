@@ -1,0 +1,44 @@
+diff --git a/td/telegram/ConfigManager.cpp b/td/telegram/ConfigManager.cpp
+@@ -1085,0 +1086,10 @@
++    auto auth_manager = G()->td().get_actor_unsafe()->auth_manager_.get();
++    if (auth_manager != nullptr && auth_manager->is_bot()) {
++      // the request was sent before the bot logged in
++      for (auto &promise : promises) {
++        promise.set_value(nullptr);
++      }
++      set_promises(unit_promises);
++      return;
++    }
++
+@@ -1273,1 +1283,1 @@
+-  if (is_from_main_dc && !options.have_option("default_reaction_need_sync")) {
++  if (is_from_main_dc && !options.have_option("default_reaction_needs_sync")) {
+@@ -2114,1 +2124,1 @@
+-            if (!gift_name.empty() && gift_name.find('\xFF') == string::npos) {
++            if (!gift_name.empty() && gift_name.find('\x01') == string::npos) {
+@@ -2198,1 +2208,1 @@
+-    options.set_option_string("ton_wallet_card_background_gifts", implode(wallet_card_background_gifts, '\xFF'));
++    options.set_option_string("ton_wallet_card_background_gifts", implode(wallet_card_background_gifts, '\x01'));
+
+diff --git a/td/telegram/SecretChatsManager.cpp b/td/telegram/SecretChatsManager.cpp
+@@ -117,0 +118,4 @@
++  if (!use_secret_chats_) {
++    return promise.set_error(400, "Secret chats are disabled");
++  }
++
+
+diff --git a/td/telegram/StarGift.cpp b/td/telegram/StarGift.cpp
+@@ -254,1 +254,3 @@
+-  return td::contains(full_split(G()->get_option_string("ton_wallet_card_background_gifts"), '\xFF'), slug);
++  auto gift_names = G()->get_option_string("ton_wallet_card_background_gifts");
++  auto delimiter = gift_names.find('\xFF') != string::npos ? '\xFF' : '\x01';
++  return td::contains(full_split(gift_names, delimiter), slug);
+
+diff --git a/td/telegram/TonWalletManager.cpp b/td/telegram/TonWalletManager.cpp
+@@ -2190,2 +2190,3 @@
+-  promise.set_value(td_api::make_object<td_api::upgradedGiftCollectionNames>(
+-      full_split(G()->get_option_string("ton_wallet_card_background_gifts"), '\xFF')));
++  auto gift_names = G()->get_option_string("ton_wallet_card_background_gifts");
++  auto delimiter = gift_names.find('\xFF') != string::npos ? '\xFF' : '\x01';
++  promise.set_value(td_api::make_object<td_api::upgradedGiftCollectionNames>(full_split(gift_names, delimiter)));
+

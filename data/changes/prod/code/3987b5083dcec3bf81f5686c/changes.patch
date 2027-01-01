@@ -1,0 +1,717 @@
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp
+@@ -273,0 +274,10 @@
++	auto previews = std::vector<SecretChats::Chat::RecordPreview>();
++	if (_secret && chat) {
++		auto msgIds = std::vector<MsgId>();
++		msgIds.reserve(ids.size());
++		for (const auto &id : ids) {
++			msgIds.push_back(id.msg);
++		}
++		previews = chat->recordPreviews(msgIds);
++	}
++	auto position = 0;
+@@ -276,3 +286,2 @@
+-			const auto record = chat->recordHead(id.msg);
+-			if (record && chat->recordAccessible(id.msg)) {
+-				const auto text = chat->recordText(id.msg);
++			const auto &preview = previews[position];
++			if (preview.valid) {
+@@ -281,4 +290,4 @@
+-					MsgId(record->msgId),
+-					text.isEmpty() ? u"[media]"_q : text,
+-					record->date,
+-					record->out);
++					MsgId(id.msg.bare),
++					preview.text.isEmpty() ? u"[media]"_q : preview.text,
++					preview.date,
++					preview.out);
+@@ -286,0 +296,1 @@
++			++position;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat.h
+@@ -14,0 +15,1 @@
++#include "secret_chats/secret_chats_chat_history.h"
+@@ -129,1 +129,0 @@
+-	void ensureFullyMaterialized();
+@@ -138,1 +138,1 @@
+-	[[nodiscard]] const std::vector<HistoryRecord> &records() const;
++	[[nodiscard]] std::vector<HistoryRecord> records() const;
+@@ -147,1 +147,3 @@
+-	[[nodiscard]] QString recordText(MsgId msgId);
++	using RecordPreview = SecretChats::RecordPreview;
++	[[nodiscard]] std::vector<RecordPreview> recordPreviews(
++		const std::vector<MsgId> &msgIds);
+@@ -149,3 +150,0 @@
+-	[[nodiscard]] std::optional<HistoryRecord> recordHead(MsgId msgId) const {
+-		return readHead(msgId.bare);
+-	}
+@@ -405,0 +405,1 @@
++	void continueHistoryLoad();
+@@ -504,1 +503,0 @@
+-	bool _fullyMaterialized = false;
+@@ -507,0 +507,6 @@
++	int64 _evictBoundMsgId = 0;
++	int64 _evictFrontMsgId = 0;
++	int64 _evictWindowLoMsgId = 0;
++	int64 _evictWindowHiMsgId = 0;
++	bool _evictValid = false;
++	base::flat_set<int64> _evictSending;
+@@ -517,0 +523,2 @@
++	int64 _historyLoadFirst = 1;
++	bool _historyLoading = false;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.cpp
+@@ -10,0 +11,3 @@
++#include "data/data_secret_chat.h"
++#include "data/data_session.h"
++#include "history/history_item.h"
+@@ -23,9 +25,0 @@
+-
+-Storage::details::SecretChatLogLocation HistoryPayloadLocation(
+-		const HistoryRecord &record) {
+-	return {
+-		.offset = record.payloadOffset,
+-		.seq = record.payloadSeq,
+-		.mac = record.payloadMac,
+-	};
+-}
+@@ -155,1 +149,5 @@
+-			HistoryPayloadLocation(record),
++			{
++				.offset = record.payloadOffset,
++				.seq = record.payloadSeq,
++				.mac = record.payloadMac,
++			},
+@@ -189,0 +188,1 @@
++	constexpr auto kBatch = 256;
+@@ -194,2 +193,20 @@
+-	requests.reserve(indexes.size());
+-	wanted.reserve(indexes.size());
++	requests.reserve(std::min(kBatch, int(indexes.size())));
++	wanted.reserve(std::min(kBatch, int(indexes.size())));
++	const auto flush = [&]() -> bool {
++		if (requests.empty()) {
++			return true;
++		}
++		auto batch = std::exchange(requests, {});
++		auto batchIndexes = std::exchange(wanted, {});
++		auto payloads = _owner->loadHistoryPayloads(id(), batch);
++		if (!payloads) {
++			LOG(("SecretChats Error: could not read payloads of chat %1."
++				).arg(_state.rawId));
++			return false;
++		}
++		applyPayloads(batchIndexes, *payloads);
++		for (auto &payload : *payloads) {
++			WipeAndClear(payload);
++		}
++		return true;
++	};
+@@ -211,1 +228,5 @@
+-			HistoryPayloadLocation(record),
++			{
++				.offset = record.payloadOffset,
++				.seq = record.payloadSeq,
++				.mac = record.payloadMac,
++			},
+@@ -213,0 +235,3 @@
++		if (int(requests.size()) == kBatch && !flush()) {
++			return;
++		}
+@@ -215,15 +239,1 @@
+-	if (requests.empty()) {
+-		return;
+-	}
+-	auto payloads = _owner->loadHistoryPayloads(
+-		id(),
+-		requests);
+-	if (!payloads) {
+-		LOG(("SecretChats Error: could not read payloads of chat %1."
+-			).arg(_state.rawId));
+-		return;
+-	}
+-	applyPayloads(wanted, *payloads);
+-	for (auto &payload : *payloads) {
+-		WipeAndClear(payload);
+-	}
++	(void)flush();
+@@ -378,0 +389,1 @@
++		_evictValid = false;
+@@ -419,0 +431,3 @@
++	if (_historyLoading) {
++		return;
++	}
+@@ -431,0 +446,6 @@
++	_historyLoading = true;
++	_historyLoadFirst = 1;
++	continueHistoryLoad();
++}
++
++void Chat::continueHistoryLoad() {
+@@ -433,10 +453,29 @@
+-	auto first = int64(1);
+-	while (true) {
+-		const auto unfinished = queryHeads({
+-			.filter = HeadFilter::UnfinishedUpload,
+-			.first = first,
+-			.limit = kPageLimit,
+-		});
+-		if (!unfinished) {
+-			return;
+-		} else if (unfinished->empty()) {
++	constexpr auto kChunkLimit = 256;
++	auto unfinished = queryHeads({
++		.filter = HeadFilter::UnfinishedUpload,
++		.first = _historyLoadFirst,
++		.limit = kPageLimit,
++	});
++	if (!unfinished || unfinished->empty()) {
++		_historyLoading = false;
++		return;
++	}
++	const auto pageSize = int(unfinished->size());
++	auto outboxIds = base::flat_set<int64>();
++	outboxIds.reserve(_state.outbox.size());
++	for (const auto &op : _state.outbox) {
++		outboxIds.emplace(op.msgId);
++	}
++	auto droppable = std::vector<HistoryRecord>();
++	droppable.reserve(kChunkLimit);
++	auto examinedLast = int64(0);
++	auto examinedAll = true;
++	for (auto &record : *unfinished) {
++		examinedLast = record.msgId;
++		if (record.sendFailed
++			|| outboxIds.find(record.msgId) != end(outboxIds)) {
++			continue;
++		}
++		droppable.push_back(std::move(record));
++		if (int(droppable.size()) == kChunkLimit) {
++			examinedAll = false;
+@@ -445,6 +484,24 @@
+-		for (const auto &record : *unfinished) {
+-			if (record.sendFailed
+-				|| ranges::contains(
+-					_state.outbox,
+-					record.msgId,
+-					&OutboxOp::msgId)) {
++	}
++	if (!droppable.empty()) {
++		auto liveItem = std::vector<char>();
++		liveItem.reserve(droppable.size());
++		auto msgIds = std::vector<int64>();
++		msgIds.reserve(droppable.size());
++		for (const auto &record : droppable) {
++			msgIds.push_back(record.msgId);
++			const auto item = session().data().message(
++				_peer->id,
++				MsgId(record.msgId));
++			liveItem.push_back(item ? char(1) : char(0));
++			if (item && item->isSending()) {
++				item->sendFailed();
++			}
++		}
++		for (auto j = 0; j != int(droppable.size()); ++j) {
++			if (liveItem[j] && !cachedHead(droppable[j].msgId)) {
++				(void)cacheHead(droppable[j]);
++			}
++		}
++		auto payloadIndexes = std::vector<int>();
++		for (auto j = 0; j != int(droppable.size()); ++j) {
++			if (!liveItem[j]) {
+@@ -453,2 +510,35 @@
+-			(void)cacheHead(record);
+-			dropSendingMedia(record.msgId);
++			if (const auto cached = cachedHead(droppable[j].msgId)) {
++				payloadIndexes.push_back(int(cached - _history.data()));
++			}
++		}
++		ensurePayloadsAt(payloadIndexes);
++		if (!_owner->removeHistoryRecords(id(), msgIds)) {
++			for (const auto msgId : msgIds) {
++				_pendingRecordRemovals.emplace(msgId);
++			}
++			_owner->scheduleChatStorageRetry(id());
++		} else {
++			auto cachedFlags = std::vector<char>(droppable.size(), 0);
++			auto cachedIndexes = std::vector<int>();
++			for (auto j = 0; j != int(droppable.size()); ++j) {
++				if (const auto cached = cachedHead(droppable[j].msgId)) {
++					cachedFlags[j] = 1;
++					cachedIndexes.push_back(int(cached - _history.data()));
++				}
++			}
++			ranges::sort(cachedIndexes);
++			for (auto n = int(cachedIndexes.size()); n > 0; --n) {
++				auto &record = _history[cachedIndexes[n - 1]];
++				_randomIdToMsgId.remove(record.randomId);
++				scrubRecordMedia(record);
++				WipeRecord(record);
++				eraseRecordAt(cachedIndexes[n - 1]);
++			}
++			for (auto j = 0; j != int(droppable.size()); ++j) {
++				if (cachedFlags[j]) {
++					continue;
++				}
++				scrubRecordMedia(droppable[j]);
++				WipeRecord(droppable[j]);
++			}
++			invalidateSearchCache();
+@@ -456,1 +545,0 @@
+-		first = unfinished->back().msgId + 1;
+@@ -457,0 +547,10 @@
++	if (examinedAll && pageSize < kPageLimit) {
++		_historyLoading = false;
++		return;
++	}
++	_historyLoadFirst = examinedLast + 1;
++	crl::on_main([weak = base::make_weak(this)] {
++		if (weak) {
++			weak->continueHistoryLoad();
++		}
++	});
+@@ -485,2 +584,1 @@
+-const std::vector<HistoryRecord> &Chat::records() const {
+-	const_cast<Chat*>(this)->loadAllHeadsForTest();
++std::vector<HistoryRecord> Chat::records() const {
+@@ -504,0 +603,1 @@
++	_allHeadsForTest = false;
+@@ -507,34 +606,14 @@
+-QString Chat::recordText(MsgId msgId) {
+-	const auto cached = cachedHead(msgId.bare);
+-	if (cached && ExpiredAt(cached->destroyAt, base::unixtime::now())) {
+-		WipeRecordPayload(*cached);
+-		return {};
+-	} else if (cached && cached->payloadLoaded) {
+-		return cached->text;
+-	}
+-	auto record = cached
+-		? std::make_optional(*cached)
+-		: readHead(msgId.bare);
+-	if (!record) {
+-		return {};
+-	}
+-	const auto wipeRecord = gsl::finally([&] { WipeRecord(*record); });
+-	if (ExpiredAt(record->destroyAt, base::unixtime::now())) {
+-		return {};
+-	}
+-	auto payloads = _owner->loadHistoryPayloads(id(), {{
+-		record->msgId,
+-		{
+-			.offset = record->payloadOffset,
+-			.seq = record->payloadSeq,
+-			.mac = record->payloadMac,
+-		},
+-	}});
+-	if (!payloads) {
+-		LOG(("SecretChats Error: could not read payloads of chat %1."
+-			).arg(_state.rawId));
+-		return {};
+-	}
+-	const auto wipePayloads = gsl::finally([&] {
+-		for (auto &payload : *payloads) {
+-			WipeAndClear(payload);
++auto Chat::recordPreviews(const std::vector<MsgId> &msgIds)
++-> std::vector<RecordPreview> {
++	struct Pending {
++		int index = 0;
++		HistoryRecord record;
++	};
++	auto result = std::vector<RecordPreview>(msgIds.size());
++	auto pending = std::vector<Pending>();
++	auto duplicates = std::vector<std::pair<int, int>>();
++	const auto now = base::unixtime::now();
++	for (auto i = 0; i != int(msgIds.size()); ++i) {
++		const auto msgId = msgIds[i].bare;
++		if (session().local().secretChatRecordDenied(id(), msgId)) {
++			continue;
+@@ -542,10 +621,82 @@
+-	});
+-	if (ExpiredAt(record->destroyAt, base::unixtime::now())) {
+-		return {};
+-	}
+-	ApplyHistoryPayload(
+-		*record,
+-		payloads->empty() ? QByteArray() : payloads->front());
+-	return ExpiredAt(record->destroyAt, base::unixtime::now())
+-		? QString()
+-		: std::move(record->text);
++		const auto cached = cachedHead(msgId);
++		if (cached && ExpiredAt(cached->destroyAt, now)) {
++			continue;
++		} else if (cached && cached->payloadLoaded) {
++			result[i] = {
++				.valid = true,
++				.date = cached->date,
++				.out = cached->out,
++				.text = cached->text,
++			};
++			continue;
++		}
++		auto existing = -1;
++		for (const auto &entry : pending) {
++			if (entry.record.msgId == msgId) {
++				existing = entry.index;
++				break;
++			}
++		}
++		if (existing >= 0) {
++			duplicates.push_back({ i, existing });
++			continue;
++		}
++		auto record = cached
++			? std::make_optional(*cached)
++			: readHead(msgId);
++		if (!record || ExpiredAt(record->destroyAt, now)) {
++			continue;
++		}
++		pending.push_back({ i, std::move(*record) });
++	}
++	constexpr auto kBatch = 256;
++	for (auto begin = 0; begin != int(pending.size()); begin += kBatch) {
++		const auto end = std::min(begin + kBatch, int(pending.size()));
++		auto requests = std::vector<std::pair<
++			int64,
++			Storage::details::SecretChatLogLocation>>();
++		requests.reserve(end - begin);
++		for (auto j = begin; j != end; ++j) {
++			const auto &record = pending[j].record;
++			requests.push_back({
++				record.msgId,
++				{
++					.offset = record.payloadOffset,
++					.seq = record.payloadSeq,
++					.mac = record.payloadMac,
++				},
++			});
++		}
++		auto payloads = _owner->loadHistoryPayloads(id(), requests);
++		if (!payloads) {
++			LOG(("SecretChats Error: could not read payloads of chat %1."
++				).arg(_state.rawId));
++		}
++		for (auto j = begin; j != end; ++j) {
++			auto &entry = pending[j];
++			auto &preview = result[entry.index];
++			preview.valid = true;
++			preview.date = entry.record.date;
++			preview.out = entry.record.out;
++			if (payloads && !ExpiredAt(entry.record.destroyAt, now)) {
++				ApplyHistoryPayload(
++					entry.record,
++					(j - begin < int(payloads->size()))
++						? payloads->at(j - begin)
++						: QByteArray());
++				preview.text = ExpiredAt(entry.record.destroyAt, now)
++					? QString()
++					: std::move(entry.record.text);
++			}
++			WipeRecord(entry.record);
++		}
++		if (payloads) {
++			for (auto &payload : *payloads) {
++				WipeAndClear(payload);
++			}
++		}
++	}
++	for (const auto &[index, source] : duplicates) {
++		result[index] = result[source];
++	}
++	return result;
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.h b/Telegram/SourceFiles/secret_chats/secret_chats_chat_history.h
+@@ -3,1 +3,1 @@
+-#include "storage/details/storage_secret_chat_log.h"
++#include "base/basic_types.h"
+@@ -5,1 +5,2 @@
+-namespace SecretChats {
++#include <QtCore/QString>
++#include <memory>
+@@ -7,1 +8,1 @@
+-struct HistoryRecord;
++namespace SecretChats {
+@@ -9,2 +10,6 @@
+-[[nodiscard]] Storage::details::SecretChatLogLocation HistoryPayloadLocation(
+-	const HistoryRecord &record);
++struct RecordPreview {
++	bool valid = false;
++	TimeId date = 0;
++	bool out = false;
++	QString text;
++};
+
+diff --git a/Telegram/SourceFiles/secret_chats/secret_chats_chat_window.cpp b/Telegram/SourceFiles/secret_chats/secret_chats_chat_window.cpp
+@@ -36,1 +36,1 @@
+-	return !_fullyMaterialized;
++	return true;
+@@ -40,1 +40,1 @@
+-	if (_fullyMaterialized || _materializing) {
++	if (_materializing) {
+@@ -59,8 +58,0 @@
+-void Chat::ensureFullyMaterialized() {
+-	loadAllHeadsForTest();
+-	syncMaterializedHeads(_history);
+-	_fullyMaterialized = true;
+-	_windowLo = _history.empty() ? -1 : 0;
+-	_windowHi = int(_history.size()) - 1;
+-}
+-
+@@ -117,1 +109,1 @@
+-	if (_allHeadsForTest || _materializing || _dematerializing) {
++	if (_materializing || _dematerializing) {
+@@ -119,0 +112,1 @@
++	auto extended = false;
+@@ -122,1 +115,1 @@
+-		&& _windowHi - _windowLo < kMaterializedWindowCap) {
++		&& kMaterializedWindowCap > _windowHi - _windowLo + 1) {
+@@ -123,0 +117,23 @@
++		extended = true;
++	}
++	const auto windowMsgId = [this](int at) -> int64 {
++		return (at >= 0 && int(_history.size()) > at)
++			? _history[at].msgId
++			: LLONG_MIN;
++	};
++	if (_evictValid && extended) {
++		_evictWindowHiMsgId = windowMsgId(_windowHi);
++	}
++	const auto historySize = int(_history.size());
++	const auto tail = historySize - kMaterializedSuffixCap;
++	const auto boundMsgId = historySize == 0
++		? LLONG_MAX
++		: (tail >= 0 ? _history[tail].msgId : _history.front().msgId);
++	const auto frontMsgId = historySize == 0
++		? LLONG_MIN
++		: _history.front().msgId;
++	if (_evictValid
++		&& (frontMsgId != _evictFrontMsgId
++			|| windowMsgId(_windowLo) != _evictWindowLoMsgId
++			|| windowMsgId(_windowHi) != _evictWindowHiMsgId)) {
++		_evictValid = false;
+@@ -125,1 +140,0 @@
+-	const auto tail = int(_history.size()) - kMaterializedSuffixCap;
+@@ -129,4 +144,1 @@
+-	for (auto i = tail - 1; i >= 0; --i) {
+-		if (i >= _windowLo && i <= _windowHi) {
+-			continue;
+-		}
++	const auto evictAt = [this](int i) {
+@@ -137,1 +149,1 @@
+-				continue;
++				return false;
+@@ -143,0 +156,56 @@
++		return true;
++	};
++	if (!_evictValid) {
++		_evictSending.clear();
++		for (auto i = tail - 1; i >= 0; --i) {
++			if (i >= _windowLo && !(i > _windowHi)) {
++				continue;
++			}
++			if (!evictAt(i)) {
++				_evictSending.insert(_history[i].msgId);
++			}
++		}
++	} else {
++		const auto sending = _evictSending;
++		_evictSending.clear();
++		for (const auto msgId : sending) {
++			const auto found = ranges::lower_bound(
++				_history,
++				msgId,
++				ranges::less(),
++				&HistoryRecord::msgId);
++			if (found == end(_history) || found->msgId != msgId) {
++				continue;
++			}
++			const auto at = int(found - begin(_history));
++			if (at >= tail
++				|| (at >= _windowLo && !(at > _windowHi))) {
++				continue;
++			}
++			if (!evictAt(at)) {
++				_evictSending.insert(msgId);
++			}
++		}
++		const auto segmentEnd = int(ranges::lower_bound(
++			_history,
++			boundMsgId,
++			ranges::less(),
++			&HistoryRecord::msgId)
++			- begin(_history));
++		const auto segmentBegin = int(ranges::lower_bound(
++			_history,
++			_evictBoundMsgId,
++			ranges::less(),
++			&HistoryRecord::msgId)
++			- begin(_history));
++		for (auto i = segmentEnd - 1; i >= segmentBegin; --i) {
++			if (i >= _windowLo && !(i > _windowHi)) {
++				continue;
++			}
++			if (i >= tail) {
++				continue;
++			}
++			if (!evictAt(i)) {
++				_evictSending.insert(_history[i].msgId);
++			}
++		}
+@@ -144,0 +213,7 @@
++	_evictBoundMsgId = boundMsgId;
++	_evictFrontMsgId = _history.empty()
++		? LLONG_MIN
++		: _history.front().msgId;
++	_evictWindowLoMsgId = windowMsgId(_windowLo);
++	_evictWindowHiMsgId = windowMsgId(_windowHi);
++	_evictValid = true;
+@@ -149,0 +225,13 @@
++	if (_history.size() == heads.size()) {
++		auto unchanged = true;
++		for (auto i = 0; i != int(heads.size()); ++i) {
++			if (_history[i].msgId != heads[i].msgId) {
++				unchanged = false;
++				break;
++			}
++		}
++		if (unchanged) {
++			return;
++		}
++	}
++	_evictValid = false;
+@@ -183,13 +271,11 @@
+-	if (!_allHeadsForTest) {
+-		ranges::sort(uploading);
+-		std::erase_if(_history, [&](HistoryRecord &record) {
+-			if (ranges::binary_search(ids, record.msgId)
+-				|| ranges::binary_search(uploading, record.msgId)) {
+-				return false;
+-			}
+-			_randomIdToMsgId.remove(record.randomId);
+-			WipeRecord(record);
+-			return true;
+-		});
+-		_windowLo = _windowHi = -1;
+-	}
++	ranges::sort(uploading);
++	std::erase_if(_history, [&](HistoryRecord &record) {
++		if (ranges::binary_search(ids, record.msgId)
++			|| ranges::binary_search(uploading, record.msgId)) {
++			return false;
++		}
++		_randomIdToMsgId.remove(record.randomId);
++		WipeRecord(record);
++		return true;
++	});
++	_windowLo = _windowHi = -1;
+@@ -231,1 +316,0 @@
+-	const auto fullCount = session().local().countSecretChatHeads(id(), {});
+@@ -233,1 +318,2 @@
+-	if (!fullCount) {
++	const auto tail = queryHeads({ .limit = 1, .newestFirst = true });
++	if (!tail) {
+@@ -236,3 +322,2 @@
+-	result.fullCount = *fullCount;
+-	if (!*fullCount) {
+-		result.skippedBefore = result.skippedAfter = 0;
++	if (tail->empty()) {
++		result.fullCount = result.skippedBefore = result.skippedAfter = 0;
+@@ -241,1 +325,0 @@
+-	const auto tail = queryHeads({ .limit = 1, .newestFirst = true });
+@@ -246,1 +330,1 @@
+-	if (!tail || tail->empty() || !nearest) {
++	if (!nearest) {
+@@ -270,4 +354,5 @@
+-	const auto rank = session().local().countSecretChatHeads(
+-		id(),
+-		{ .last = older->front().msgId - 1 });
+-	if (!rank || *rank + int(older->size()) > *fullCount) {
++	const auto beforePage = queryHeads({
++		.last = older->front().msgId - 1,
++		.limit = 1,
++	});
++	if (!beforePage) {
+@@ -312,0 +398,3 @@
++	const auto unreadCount = history()->unreadCountKnown()
++		? std::optional(history()->unreadCount())
++		: std::nullopt;
+@@ -316,1 +404,3 @@
+-		applyHistoryCounts();
++		if (unreadCount) {
++			history()->setUnreadCount(*unreadCount);
++		}
+@@ -354,2 +444,11 @@
+-	result.skippedBefore = *rank + start;
+-	result.skippedAfter = *fullCount - *rank - stop;
++	result.skippedBefore = beforePage->empty()
++		? std::optional(start)
++		: std::nullopt;
++	if (tail->front().msgId <= older->back().msgId) {
++		result.skippedAfter = pageSize - stop;
++	}
++	if (result.skippedBefore && result.skippedAfter) {
++		result.fullCount = *result.skippedBefore
++			+ (stop - start)
++			+ *result.skippedAfter;
++	}
+
+diff --git a/Telegram/SourceFiles/storage/storage_account.h b/Telegram/SourceFiles/storage/storage_account.h
+@@ -567,1 +567,3 @@
+-		SecretChatId id, int64 first, int64 last) const;
++		SecretChatId id,
++		int64 first,
++		int64 last);
+@@ -613,0 +616,7 @@
++	struct SecretChatDeniedHidden {
++		std::vector<details::DeletionToken> tokens;
++		std::vector<size_t> targetCounts;
++		std::vector<int64> ids;
++	};
++	base::flat_map<SecretChatId, SecretChatDeniedHidden>
++		_secretChatDeniedHidden;
+
+diff --git a/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp b/Telegram/SourceFiles/storage/storage_account_secret_chat_history.cpp
+@@ -128,7 +128,24 @@
+-		int64 last) const {
+-	auto result = std::vector<int64>();
+-	for (const auto &operation : _secretChatDeletions.operations) {
+-		if (operation.request.chatId == id.bare) {
+-			for (const auto &target : operation.request.targets) {
+-				if (target.msgId >= first && target.msgId <= last) {
+-					result.push_back(target.msgId);
++		int64 last) {
++	if (first > last) {
++		return {};
++	}
++	auto &pending = _secretChatDeniedHidden.try_emplace(id).first->second;
++	auto index = size_t(0);
++	auto valid = true;
++	for (const auto &op : _secretChatDeletions.operations) {
++		if (op.request.chatId == id.bare) {
++			valid = valid
++				&& index < pending.tokens.size()
++				&& pending.tokens[index] == op.request.token
++				&& pending.targetCounts[index] == op.request.targets.size();
++			++index;
++		}
++	}
++	if (!valid || index != pending.tokens.size()) {
++		pending = {};
++		for (const auto &op : _secretChatDeletions.operations) {
++			if (op.request.chatId == id.bare) {
++				pending.tokens.push_back(op.request.token);
++				pending.targetCounts.push_back(op.request.targets.size());
++				for (const auto &target : op.request.targets) {
++					pending.ids.push_back(target.msgId);
+@@ -137,0 +155,4 @@
++		ranges::sort(pending.ids);
++		pending.ids.erase(
++			std::unique(begin(pending.ids), end(pending.ids)),
++			end(pending.ids));
+@@ -139,3 +160,3 @@
+-	ranges::sort(result);
+-	result.erase(std::unique(begin(result), end(result)), end(result));
+-	return result;
++	const auto from = ranges::lower_bound(pending.ids, first);
++	const auto till = ranges::upper_bound(pending.ids, last);
++	return std::vector<int64>(from, till);
+

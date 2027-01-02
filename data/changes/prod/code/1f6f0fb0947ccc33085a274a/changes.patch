@@ -1,0 +1,358 @@
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -4251,2 +4251,10 @@
+-	} else {
+-		_inner->showAtPosition(position, params, std::move(done));
++		return;
++	}
++	if (mode() == Mode::History) {
++		done = [=, jumped = std::move(done)](bool found) {
++			if (found) {
++				jumped(true);
++			} else {
++				requestMissingAndShow(position, params, jumped);
++			}
++		};
+@@ -4253,0 +4262,19 @@
++	_inner->showAtPosition(position, params, std::move(done));
++}
++
++void ChatWidget::requestMissingAndShow(
++		Data::MessagePosition position,
++		const Window::SectionShow &params,
++		Fn<void(bool found)> done) {
++	const auto show = [=] {
++		if (_lastShownAt == position.fullId) {
++			_inner->showAtPosition(position, params, done);
++		}
++	};
++	session().api().requestHistory(
++		session().data().history(position.fullId.peer),
++		position.fullId.msg,
++		Data::LoadDirection::Around,
++		crl::guard(this, [=](const MTPmessages_Messages &) {
++			crl::on_main(this, show);
++		}));
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -4169,1 +4169,2 @@
+-Iv::RichPageBlocksSlice ListWidget::getSelectedRichBlocks() const {
++Iv::RichPageBlocksSlice ListWidget::getSelectedRichBlocks(
++		bool leafAlone) const {
+@@ -4179,1 +4180,1 @@
+-			? view->selectedRichBlocks(_selectedTextSelection)
++			? view->selectedRichBlocks(_selectedTextSelection, leafAlone)
+@@ -4190,1 +4191,3 @@
+-void ListWidget::copySelectedText(bool withImageText) {
++void ListWidget::copySelectedText(
++		bool withImageText,
++		Iv::RichCopyFormat format) {
+@@ -4202,1 +4205,2 @@
+-		.blocks = getSelectedRichBlocks(),
++		.blocks = getSelectedRichBlocks(
++			format != Iv::RichCopyFormat::Text),
+@@ -4203,0 +4208,1 @@
++		.format = format,
+@@ -4860,0 +4866,2 @@
++		request.richSelection = request.selectedItems.empty()
++			&& _selectedTextSelection.isRichPage();
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_content.cpp b/Telegram/SourceFiles/wallet/wallet_content.cpp
+@@ -149,0 +150,1 @@
++#include <QtWidgets/QApplication>
+@@ -199,1 +200,1 @@
+-constexpr auto kHeldSendKeyTimeout = 60 * crl::time(1000);
++constexpr auto kTurnedPublicTail = crl::time(100);
+@@ -5982,1 +5983,2 @@
+-		rpl::producer<bool> encryptable) {
++		rpl::producer<bool> encryptable,
++		Fn<void()> turnedPublic) {
+@@ -5996,0 +5999,1 @@
++		bool turnedPublic = false;
+@@ -6002,0 +6006,9 @@
++	draft->encryptable.value() | rpl::on_next([=](bool encryptable) {
++		auto comment = staged->comment.current();
++		if (encryptable || comment.isPublic) {
++			return;
++		}
++		comment.isPublic = true;
++		state->turnedPublic = true;
++		staged->comment = std::move(comment);
++	}, box->lifetime());
+@@ -6013,1 +6025,1 @@
+-		if (!draft->encryptable.current()) {
++		if (!draft->encryptable.current() && !comment.isPublic) {
+@@ -6014,0 +6027,4 @@
++			state->turnedPublic = true;
++		}
++		if (state->turnedPublic && !comment.text.isEmpty()) {
++			turnedPublic();
+@@ -7213,1 +7229,1 @@
+-	field->submits() | rpl::on_next(send, field->lifetime());
++	SubmitFieldOnEnter(field, send);
+@@ -7339,1 +7354,0 @@
+-			|| error == SendError::QuoteExpired
+@@ -7388,2 +7403,5 @@
+-				const auto balance = wallet->balanceNano();
+-				return !refusalText(error, fee, balance).isEmpty();
++				const auto asks = (error == SendError::QuoteExpired);
++				return !refusalText(
++					asks ? SendError::None : error,
++					fee,
++					wallet->balanceNano()).isEmpty();
+@@ -7392,0 +7411,1 @@
++			.feeShown = true,
+@@ -7494,1 +7513,1 @@
+-	field->submits() | rpl::on_next(press, field->lifetime());
++	SubmitFieldOnEnter(field, press);
+@@ -7599,0 +7619,2 @@
++		rpl::variable<int> turnedPublic = 0;
++		base::Timer turnedPublicTimer;
+@@ -7616,0 +7638,12 @@
++	state->turnedPublicTimer.setCallback([=] {
++		state->turnedPublic = state->turnedPublic.current() - 1;
++		if (state->turnedPublic.current()) {
++			// After a stall the presses made in it are heard after the timer.
++			state->turnedPublicTimer.callOnce(kTurnedPublicTail);
++		}
++	});
++	const auto markTurnedPublic = [=] {
++		state->turnedPublic = 2;
++		state->turnedPublicTimer.callOnce(
++			QApplication::doubleClickInterval());
++	};
+@@ -7679,1 +7712,2 @@
+-			draft->encryptable.value());
++			draft->encryptable.value(),
++			crl::guard(box, markTurnedPublic));
+@@ -8090,0 +8125,3 @@
++			if (!comment.text.isEmpty()) {
++				markTurnedPublic();
++			}
+@@ -8378,1 +8415,2 @@
+-		state->loadError.value()
++		state->loadError.value(),
++		state->turnedPublic.value()
+@@ -8385,1 +8423,2 @@
+-			const QString &loadError) {
++			const QString &loadError,
++			int turnedPublic) {
+@@ -8394,1 +8433,2 @@
+-			&& (error != SendError::PreviousUnresolved);
++			&& (error != SendError::PreviousUnresolved)
++			&& !turnedPublic;
+@@ -8724,5 +8764,7 @@
+-	// prepared again under the same authorization and submitted. The same
+-	// holds when the session refuses a signed transfer as stale, which it
+-	// does only before anything leaves the device; that retry is bounded
+-	// so a refusal that keeps repeating cannot spin forever. When the
+-	// user edits what is being sent, the request just stops quietly.
++	// prepared again under the same authorization and submitted. Only a fee
++	// that FeeChangeNeedsConfirmation() does not let pass is asked about
++	// first in the last question. The same holds when the session refuses
++	// a signed transfer as stale, which it does only before anything
++	// leaves the device; that retry is bounded so a refusal that keeps
++	// repeating cannot spin forever. When the user edits what is being
++	// sent, the request just stops quietly.
+@@ -8785,1 +8827,1 @@
+-				const auto shown = *base::take(state->heldFee);
++				const auto shown = *state->heldFee;
+@@ -8789,3 +8831,4 @@
+-					|| FeeChangeNeedsConfirmation(
+-						shown.feeNano,
+-						updated.feeNano)) {
++					|| (!updated.gasless
++						&& FeeChangeNeedsConfirmation(
++							shown.feeNano,
++							updated.feeNano))) {
+@@ -8939,3 +8982,2 @@
+-		// WHY: Enter reaches here whatever the button shows, so a press made
+-		// while counting waits and checks the displayed fee; this press
+-		// answers the previous held press's "review the new fee" refusal.
++		// WHY: each press agrees to the fee shown with it, also Enter while
++		// counting, and answers the previous "review the new fee" refusal.
+@@ -8945,3 +8987,1 @@
+-		if (draft->preparing.current()) {
+-			state->heldFee = shown;
+-		}
++		state->heldFee = shown;
+@@ -9008,0 +9049,1 @@
++			|| state->turnedPublic.current()
+@@ -9057,1 +9098,1 @@
+-	amountField->submits() | rpl::on_next(submit, amountField->lifetime());
++	SubmitFieldOnEnter(amountField, submit);
+@@ -12074,10 +12115,1 @@
+-	box->events(
+-	) | rpl::on_next([=](not_null<QEvent*> e) {
+-		if (e->type() != QEvent::KeyPress) {
+-			return;
+-		}
+-		const auto k = static_cast<QKeyEvent*>(e.get());
+-		if (k->key() == Qt::Key_Enter || k->key() == Qt::Key_Return) {
+-			submit();
+-		}
+-	}, box->lifetime());
++	SubmitBoxOnEnter(box, submit);
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_key_protection.cpp b/Telegram/SourceFiles/wallet/wallet_key_protection.cpp
+@@ -9,0 +10,1 @@
++#include "base/event_filter.h"
+@@ -23,0 +25,1 @@
++#include "ui/controls/ton_common.h"
+@@ -24,0 +27,1 @@
++#include "ui/widgets/fields/input_field.h"
+@@ -37,0 +41,2 @@
++#include <QtWidgets/QTextEdit>
++
+@@ -1425,0 +1431,14 @@
++void DropRepeatedEnter(not_null<QWidget*> target) {
++	base::install_event_filter(target, [](not_null<QEvent*> e) {
++		if (e->type() != QEvent::KeyPress) {
++			return base::EventFilterResult::Continue;
++		}
++		const auto key = static_cast<QKeyEvent*>(e.get());
++		return (key->isAutoRepeat()
++			&& (key->key() == Qt::Key_Enter
++				|| key->key() == Qt::Key_Return))
++			? base::EventFilterResult::Cancel
++			: base::EventFilterResult::Continue;
++	});
++}
++
+@@ -1537,0 +1557,14 @@
++void SubmitFieldOnEnter(
++		not_null<Ui::InputField*> field,
++		Fn<void()> submit) {
++	DropRepeatedEnter(field->rawTextEdit());
++	field->submits() | rpl::on_next(std::move(submit), field->lifetime());
++}
++
++void SubmitFieldOnEnter(
++		not_null<Ui::TonAmountInput*> field,
++		Fn<void()> submit) {
++	DropRepeatedEnter(field);
++	field->submits() | rpl::on_next(std::move(submit), field->lifetime());
++}
++
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_send_preparation.cpp b/Telegram/SourceFiles/wallet/wallet_send_preparation.cpp
+@@ -43,0 +44,1 @@
++, _feeShown(descriptor.feeShown)
+@@ -46,1 +47,2 @@
+-, _signingWait([=] { fail(SendError::Failed); }) {
++, _signingWait([=] { fail(SendError::Failed); })
++, _heldTimeout([=] { _authorization = {}; }) {
+@@ -118,1 +120,2 @@
+-				|| (_error.current() != SendError::None));
++				|| ((_error.current() != SendError::None)
++					&& (_error.current() != SendError::QuoteExpired)));
+@@ -192,0 +196,11 @@
++	if (_heldTimeout.isActive()) {
++		_heldTimeout.cancel();
++		const auto &grant = _authorization.grant;
++		if (!grant || !grant->valid() || !_wallet->vault().unlocked()) {
++			_authorization = {};
++		}
++	}
++	_pressedFee = _fee.current();
++	if (_error.current() == SendError::QuoteExpired) {
++		_error = SendError::None;
++	}
+@@ -223,0 +238,3 @@
++	} else if (_feeShown
++		&& FeeChangeNeedsConfirmation(_pressedFee, _fee.current())) {
++		askAboutFee();
+@@ -264,0 +282,10 @@
++void SendPreparation::askAboutFee() {
++	const auto weak = base::make_weak(this);
++	const auto held = _authorization;
++	fail(SendError::QuoteExpired);
++	if (weak) {
++		_authorization = held;
++		_heldTimeout.callOnce(kHeldSendKeyTimeout);
++	}
++}
++
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_staking_amount.cpp b/Telegram/SourceFiles/wallet/wallet_staking_amount.cpp
+@@ -28,0 +29,1 @@
++#include "wallet/wallet_key_protection.h"
+@@ -703,1 +704,1 @@
+-	amountField->submits() | rpl::on_next(submit, amountField->lifetime());
++	SubmitFieldOnEnter(amountField, submit);
+
+diff --git a/Telegram/SourceFiles/wallet/wallet_ton_connect_request_box.cpp b/Telegram/SourceFiles/wallet/wallet_ton_connect_request_box.cpp
+@@ -50,0 +51,1 @@
++constexpr auto kShownTextLimit = 0x8000; // Ui::Text::String parses no more
+@@ -337,1 +338,1 @@
+-				message.comment,
++				TonConnectShownText(message.comment),
+@@ -752,1 +753,3 @@
+-		rpl::single(Ui::Text::Wrapped(tr::marked(text), EntityType::Code)),
++		rpl::single(Ui::Text::Wrapped(
++			tr::marked(TonConnectShownText(text)),
++			EntityType::Code)),
+@@ -755,0 +759,8 @@
++[[nodiscard]] bool ShownInFull(
++		not_null<Ui::FlatLabel*> label,
++		const QString &text) {
++	const auto held = label->toTextWithEntities(AllTextSelection).text;
++	return (held.size() < kShownTextLimit)
++		|| (held == TonConnectShownText(text));
++}
++
+@@ -796,2 +807,3 @@
+-	auto result = Ui::Text::Colorized(field.name + QChar(':'));
+-	result.append(QChar(' ')).append(field.value);
++	auto result = Ui::Text::Colorized(
++		TonConnectShownText(field.name) + QChar(':'));
++	result.append(QChar(' ')).append(TonConnectShownText(field.value));
+@@ -817,0 +830,14 @@
++void AddSignDataCaption(not_null<Ui::VerticalLayout*> body, bool blind) {
++	body->add(
++		(blind
++			? MakeWarningLabel(
++				body,
++				tr::marked(tr::lng_wallet_connect_sign_blind(tr::now)),
++				st::walletCommentCaptionLabel)
++			: object_ptr<Ui::FlatLabel>(
++				body,
++				tr::lng_wallet_connect_sign_text_about(),
++				st::walletCommentCaptionLabel)),
++		st::walletConnectSignCaptionMargin);
++}
++
+@@ -828,6 +854,1 @@
+-		body->add(
+-			MakeWarningLabel(
+-				body,
+-				tr::marked(tr::lng_wallet_connect_sign_blind(tr::now)),
+-				st::walletCommentCaptionLabel),
+-			st::walletConnectSignCaptionMargin);
++		AddSignDataCaption(body, true);
+@@ -840,6 +861,1 @@
+-	body->add(
+-		object_ptr<Ui::FlatLabel>(
+-			body,
+-			tr::lng_wallet_connect_sign_text_about(),
+-			st::walletCommentCaptionLabel),
+-		st::walletConnectSignCaptionMargin);
++	AddSignDataCaption(body, false);
+@@ -853,1 +869,3 @@
+-	case SignDataType::Text:
++	case SignDataType::Text: {
++		auto label = MakeSignDataLabel(body, data.data);
++		const auto full = ShownInFull(label.data(), data.data);
+@@ -856,1 +874,1 @@
+-			MakeSignDataLabel(body, data.data),
++			std::move(label),
+@@ -858,7 +876,2 @@
+-		body->add(
+-			object_ptr<Ui::FlatLabel>(
+-				body,
+-				tr::lng_wallet_connect_sign_text_about(),
+-				st::walletCommentCaptionLabel),
+-			st::walletConnectSignCaptionMargin);
+-		return;
++		AddSignDataCaption(body, !full);
++	} return;
+

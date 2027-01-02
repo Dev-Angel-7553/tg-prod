@@ -1,0 +1,47 @@
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -4210,0 +4211,6 @@
++bool ListWidget::canDeleteSelected() const {
++	const auto items = collectSelectedItems();
++	return !items.empty()
++		&& ranges::all_of(items, &SelectedItem::canDelete);
++}
++
+
+diff --git a/Telegram/SourceFiles/platform/linux/main_window_linux.cpp b/Telegram/SourceFiles/platform/linux/main_window_linux.cpp
+@@ -10,0 +11,2 @@
++#include "history/admin_log/history_admin_log_inner.h"
++#include "history/view/history_view_list_widget.h"
+@@ -108,0 +111,3 @@
++	const auto copy = (key == Qt::Key_C)
++		&& (modifiers == Qt::ControlModifier);
++	const auto remove = (key == Qt::Key_Delete);
+@@ -111,1 +116,4 @@
+-		|| dynamic_cast<HistoryInner*>(focused)) {
++		|| dynamic_cast<HistoryInner*>(focused)
++		|| ((copy || remove)
++			&& dynamic_cast<HistoryView::ListWidget*>(focused))
++		|| (copy && dynamic_cast<AdminLog::InnerWidget*>(focused))) {
+@@ -425,0 +434,7 @@
++	} else if (const auto list = dynamic_cast<HistoryView::ListWidget*>(
++			focused)) {
++		canCopy = list->canCopySelected();
++		canDelete = list->canDeleteSelected();
++	} else if (const auto list = dynamic_cast<AdminLog::InnerWidget*>(
++			focused)) {
++		canCopy = list->canCopySelected();
+@@ -465,1 +480,3 @@
+-			|| dynamic_cast<HistoryInner*>(obj)) {
++			|| dynamic_cast<HistoryInner*>(obj)
++			|| dynamic_cast<HistoryView::ListWidget*>(obj)
++			|| dynamic_cast<AdminLog::InnerWidget*>(obj)) {
+
+diff --git a/Telegram/SourceFiles/platform/mac/global_menu_mac.mm b/Telegram/SourceFiles/platform/mac/global_menu_mac.mm
+@@ -175,0 +176,1 @@
++	const auto remove = (key == Qt::Key_Delete);
+@@ -180,1 +181,2 @@
+-		|| (copy && dynamic_cast<HistoryView::ListWidget*>(focused))
++		|| ((copy || remove)
++			&& dynamic_cast<HistoryView::ListWidget*>(focused))
+@@ -346,0 +349,1 @@
++		canDelete = list->canDeleteSelected();
+

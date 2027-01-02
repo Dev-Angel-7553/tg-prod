@@ -1,0 +1,17 @@
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -7268,0 +7269,14 @@
++Ui::AccessibilitySetPosition ListWidget::accessibilityChildSetPosition(
++		int index) const {
++	// The unread bar is not one of the messages: it has no position of its
++	// own and does not count, so the messages below it are not shifted.
++	const auto count = accessibilityChildCount();
++	const auto barIndex = accessibilityUnreadBarIndex();
++	if (barIndex < 0) {
++		return { index + 1, count };
++	} else if (index == barIndex) {
++		return {};
++	}
++	return { (index > barIndex) ? index : (index + 1), count - 1 };
++}
++
+
